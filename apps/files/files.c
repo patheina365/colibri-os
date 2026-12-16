@@ -350,7 +350,8 @@ static void draw(void) {
             else if (e->folder) icon_folder(sx, sy, ICON);
             else icon_file(sx, sy, ICON, e->name);
             c_clip(&win, lx, TOOLBAR + HEADER, (lw > 460 ? win.w - 240 : win.w - 110) - lx, list_h());
-            c_text(&win, lx + 52, ry + 8, e->name, C_FONT_NORMAL, tc);
+            c_shown_name(e->name, t, sizeof(t));
+            c_text(&win, lx + 52, ry + 8, t, C_FONT_NORMAL, tc);
             c_clip(&win, lx, TOOLBAR + HEADER, lw, list_h());
             if (lw > 460) c_text(&win, win.w - 230, ry + 8, e->program || c_is_app_file(e->name) ? "App" : e->folder ? "Folder" : is_text(e->name) ? "Text" : is_package(e->name) ? "Installer" : e->shortcut ? "Shortcut" : "File", C_FONT_NORMAL, dc);
             if (e->folder) strcpy(t, "–"); else c_size_text(t, sizeof(t), (unsigned long long)e->size);

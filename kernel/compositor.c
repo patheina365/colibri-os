@@ -570,9 +570,7 @@ static void power_check(void) {
     if (ticks < power_at) return;
     power_at = 0;
     klog("Planned %s now", power_mode == 2 ? "restart" : "shutdown");
-    fat_flush();
-    if (power_mode == 2) reboot();
-    else acpi_poweroff();
+    power_down(power_mode == 2);
 }
 
 /* from a program (SYS_NOTIFY): its icon and name come from /apps/<name>/ */
@@ -1620,9 +1618,7 @@ static void lock_click(void) {
         if (mx >= mx0 && mx < mx0 + mw && my >= my0 + 6 && my < my0 + 6 + 72) {
             int restart = my >= my0 + 6 + 36;
             klog(restart ? "Lock screen: restart" : "Lock screen: shut down");
-            fat_flush();
-            if (restart) reboot();
-            acpi_poweroff();
+            power_down(restart);
         }
     }
 }

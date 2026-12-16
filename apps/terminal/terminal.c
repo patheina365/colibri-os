@@ -1100,17 +1100,31 @@ static void wifi_password_entered(const char *pw) {
 
 /* graphics cards; "sudo gpu nvidia" lets the Nvidia driver recognise the card, "... start" also
    starts it, "... screens" also lists the screens on it (only reads). The driver works on its
-   own beside everything else; here its report is shown line by line as it comes. */
+   own beside everything else; its report comes in line by line, the Terminal stays usable. */
 static void gpu_line(const char *line) {
     out(strstr(line, "failed") || strstr(line, "stop") || strstr(line, "crash") || strstr(line, "hang") ? COL_ERROR :
         strstr(line, "done") ? COL_GREEN : COL_TEXT, "%s", line);
+}
+static int gpu_on, gpu_shown;               /* a report is coming in: the main loop looks for new lines (gpu_step) */
+static void gpu_step(void) {
+    static char text[16384];
+    int state = c_gpu(C_GPU_STATE, text, sizeof(text)), n = c_gpu(C_GPU_REPORT, text, sizeof(text));   /* (in this order: nothing is missed) */
+    char *end;
+    while (gpu_shown < n && (end = strchr(text + gpu_shown, '\n')) != 0) {
+        *end = 0;
+        gpu_line(text + gpu_shown);
+        gpu_shown = (int)(end - text) + 1;
+    }
+    if (state == C_GPU_WORKING && n >= 0) return;
+    gpu_on = 0;
+    out(COL_DIM, "The whole report is also in /system/nvidia-report.txt");
 }
 static void b_gpu(void) {
     static const struct { const char *name; int what; } jobs[] = {
         {"", C_GPU_NVIDIA}, {"start", C_GPU_NVIDIA_START}, {"screens", C_GPU_NVIDIA_SCREENS},
         {"hangtest", C_GPU_NVIDIA_HANG}, {"crashtest", C_GPU_NVIDIA_CRASH}};
-    static char text[16384];
-    int nvidia = argc_ > 1 && !strcmp(argv_[1], "nvidia"), what = nvidia ? -1 : C_GPU_LIST, shown = 0, state, n;
+    static char text[2048];
+    int nvidia = argc_ > 1 && !strcmp(argv_[1], "nvidia"), what = nvidia ? -1 : C_GPU_LIST, n;
     for (int i = 0; nvidia && i < 5; i++) if (!strcmp(argc_ > 2 ? argv_[2] : "", jobs[i].name)) what = jobs[i].what;
     if (what < 0) { out(COL_ERROR, "gpu nvidia: start or screens?"); return; }
     n = c_gpu(what, text, sizeof(text));
@@ -1122,21 +1136,10 @@ static void b_gpu(void) {
         out(COL_DIM, "sudo gpu nvidia: recognise the card  --  ... start: also start it  --  ... screens: list its screens");
         return;
     }
-    if (what != C_GPU_NVIDIA) out(COL_DIM, "This can take a minute. The picture may stand still for a few seconds.");
-    do {                                                /* (first the state, then the text: at the end nothing is missed) */
-        char *end;
-        state = c_gpu(C_GPU_STATE, text, sizeof(text));
-        n = c_gpu(C_GPU_REPORT, text, sizeof(text));
-        if (n < 0) break;
-        while (shown < n && (end = strchr(text + shown, '\n')) != 0) {
-            *end = 0;
-            gpu_line(text + shown);
-            shown = (int)(end - text) + 1;
-        }
-        draw_now();
-        if (state == C_GPU_WORKING) usleep(150000);
-    } while (state == C_GPU_WORKING);
-    out(COL_DIM, "The whole report is also in /system/nvidia-report.txt");
+    if (what != C_GPU_NVIDIA) out(COL_DIM, "This can take a minute. The picture may stand still for a few seconds; you can go on working here.");
+    gpu_on = 1;
+    gpu_shown = 0;
+    gpu_step();
 }
 
 /* drives: SSDs, hard disks, USB sticks -- with their parts and free space.
@@ -2143,7 +2146,7 @@ int main(int argc, char **argv) {
     draw();
     c_present(&win);
     for (;;) {
-        if (c_event(&e, hollywood ? 70 : top_on ? 250 : 530)) {
+        if (c_event(&e, hollywood ? 70 : top_on || gpu_on ? 250 : 530)) {
             if (e.type == EV_CLOSE) return 0;
             if (e.type == EV_RESIZE) c_window_resize(&win, e.x, e.y);
             if (e.type == EV_KEY && hollywood) { hollywood = 0; out(COL_DIM, "hollywood: stopped"); scroll = 0; }
@@ -2157,6 +2160,7 @@ int main(int argc, char **argv) {
             }
         }
         if (hollywood) { hollywood_step(); scroll = 0; }
+        if (gpu_on) gpu_step();
         if (top_on && c_millis() >= top_next) { top_step(); top_next = c_millis() + 1000; }
         draw();
         c_present(&win);

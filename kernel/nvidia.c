@@ -138,32 +138,6 @@ static void nv_say(const char *f, ...) {
    The worker calls these with interrupts on and without the kernel lock: each
    takes the lock (irq_save) for as long as it needs the kernel. */
 static SYSV void nvc_log(const char *line) { nv_line(line); nv_last = time_ms(); }
-/* Zeroed, as the bridge promises: Nvidia's display part (NVKMS) builds its device
-   records in such memory and takes every field it has not set yet for 0 */
-static SYSV nvb_u64 nvc_pages_alloc(nvb_u64 count) {
-    u64 a = pages_alloc(count);
-    if (a) memset((void *)a, 0, count * PAGE_SIZE);
-    return a;
-}
-static SYSV void nvc_pages_free(nvb_u64 a, nvb_u64 count) { pages_free(a, count); }
-static SYSV nvb_u32 nvc_pci_read(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn, nvb_u32 off) {
-    u64 f = irq_save();
-    u32 v = pci_read(bus, dev, fn, off);
-    irq_restore(f);
-    return v;
-}
-static SYSV void nvc_pci_write(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn, nvb_u32 off, nvb_u32 v) {
-    u64 f = irq_save();
-    pci_write(bus, dev, fn, off, v);
-    irq_restore(f);
-}
-static SYSV void nvc_map(nvb_u64 phys, nvb_u64 size, nvb_u32 mode) {
-    u64 f = irq_save();
-    module_map(phys, size, (int)mode);
-    smp_tlb_flush(0, 0, 0);
-    irq_restore(f);
-}
-static SYSV nvb_u64 nvc_time_ns(void) { return module_time_ns(); }
 static SYSV void nvc_delay_us(nvb_u64 us) {
     u64 end = module_time_ns() + us * 1000;
     if (us >= 20000) worker_sleep(us / 1000 - 10);          /* long: leave the core to others (its timer ticks every 10 ms) */
@@ -222,8 +196,8 @@ static SYSV void nvc_close_screen(nvb_u32 on) {
     irq_restore(f);
 }
 static const NvColibri nv_colibri = {
-    NVMOD_VERSION, nvc_log, nvc_pages_alloc, nvc_pages_free, nvc_pci_read, nvc_pci_write,
-    nvc_map, nvc_time_ns, nvc_delay_us, nvc_file, nvc_ram_bytes, nvc_map_ram, nvc_random, nvc_wall_ns,
+    NVMOD_VERSION, nvc_log, bridge_pages_alloc, bridge_pages_free, bridge_pci_read, bridge_pci_write,
+    bridge_map, bridge_time_ns, nvc_delay_us, nvc_file, nvc_ram_bytes, nvc_map_ram, nvc_random, nvc_wall_ns,
     nvc_msi_on, nvc_msi_check, nvc_close_screen,
 };
 

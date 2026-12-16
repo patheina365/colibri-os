@@ -840,12 +840,7 @@ static void load_apps(void) {
         snprintf(p, sizeof(p), "/apps/%s/hidden", e->d_name);
         if ((f = fopen(p, "r"))) { fclose(f); continue; }          /* desktop, taskbar */
         snprintf(a->dir, sizeof(a->dir), "%s", e->d_name);
-        snprintf(a->name, sizeof(a->name), "%s", e->d_name);
-        snprintf(p, sizeof(p), "/apps/%s/name.txt", e->d_name);
-        if ((f = fopen(p, "r"))) {
-            if (fgets(a->name, sizeof(a->name), f)) a->name[strcspn(a->name, "\r\n")] = 0;
-            fclose(f);
-        }
+        c_app_title(e->d_name, a->name, sizeof(a->name));
         snprintf(p, sizeof(p), "/apps/%s", e->d_name);
         a->icon = c_load_app_icon(p, 28);
         app_count++;

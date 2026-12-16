@@ -32,16 +32,6 @@ static SYSV void wfc_log(const char *line) {
     if (wf_said_n && wf_said[wf_said_n - 1] != '\n') wf_said[wf_said_n++] = '\n';
     wf_said[wf_said_n] = 0;
 }
-static SYSV wfb_u64 wfc_pages_alloc(wfb_u64 count) {
-    u64 a = pages_alloc(count);
-    if (a) memset((void *)a, 0, count * PAGE_SIZE);
-    return a;
-}
-static SYSV void wfc_pages_free(wfb_u64 a, wfb_u64 count) { pages_free(a, count); }
-static SYSV wfb_u32 wfc_pci_read(wfb_u32 bus, wfb_u32 dev, wfb_u32 fn, wfb_u32 off) { return pci_read(bus, dev, fn, off); }
-static SYSV void wfc_pci_write(wfb_u32 bus, wfb_u32 dev, wfb_u32 fn, wfb_u32 off, wfb_u32 v) { pci_write(bus, dev, fn, off, v); }
-static SYSV void wfc_map(wfb_u64 phys, wfb_u64 size, wfb_u32 mode) { module_map(phys, size, (int)mode); }
-static SYSV wfb_u64 wfc_time_ns(void) { return module_time_ns(); }
 static SYSV const void *wfc_file(const char *path, wfb_u64 *size) { return module_file(path, (u64 *)size); }
 static SYSV void wfc_rx(const void *frame, wfb_u32 len) {
     int next = (wf_head + 1) % WF_RING;
@@ -52,8 +42,8 @@ static SYSV void wfc_rx(const void *frame, wfb_u32 len) {
 }
 static SYSV wfb_u64 wfc_random(void) { return random_u64(); }
 static const WfColibri wf_colibri = {
-    WIFIMOD_VERSION, wfc_log, wfc_pages_alloc, wfc_pages_free, wfc_pci_read, wfc_pci_write,
-    wfc_map, wfc_time_ns, wfc_file, wfc_rx, wfc_random,
+    WIFIMOD_VERSION, wfc_log, bridge_pages_alloc, bridge_pages_free, bridge_pci_read, bridge_pci_write,
+    bridge_map, bridge_time_ns, wfc_file, wfc_rx, wfc_random,
 };
 
 /* --- Calling the module (on its own stack, interrupts off, never twice at once) */
@@ -103,7 +93,7 @@ static void wf_find(void) {                      /* from the device manager's li
         wf_card.vendor = p->vendor; wf_card.device = p->device;
         wf_card.subsystem = p->subsystem;
         wf_card.revision = p->rev;
-        wf_found = wf_card.vendor == 0x8086 ? 1 : 2;
+        wf_found = wf_card.vendor == PCI_VENDOR_INTEL ? 1 : 2;
         if (wf_found == 1) return;                       /* an Intel card wins */
     }
 }
@@ -321,7 +311,7 @@ int wifi_syscall(int what, char *ubuf, int max) {
         else if (wf_ready) n = text_add(text, sizeof(text), n, "WiFi driver test: the real card is in use.\n");
         else {
             memset(&fake, 0, sizeof(fake));
-            fake.vendor = 0x8086; fake.device = 0xFFFF;
+            fake.vendor = PCI_VENDOR_INTEL; fake.device = 0xFFFF;
             report[0] = 0;
             int r = wf_do(0, &fake, report, sizeof(report));
             n = text_add(text, sizeof(text), n, "WiFi driver test: module loaded and answering (%d):\n%s", r, report);

@@ -64,6 +64,7 @@ extern int smp_online;
 #define PCI_INTERRUPT_LINE  0x3C
 #define PCI_CAP_MSI         0x05
 #define PCI_VENDOR_NVIDIA   0x10DE
+#define PCI_VENDOR_INTEL    0x8086
 #define MSI_ADDRESS         0xFEE00000u     /* | the core's APIC id << 12 */
 #define MSI_64BIT           0x0080u
 #define MSI_MULTIPLE        0x0070u
@@ -458,6 +459,7 @@ void files_changed(Node *n);
 /* acpi.c, sudo.c */
 extern u64 acpi_rsdp;
 void acpi_poweroff(void);
+void power_down(int restart);       /* save everything, then switch off or restart (does not come back) */
 void sha256(const u8 *data, u64 n, u8 out[32]);
 i64 sudo_call(u64 *until, const char *pw, const char *new_pw);
 int sudo_has_password(void);

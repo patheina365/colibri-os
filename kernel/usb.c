@@ -1054,7 +1054,7 @@ void usb_add_controller(const HwPci *p) {
     pci_write(bus, dev, fn, PCI_COMMAND, pci_read(bus, dev, fn, PCI_COMMAND) | PCI_CMD_DMA | PCI_CMD_NO_INTX);   /* memory + bus master, no INTx */
     {   /* Intel 7/8/9 series: the ports start out on the OLD USB chip (EHCI) -- move them over */
         u32 did = p->device;
-        if (p->vendor == 0x8086 && (did == 0x1E31 || did == 0x8C31 || did == 0x9C31 || did == 0x9CB1 || did == 0x8CB1 || did == 0x8D31)) {
+        if (p->vendor == PCI_VENDOR_INTEL && (did == 0x1E31 || did == 0x8C31 || did == 0x9C31 || did == 0x9CB1 || did == 0x8CB1 || did == 0x8D31)) {
             pci_write(bus, dev, fn, 0xD8, pci_read(bus, dev, fn, 0xDC));   /* USB 3 on */
             pci_write(bus, dev, fn, 0xD0, pci_read(bus, dev, fn, 0xD4));   /* USB 2 ports to xHCI */
             klog("USB: Intel ports switched over to xHCI");

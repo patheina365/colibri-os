@@ -1726,8 +1726,7 @@ Frame *syscall_dispatch(Frame *f) {
     case SYS_REBOOT:
         /* only the taskbar may restart the PC -- or a program after sudo, or the setup (after installing) */
         if (!is_core_program(current, "taskbar") && current->sudo_until <= ticks && !setup_first_run()) { ret = -C_EPERM; break; }
-        fat_flush();                                    /* first save everything to the stick */
-        reboot();
+        power_down(1);
         break;
     case SYS_SUDO: {
         char pw[130], npw[130];
@@ -1741,8 +1740,7 @@ Frame *syscall_dispatch(Frame *f) {
         /* the taskbar (its menu) may switch off -- other programs only after sudo */
         if (!is_core_program(current, "taskbar") && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
         klog("%s switches the PC off", current->name);
-        fat_flush();
-        acpi_poweroff();
+        power_down(0);
         break;
     case SYS_PREF_GET: {
         char key[48];

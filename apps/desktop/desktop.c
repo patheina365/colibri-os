@@ -209,12 +209,6 @@ static void scan(void) {
 
 static int exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
 
-/* the name as it is shown: a shortcut without its ending */
-static void shown_name(int i, char *out, int max) {
-    snprintf(out, max, "%s", items[i].name);
-    if (items[i].shortcut && (int)strlen(out) > (int)strlen(C_SHORTCUT)) out[strlen(out) - strlen(C_SHORTCUT)] = 0;
-}
-
 static int find_item(const char *name) {
     for (int i = 0; i < count; i++) if (!strcmp(items[i].name, name)) return i;
     return -1;
@@ -355,7 +349,7 @@ static int deleting = -1;           /* asking "Delete ...?" for this icon */
 static void rename_start(int i) {
     renaming = i;
     selected = i;
-    shown_name(i, rename_text, sizeof(rename_text));
+    c_shown_name(items[i].name, rename_text, sizeof(rename_text));
     rename_fresh = 1;
     ui.focus = 1;
 }
@@ -437,7 +431,7 @@ static int draw_delete(void) {                       /* 1 = answered: the card g
     char t[200], shown[128];
     int a;
     if (deleting < 0 || deleting >= count) { deleting = -1; return 1; }
-    shown_name(deleting, shown, sizeof(shown));
+    c_shown_name(items[deleting].name, shown, sizeof(shown));
     snprintf(t, sizeof(t), "Delete “%s”?", shown);
     a = c_ask(&win, &ui, t, items[deleting].shortcut ? "Only the shortcut goes, the app stays." : items[deleting].is_dir ? "Deletes the folder and everything in it." : "This cannot be undone.", "Delete", 0);
     if (a == 3) { deleting = -1; return 1; }
@@ -470,7 +464,7 @@ static void draw(void) {
             if (c_textfield(&win, &ui, 1, x + 2, iy + ICON + 2, CELL_W - 4, rename_text, sizeof(rename_text), "Name")) rename_end(1);
             else if (ui.key == K_ESC || ui.focus != 1) rename_end(ui.focus == 1 ? 0 : 1);   /* Esc: as it was; clicked away: keep it */
             if (renaming < 0) { draw(); return; }
-        } else { shown_name(i, shown, sizeof(shown)); label(x + CELL_W / 2, iy + ICON + 8, shown, i == selected); }
+        } else { c_shown_name(items[i].name, shown, sizeof(shown)); label(x + CELL_W / 2, iy + ICON + 8, shown, i == selected); }
     }
     if (deleting >= 0 && draw_delete()) { c_ui_end(&ui); draw(); return; }   /* answered: the picture without it */
     if (draw_menu()) { c_ui_end(&ui); draw(); }             /* chosen: the picture with its result */

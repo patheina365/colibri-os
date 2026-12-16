@@ -211,3 +211,34 @@ static const void *module_file(const char *path, u64 *size) {
     }
     return 0;
 }
+
+/* What every bridge offers its module (drivers/nvidia, wifi, acpi), in the module's calling
+   convention. Each takes the kernel lock for as long as it needs the kernel, so a worker may
+   call it with interrupts on. */
+#define BRIDGE static __attribute__((sysv_abi))
+/* Zeroed, as the bridges promise: Nvidia's display part (NVKMS) builds its device
+   records in such memory and takes every field it has not set yet for 0 */
+BRIDGE u64 bridge_pages_alloc(u64 count) {
+    u64 a = pages_alloc(count);
+    if (a) memset((void *)a, 0, count * PAGE_SIZE);
+    return a;
+}
+BRIDGE void bridge_pages_free(u64 a, u64 count) { pages_free(a, count); }
+BRIDGE u32 bridge_pci_read(u32 bus, u32 dev, u32 fn, u32 off) {
+    u64 f = irq_save();
+    u32 v = pci_read((int)bus, (int)dev, (int)fn, (int)off);
+    irq_restore(f);
+    return v;
+}
+BRIDGE void bridge_pci_write(u32 bus, u32 dev, u32 fn, u32 off, u32 v) {
+    u64 f = irq_save();
+    pci_write((int)bus, (int)dev, (int)fn, (int)off, v);
+    irq_restore(f);
+}
+BRIDGE void bridge_map(u64 phys, u64 size, u32 mode) {
+    u64 f = irq_save();
+    module_map(phys, size, (int)mode);
+    smp_tlb_flush(0, 0, 0);
+    irq_restore(f);
+}
+BRIDGE u64 bridge_time_ns(void) { return module_time_ns(); }

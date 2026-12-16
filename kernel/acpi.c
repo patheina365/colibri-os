@@ -97,3 +97,9 @@ void acpi_poweroff(void) {
     outw(0x4004, 0x3400);       /* VirtualBox */
     halt_forever();             /* still on: at least stand still */
 }
+
+void power_down(int restart) {
+    fat_flush();
+    if (restart) reboot();
+    acpi_poweroff();
+}

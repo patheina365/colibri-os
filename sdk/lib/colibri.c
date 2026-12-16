@@ -1207,6 +1207,11 @@ void c_app_title(const char *app, char *out, int max) {
     fclose(f);
 }
 
+void c_shown_name(const char *file, char *out, int max) {
+    snprintf(out, (size_t)max, "%s", file);
+    if (c_ends_with(out, C_SHORTCUT) && strlen(out) > strlen(C_SHORTCUT)) out[strlen(out) - strlen(C_SHORTCUT)] = 0;
+}
+
 int c_shortcut_make(const char *app, const char *folder, char *name, int max) {
     char title[64], p[400];
     FILE *f;

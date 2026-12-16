@@ -438,6 +438,7 @@ int c_open_path(const char *path);
 #define C_SHORTCUT ".shortcut"
 int c_shortcut_make(const char *app, const char *folder, char *name, int max);
 int c_shortcut_app(const char *path, char *app, int max);
+void c_shown_name(const char *file, char *out, int max);    /* a file's name as people see it: "Settings.shortcut" -> "Settings" */
 void c_app_title(const char *app, char *out, int max);  /* the name an app shows: "texteditor" -> "Text Editor" */
 
 /* --- Office apps: the same layout for PowerBird, PageBird, CountBird --------------

@@ -42,8 +42,7 @@ static void pw_fail(const char *why) {
 }
 
 /* --- What Colibri offers the module ---------------------------------------------
-   The same helpers as for the Nvidia module's worker (nvidia.c); each takes the
-   kernel lock for as long as it needs the kernel. */
+   Mostly the helpers every driver module gets (bridge_..., module.c). */
 static SYSV void pwc_log(const char *line) {
     u64 f = irq_save();
     klog("%s", line);
@@ -51,7 +50,7 @@ static SYSV void pwc_log(const char *line) {
 }
 static SYSV void pwc_sleep(acb_u64 ms) { worker_sleep(ms); }
 static AcColibri pw_colibri = {
-    ACPIMOD_VERSION, 0, pwc_log, nvc_pages_alloc, nvc_pages_free, nvc_pci_read, nvc_pci_write, nvc_map, nvc_time_ns, pwc_sleep,
+    ACPIMOD_VERSION, 0, pwc_log, bridge_pages_alloc, bridge_pages_free, bridge_pci_read, bridge_pci_write, bridge_map, bridge_time_ns, pwc_sleep,
 };
 
 /* --- The worker ------------------------------------------------------------------- */
@@ -191,8 +190,7 @@ void power_service(void) {                  /* kernel loop */
     if (ev & AC_DARKER) brightness_key(-1, 0);
     if (ev & AC_POWER_BUTTON) {             /* (while ACPI is on, the button only tells us) */
         klog("Power button: switching off");
-        fat_flush();
-        acpi_poweroff();
+        power_down(0);
     }
     pw_low_check();
 }

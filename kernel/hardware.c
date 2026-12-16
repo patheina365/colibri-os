@@ -20,7 +20,7 @@ static u64 hw_last_scan;
 /* the makers of PCI parts: the only list (the device manager, Setup and the Nvidia driver use it) */
 const char *hw_vendor(u32 v) {
     switch (v) {
-    case 0x8086: return "Intel";
+    case PCI_VENDOR_INTEL: return "Intel";
     case PCI_VENDOR_NVIDIA: return "Nvidia";
     case 0x1002: case 0x1022: return "AMD";
     case 0x10EC: return "Realtek";
@@ -91,7 +91,7 @@ typedef struct {
 
 static int want_xhci(const HwPci *p) { return p->cls == 0x0C0330; }
 static int start_xhci(const HwPci *p) { usb_add_controller(p); return 1; }
-static int want_e1000(const HwPci *p) { return (p->cls >> 8) == 0x0200 && p->vendor == 0x8086 && e1000_supported(p->device); }
+static int want_e1000(const HwPci *p) { return (p->cls >> 8) == 0x0200 && p->vendor == PCI_VENDOR_INTEL && e1000_supported(p->device); }
 static int start_e1000(const HwPci *p) {
     if (have_nic) return 0;                         /* one cable card is enough */
     have_nic = e1000_start(p->bus, p->dev, p->fn, p->device);
@@ -103,7 +103,7 @@ static int start_rtl(const HwPci *p) {
     have_nic = rtl_start(p->bus, p->dev, p->fn, p->device);
     return have_nic ? 1 : -1;
 }
-static int want_iwx(const HwPci *p) { return (p->cls >> 8) == 0x0280 && p->vendor == 0x8086; }
+static int want_iwx(const HwPci *p) { return (p->cls >> 8) == 0x0280 && p->vendor == PCI_VENDOR_INTEL; }
 static int want_nvme(const HwPci *p) { return p->cls == 0x010802; }
 static int start_nvme(const HwPci *p) { return nvme_start(p->bus, p->dev, p->fn); }
 static int want_ahci(const HwPci *p) { return p->cls == 0x010601; }
@@ -172,7 +172,7 @@ static void hw_pci(const HwPci *p) {
         else if (shows) { state = C_HW_PARTLY; driver = "picture from the firmware (no graphics driver)"; }
     } else if (base == 0x02 && sub == 0x80) {               /* WiFi */
         kind = C_HW_WIFI; what = "WiFi card";
-        if (v == 0x8086) {
+        if (v == PCI_VENDOR_INTEL) {
             state = wf_ready ? C_HW_WORKS : wf_failed ? C_HW_PROBLEM : C_HW_READY;
             driver = wf_ready ? "Intel WiFi (from OpenBSD), running" : wf_failed ? "Intel WiFi (from OpenBSD): did not start" : "Intel WiFi (from OpenBSD), starts when WiFi is switched on";
         }

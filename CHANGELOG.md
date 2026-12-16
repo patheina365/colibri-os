@@ -14,6 +14,16 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.4.7.1 — 16.12.2026
+
+Kleine Änderung.
+
+- Das Terminal bleibt benutzbar, während der Nvidia-Treiber arbeitet
+  (`sudo gpu nvidia ...`). Der Bericht kommt nebenbei herein.
+- Files zeigt Verknüpfungen wie der Schreibtisch ohne „.shortcut“.
+- Aufgeräumt: Nvidia-, WLAN- und Akku-Treiber benutzen dieselben Bausteine,
+  Ausschalten und Neustarten gehen überall denselben Weg.
+
 ## 0.4.7.0 — 16.12.2026
 
 Mittlere Änderung: Anmelden von einem anderen Computer, Akku und Helligkeit.

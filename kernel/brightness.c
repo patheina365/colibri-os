@@ -64,7 +64,7 @@ void brightness_find(void) {
     u32 max, now, on;
     for (int i = 0; i < hardware_pci_count(); i++) {
         const HwPci *p = hardware_pci(i);
-        if (p->vendor != 0x8086) continue;
+        if (p->vendor != PCI_VENDOR_INTEL) continue;
         if ((p->cls >> 8) == 0x0601) bridge = p->device;
         if ((p->cls >> 16) == 0x03 && p->bus == 0) gpu = p;
     }
