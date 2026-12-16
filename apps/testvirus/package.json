@@ -1,6 +1,6 @@
 {
   "name": "Test Virus",
-  "version": "1.0",
+  "version": "1.1",
   "author": "Toobad Studios (test)",
   "description": "A HARMLESS test specimen (EICAR-style) to try out a defender -- signatures, spreading, mass writing, break-in and persistence attempts. For your own system only; dangerous calls are only logged."
 }

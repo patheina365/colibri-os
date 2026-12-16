@@ -26,6 +26,7 @@ void full_path(const char *p, char *out, int max);   /* absolute, . and .. worke
 int is_dir(const char *p);
 int exists(const char *p);
 int is_system_path(const char *full);   /* /apps or /system: changing it needs sudo */
+long now_s(void);                       /* seconds since the start (never jumps) */
 int have_sudo(void);                    /* this command runs with sudo */
 int ask_yes(const char *question);      /* question on stderr, answer from stdin: 1 = yes */
 int read_secret(const char *prompt, char *out, int max);   /* a password: the typing is not shown. 0 = ok */

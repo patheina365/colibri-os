@@ -233,8 +233,7 @@ static void ask_bar(int x, int y, int w) {
             r = c_sudo(password, 0);
             memset(password, 0, sizeof(password));
             if (r == 0 || r == 1) end_selected();
-            else { snprintf(message, sizeof(message), r == -C_EAGAIN ? "Too many wrong tries -- wait a moment."
-                                                                      : "Wrong password."); message_color = RED; }
+            else { snprintf(message, sizeof(message), "%s", c_sudo_text(r)); message_color = RED; }
         }
     }
 }
@@ -348,7 +347,7 @@ static void performance_page(int top) {
 /* --- Sensors ------------------------------------------------------------------------- */
 static void sensors_page(int top) {
     int x = CX, w = win.w - CX - 24, sy, temps = 0;
-    char t[48];
+    char t[96];
     if (!nsensors) {
         c_text_wrap(&win, x, top, w, "This PC tells Colibri nothing about its temperature, fans or battery yet. "
                     "The device manager reads them when it has a driver for the chip that measures them.",
@@ -365,7 +364,13 @@ static void sensors_page(int top) {
             if (s->hot && s->value >= s->hot) col = RED;
             else if (s->hot && s->value >= s->hot - 150) col = ORANGE;
             temps++;
-        } else if (s->kind == C_SENSOR_BATTERY) snprintf(t, sizeof(t), "%d %%", s->value);
+        } else if (s->kind == C_SENSOR_BATTERY) {
+            CBattery b;
+            char more[64] = "";
+            if (c_battery(&b) == 0) c_battery_text(&b, more, sizeof(more));
+            snprintf(t, sizeof(t), "%d %%  ·  %s", s->value, more);
+            if (b.state == C_BATTERY_DISCHARGING && s->value <= C_BATTERY_LOW) col = RED;
+        }
         else snprintf(t, sizeof(t), "%d rpm", s->value);
         c_group_row(&win, x, ry, w, i, s->name, 0);
         c_text_right(&win, x + w - 16, ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, t, C_FONT_NORMAL, col);

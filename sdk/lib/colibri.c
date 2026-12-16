@@ -50,6 +50,16 @@ int c_tcp_send(int h, const void *buf, int len) {
 }
 int c_tcp_recv(int h, void *buf, int max, int timeout_ms) { return (int)c_syscall(SYS_TCP_RECV, h, (long)buf, max, timeout_ms, 0); }
 void c_tcp_close(int h) { c_syscall(SYS_TCP_CLOSE, h, 0, 0, 0, 0); }
+int c_tcp_listen(int port) { return (int)c_syscall(SYS_TCP_LISTEN, port, 0, 0, 0, 0); }
+int c_tcp_accept(int listener, unsigned *ip, int *port) {
+    unsigned peer[2] = {0, 0};
+    int h = (int)c_syscall(SYS_TCP_ACCEPT, listener, (long)peer, 0, 0, 0);
+    if (h >= 0) { *ip = peer[0]; *port = (int)peer[1]; }
+    return h;
+}
+void c_tcp_unlisten(int listener) { c_syscall(SYS_TCP_UNLISTEN, listener, 0, 0, 0, 0); }
+int c_ssh(int what, CSsh *info) { return (int)c_syscall(SYS_SSH, what, (long)info, 0, 0, 0); }
+int c_ssh_check_code(const char *code) { return (int)c_syscall(SYS_SSH, C_SSH_CHECK_CODE, (long)code, 0, 0, 0); }
 int c_cores(CCoreInfo *info) { return (int)c_syscall(SYS_CORES, 0, (long)info, 0, 0, 0); }
 int c_cores_request(int n) { return (int)c_syscall(SYS_CORES, 1, n, 0, 0, 0); }
 int c_cores_enable(int on) { return (int)c_syscall(SYS_CORES, 2, on, 0, 0, 0); }
@@ -169,6 +179,22 @@ int c_devices(int what, char *text, int max) { return (int)c_syscall(SYS_DEVICES
 int c_hardware(CHwDevice *list, int max) { return (int)c_syscall(SYS_HARDWARE, (long)list, max, 0, 0, 0); }
 int c_reset_pc(void) { return (int)c_syscall(SYS_RESET_PC, 0, 0, 0, 0, 0); }
 int c_sensors(CHwSensor *list, int max) { return (int)c_syscall(SYS_HW_SENSORS, (long)list, max, 0, 0, 0); }
+int c_battery(CBattery *b) { return (int)c_syscall(SYS_BATTERY, (long)b, 0, 0, 0, 0); }
+void c_battery_retry(void) { c_syscall(SYS_BATTERY, 0, 0, 0, 0, 0); }
+void c_battery_text(const CBattery *b, char *out, int max) {
+    char t[32] = "";
+    if (b->minutes >= 60) snprintf(t, sizeof(t), "%d h %d min", b->minutes / 60, b->minutes % 60);
+    else if (b->minutes >= 0) snprintf(t, sizeof(t), "%d min", b->minutes);
+    switch (b->state) {
+    case C_BATTERY_DISCHARGING: snprintf(out, (size_t)max, *t ? "%s left" : "On battery", t); break;
+    case C_BATTERY_CHARGING: snprintf(out, (size_t)max, *t ? "Charging, full in %s" : "Charging", t); break;
+    case C_BATTERY_FULL: snprintf(out, (size_t)max, "Full, plugged in"); break;
+    case C_BATTERY_IDLE: snprintf(out, (size_t)max, "Plugged in, not charging"); break;
+    case C_BATTERY_WAIT: snprintf(out, (size_t)max, "Being read ..."); break;
+    case C_BATTERY_FAILED: snprintf(out, (size_t)max, "%s", b->why); break;
+    default: snprintf(out, (size_t)max, "No battery");
+    }
+}
 int c_gpu(int what, char *text, int max) { return (int)c_syscall(SYS_GPU, what, (long)text, max, 0, 0); }
 int c_disks(int what, int drive, unsigned long long block, char *text, int max) {
     return (int)c_syscall(SYS_DISKS, what | drive << 8, (long)block, (long)text, max, 0);
@@ -283,6 +309,10 @@ int c_window_resize(CWindow *win, int w, int h) {
     return 0;
 }
 int c_sudo(const char *pw, const char *new_pw) { return (int)c_syscall(SYS_SUDO, (long)pw, (long)new_pw, 0, 0, 0); }
+const char *c_sudo_text(int r) {
+    return r >= 0 ? "" : r == -C_EAGAIN ? "Too soon after a wrong password -- wait a moment."      /* 2 seconds; minutes after several */
+                       : r == -C_EACCES ? "Locked -- use the emergency console (hold F8)." : "Wrong password.";
+}
 int c_users(CUser *list, int max) { return (int)c_syscall(SYS_USERS, (long)list, max, 0, 0, 0); }
 int c_user_add(const char *name, const char *pw, unsigned rights) { return (int)c_syscall(SYS_USER_ADD, (long)name, (long)pw, rights, 0, 0); }
 int c_user_delete(const char *name, int files_too) { return (int)c_syscall(SYS_USER_DELETE, (long)name, files_too, 0, 0, 0); }
@@ -1164,6 +1194,42 @@ int c_spawn_app(const char *app, const char *file) {
     return file ? c_spawn_with(p, file) : c_spawn(p);
 }
 
+void c_app_title(const char *app, char *out, int max) {
+    char p[200];
+    FILE *f;
+    snprintf(p, sizeof(p), "/apps/%s/name.txt", app);
+    snprintf(out, (size_t)max, "%s", app);
+    if (!(f = fopen(p, "r"))) return;
+    if (fgets(p, sizeof(p), f)) {
+        p[strcspn(p, "\r\n")] = 0;
+        if (p[0]) snprintf(out, (size_t)max, "%s", p);
+    }
+    fclose(f);
+}
+
+int c_shortcut_make(const char *app, const char *folder, char *name, int max) {
+    char title[64], p[400];
+    FILE *f;
+    c_app_title(app, title, sizeof(title));
+    snprintf(name, (size_t)max, "%s" C_SHORTCUT, title);
+    snprintf(p, sizeof(p), "%s/%s", folder, name);
+    if (!(f = fopen(p, "w"))) return -1;
+    fprintf(f, "%s\n", app);
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+int c_shortcut_app(const char *path, char *app, int max) {
+    char t[64] = "";
+    FILE *f;
+    if (!c_ends_with(path, C_SHORTCUT) || !(f = fopen(path, "r"))) return 0;
+    if (!fgets(t, sizeof(t), f)) t[0] = 0;
+    fclose(f);
+    t[strcspn(t, "\r\n")] = 0;
+    if (!t[0] || t[0] == '.' || strchr(t, '/')) return 0;      /* (only a name in /apps, never a path) */
+    snprintf(app, (size_t)max, "%s", t);
+    return 1;
+}
+
 int c_open_path(const char *path) {
     struct stat st;
     const char *name = strrchr(path, '/');
@@ -1178,6 +1244,7 @@ int c_open_path(const char *path) {
     if (strlen(name) > 8 && !strcasecmp(name + strlen(name) - 8, ".colibri")) return c_spawn_app("installer", path);
     {
         char app[300];
+        if (c_shortcut_app(path, app, sizeof(app))) return c_spawn_app(app, 0);
         if (c_app_for_file(name, app, sizeof(app))) return c_spawn_with(app, path);
     }
     if (c_is_text_file(name)) return c_spawn_app("texteditor", path);
@@ -1274,6 +1341,29 @@ void c_draw_wifi(CWindow *win, int x, int y, int s, int level, CColor on, CColor
     for (int i = 0; i < 3; i++) {
         float r0 = w + g + i * (t + g);
         wifi_band(win, cx, cy, r0, r0 + t, level > i ? on : off);
+    }
+}
+
+void c_draw_battery(CWindow *win, int x, int y, int w, int h, const CBattery *b, CColor on) {
+    int r = h / 4, edge = h / 12 > 1 ? h / 12 : 1, in = edge + (h / 12 > 1 ? h / 12 : 1), body = w - h / 5 - 1, room = body - 2 * in, fill;
+    CColor back = (on & 0xFFFFFF) | 0x70000000u, level = on;
+    for (int i = 0; i < edge; i++) c_round_outline(win, x + i, y + i, body - 2 * i, h - 2 * i, r - i, back);
+    c_round_rect(win, x + body + 1, y + h / 3, h / 5, h - 2 * (h / 3), h / 10, back);       /* the pole */
+    if (b->percent < 0) return;
+    if (b->state == C_BATTERY_CHARGING) level = C_COLOR_GOOD;
+    else if (b->state == C_BATTERY_DISCHARGING && b->percent <= C_BATTERY_LOW) level = C_COLOR_BAD;
+    fill = room * b->percent / 100;
+    if (fill < 2) fill = 2;
+    c_round_rect(win, x + in, y + in, fill, h - 2 * in, fill / 2 < r - in + 1 ? fill / 2 : r - in + 1, level);
+    if (b->mains == 1) {                                            /* plugged in: a flash, with a rim to stand out */
+        static const float f[12] = {0.12f, -0.62f, -0.34f, 0.10f, -0.04f, 0.10f, -0.12f, 0.62f, 0.34f, -0.10f, 0.04f, -0.10f};
+        float p[12], S = (float)win->scale, cx = (x + body / 2.0f) * S, cy = (y + h / 2.0f) * S;
+        int n = 6, dark_rim = ((on >> 8) & 255) > 128;
+        for (int k = 1; k >= 0; k--) {
+            float g = h * S * (k ? 0.92f : 0.70f);
+            for (int i = 0; i < 6; i++) { p[2 * i] = cx + f[2 * i] * g * (k ? 1.15f : 1); p[2 * i + 1] = cy + f[2 * i + 1] * g; }
+            c_office_polygon(win, p, &n, 1, k ? (dark_rim ? C_RGB(30, 32, 40) : C_RGB(250, 250, 252)) : on, 0);
+        }
     }
 }
 

@@ -41,9 +41,8 @@ int main(int argc, char **argv) {
         if (read_secret("Password for sudo: ", pw, sizeof(pw)) < 0) return 1;
         r = c_sudo_ticket(pw);
         memset(pw, 0, sizeof(pw));
-        if (r == -C_EAGAIN) { fail("too many wrong passwords -- wait a few minutes, then try again (right after a wrong one: 2 seconds)"); return 1; }
-        if (r == -C_EACCES) { fail("locked after 10 wrong passwords -- use the emergency console (hold F8 for 5 seconds)"); return 1; }
-        if (r != 0) fail("wrong password");
+        if (r != 0) fail("%s", c_sudo_text(r));
+        if (r == -C_EAGAIN || r == -C_EACCES) return 1;
         if (r != 0 && tries < 2) sleep(2);              /* right after a wrong one, the kernel waits 2 seconds anyway */
     }
     if (r != 0) return 1;

@@ -252,6 +252,21 @@ int hardware_pci_count(void);
 const HwPci *hardware_pci(int i);
 int hardware_list(CHwDevice *out, int max);
 int hardware_sensors(CHwSensor *out, int max);
+int acpi_has_battery(void);                   /* acpi.c: do the PC's tables speak of one? */
+/* power.c: battery, mains and the power button, through the ACPI module (drivers/acpi) */
+void power_service(void);                     /* from the device manager, often */
+void battery_get(CBattery *out);              /* what is known right now (does not wait) */
+void battery_retry(void);
+int power_light(int percent);                 /* the screen's light the ACPI way; 0 = this PC has none */
+/* brightness.c: the screen's light */
+void brightness_find(void);                   /* at start: the graphics chip's own light control */
+void brightness_service(void);
+void brightness_acpi(int percent);            /* power.c: there is (again) a light here; -1 = no, it does not work */
+int brightness_get(void);
+int brightness_real(void);                    /* 1 = the light itself, 0 = only the picture is darkened */
+void brightness_set(int percent);
+void brightness_key(int dir, int held);       /* a key: +1 brighter, -1 darker, 0 let go; held = 1: goes on until let go */
+int brightness_shown(void);                   /* the small bar on the screen: percent, -1 = not now */
 void hardware_service(void);
 int usb_keyboards(void);           /* trusted USB keyboards */
 int usb_disk_find(int nth);        /* USB sticks: index, -1 = none */
@@ -334,6 +349,23 @@ typedef struct __attribute__((packed)) {        /* FAT32 FSInfo block: a note of
     u32 trail;                                  /* 0xAA550000 */
 } FsInfo;
 _Static_assert(sizeof(FsInfo) == 512, "FSInfo layout");
+typedef struct __attribute__((packed)) {        /* one entry of a FAT32 folder */
+    u8 name[11];                                /* "NOTES~1 TXT"; name[0]: ENTRY_END, ENTRY_GONE or a letter */
+    u8 attr;                                    /* ATTR_... */
+    u8 nt, made_tenth;
+    u16 made_time, made_date, read_date;
+    u16 cluster_high, time, date, cluster_low;  /* time, date: last change */
+    u32 size;
+} DirEntry;
+typedef struct __attribute__((packed)) {        /* a piece of a long name: 13 letters, in front of its DirEntry */
+    u8 order;                                   /* 1, 2, 3 ...; the last piece comes first, with LONG_LAST */
+    u16 a[5];
+    u8 attr, type, sum;                         /* attr = ATTR_LONG; sum: of the short name it belongs to */
+    u16 b[6], zero, c[2];
+} LongEntry;
+_Static_assert(sizeof(DirEntry) == 32 && sizeof(LongEntry) == 32, "FAT32 folder layout");
+enum { ENTRY_END = 0, ENTRY_GONE = 0xE5, LONG_LAST = 0x40,
+       ATTR_LABEL = 0x08, ATTR_FOLDER = 0x10, ATTR_CHANGED = 0x20, ATTR_LONG = 0x0F };
 
 /* A drive's whole part table in memory (disk.c); ents points to a shared 64 KB buffer */
 typedef struct {
@@ -430,6 +462,11 @@ void sha256(const u8 *data, u64 n, u8 out[32]);
 i64 sudo_call(u64 *until, const char *pw, const char *new_pw);
 int sudo_has_password(void);
 extern const char *const personal_files[];   /* reset.c: the person's own files (0 at the end) */
+#define SSH_KEY_FILE "/system/ssh/host.key"        /* this PC's own SSH key: only the service reads it */
+#define SSH_PRINT_FILE "/system/ssh/fingerprint.txt"   /* ... and what others see of it */
+void ssh_service(void);             /* ssh.c: from the shell keeper */
+int ssh_is_service(int pid);
+i64 ssh_syscall(int pid, int what, CSsh *out, const char *code, int sudo);
 #define BOOT_NOTE_FILE "/system/bootentry.todo"   /* install.c -> boot.c: make the boot menu entry */
 int install_syscall(int what, int option, u64 size_mb, char *out, int max);
 int update_look(CUpdate *u);        /* update.c: is there a newer Colibri on a stick? */
@@ -570,6 +607,9 @@ int net_tcp_status(int pid, int h);
 int net_tcp_send(int pid, int h, const u8 *data, int len);
 int net_tcp_recv(int pid, int h, u8 *out, int max);
 void net_tcp_close(int pid, int h);
+int net_tcp_listen(int pid, int port);       /* others may connect to this PC: -> listen handle */
+int net_tcp_accept(int pid, int l, u32 *ip, u32 *port);   /* who did: -> connection handle, -C_EAGAIN = nobody */
+void net_tcp_unlisten(int pid, int l);
 void net_process_gone(int pid);
 void notify_from_program(const char *program_path, const char *name, const char *text);
 int compositor_power_later(int mode, int seconds);

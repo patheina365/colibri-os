@@ -212,6 +212,11 @@ uint32_t c_crc32(const void *data, size_t len);     /* the zip/PNG checksum (fas
 
 /* --- Network (IPv4 over cable). Addresses: a.b.c.d = a<<24 | b<<16 | c<<8 | d --- */
 int c_net_info(CNetInfo *out);
+int c_tcp_listen(int port);             /* others may connect to this PC: a handle (only the SSH service, or with sudo) */
+int c_tcp_accept(int listener, unsigned *ip, int *port);      /* who did: a connection handle, -C_EAGAIN = nobody now */
+void c_tcp_unlisten(int listener);
+int c_ssh(int what, CSsh *info);        /* signing in from another computer: C_SSH_... (info only for C_SSH_INFO) */
+int c_ssh_check_code(const char *code); /* only the SSH service */
 int c_dns_lookup(const char *name, unsigned *ip, int timeout_ms);   /* 0 = ok; also takes "1.2.3.4" */
 int c_tcp_connect(unsigned ip, int port, int timeout_ms);            /* handle >= 0, or < 0 */
 int c_tcp_send(int h, const void *buf, int len);                     /* sends all of it; < 0 = error */
@@ -296,6 +301,11 @@ void c_wifi_forget(void);                               /* forget the saved netw
 int c_devices(int what, char *text, int max);
 int c_hardware(CHwDevice *list, int max);   /* the device manager: every device and its driver */
 int c_sensors(CHwSensor *list, int max);
+void c_battery_retry(void);                /* C_BATTERY_FAILED: try again at the next start */
+int c_battery(CBattery *b);                /* charge, plug, time left -> 0; b->state C_BATTERY_NONE = this PC has none */
+void c_battery_text(const CBattery *b, char *out, int max);   /* "3 h 12 min left", "Charging, full in 40 min" ... */
+/* a battery lying on its side, as full as it is; on = the colour of the outline; red when low, a flash when plugged in */
+void c_draw_battery(CWindow *win, int x, int y, int w, int h, const CBattery *b, CColor on);
 int c_spawn_ex(const CSpawn *s);           /* start a command: arguments, its 0/1/2, sudo (see CSpawn) -> pid */
 int c_sudo_ticket(const char *password);    /* only for /system/bin/sudo: 0 = yes, -C_EPERM wrong/no, -C_EAGAIN wait, -C_EACCES locked */
 /* Users (several people on one PC). Changing them needs sudo; the list does not. */
@@ -370,6 +380,7 @@ uint32_t *c_icon_scaled(const uint32_t *icon_rgba, int size);   /* a raw C_ICON_
    negative = wrong (C_EPERM) or too fast after a wrong one (C_EAGAIN).
    c_sudo(0, new) sets the first password (or a new one while allowed). */
 int c_sudo(const char *password, const char *new_password);
+const char *c_sudo_text(int r);             /* why c_sudo / c_sudo_ticket said no, in words ("" = it said yes) */
 
 /* --- Settings store --------------------------------------------------------
    Remembered across restarts (saved in /system/settings.db with a checksum
@@ -420,6 +431,14 @@ int c_spawn_app(const char *app, const char *file);
 /* Open like a double click: folder -> Files, app folder -> start it,
    text file -> Text Editor. Returns < 0 if there is no program for it. */
 int c_open_path(const char *path);
+/* A shortcut to an app: a small file "Settings.shortcut" (its text: the app's folder name in
+   /apps). The desktop and Files show it with the app's icon, c_open_path starts the app.
+   c_shortcut_make: into this folder, name gets the file's name; 0 = there it is (also when it was already).
+   c_shortcut_app: is this file a shortcut? 1 = yes, app gets the app's folder name (it may be gone by now) */
+#define C_SHORTCUT ".shortcut"
+int c_shortcut_make(const char *app, const char *folder, char *name, int max);
+int c_shortcut_app(const char *path, char *app, int max);
+void c_app_title(const char *app, char *out, int max);  /* the name an app shows: "texteditor" -> "Text Editor" */
 
 /* --- Office apps: the same layout for PowerBird, PageBird, CountBird --------------
    One look for all office apps (PowerBird is the model). The window is built like this:

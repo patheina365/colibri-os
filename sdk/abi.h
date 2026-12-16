@@ -113,6 +113,10 @@
 #define SYS_TCP_SEND        534 /* (h, buf, len) -> bytes taken (waits while the buffer is full) */
 #define SYS_TCP_RECV        535 /* (h, buf, max, timeout ms) -> bytes, 0 = none in time, -1 = closed */
 #define SYS_TCP_CLOSE       536 /* (h) */
+#define SYS_TCP_LISTEN      591 /* (port) -> listen handle: others may connect to this PC there (only the SSH service, or with sudo) */
+#define SYS_TCP_ACCEPT      592 /* (listen handle, unsigned peer[2]: ip, port) -> connection handle, -C_EAGAIN = nobody now */
+#define SYS_TCP_UNLISTEN    593 /* (listen handle) */
+#define SYS_SSH             590 /* (what = C_SSH_..., CSsh * or code) signing in from another computer (kernel/ssh.c) */
 #define SYS_WINDOW_MIN_SIZE 539 /* (id, width, height): the window is never made smaller than this (0, 0 = the usual) */
 #define SYS_WINDOW_TITLE_COLOR 540
 #define SYS_HARDWARE        551 /* (CHwDevice *list, max) -> count: every device in the PC and its driver (device manager) */
@@ -151,6 +155,7 @@
 #define SYS_UPDATE          577 /* (what, CUpdate *): 0 = is there a newer Colibri on a stick? 1 = install it (sudo / setup; restarts the PC) */
 #define SYS_DISKS           575 /* (what | drive << 8, block, &text, max) -> length: 0 = drives + parts, 1 = one drive, 2 = one block as hex (sudo) */
 #define SYS_RANDOM          574 /* (buffer, n <= 4096) unpredictable bytes from the kernel (kernel/cpu.c random_bytes) */
+#define SYS_BATTERY         578 /* (CBattery *) the battery, also whether there is one at all (kernel/power.c); (0) = C_BATTERY_FAILED: try again at the next start */
 #define SYS_CORES           568 /* (what, a, b): 0 = info into CCoreInfo a; 1 = I want a cores of my own (returns how many); 2 = sudo: several cores on (a=1) / off from the next start */
 #define SYS_PING            537 /* (ip, timeout ms, ttl, &CPingResult) -> round trip in ms; ttl 0 = normal (traceroute: 1, 2, 3 ...) */
 #define SYS_MENU_PICK       530 /* (id, item) taskbar only: sends EV_MENU with x = item to the window's program */
@@ -172,6 +177,9 @@
 #define SET_GLASS_SPEED 6   /* read only: ms one whole screen of glass takes on this PC */
 #define SET_WALLPAPER   7   /* the wallpaper's number: /system/wallpapers/<nr>-<name>.qoi (unpacked to /system/wallpaper.raw) */
 #define SET_POWER_SAVE  8   /* 1 = power saving (laptops): fewer pictures a second, no glass, the processor rests more */
+#define SET_BRIGHTNESS  9   /* the screen's brightness, C_BRIGHTNESS_MIN..100 percent (kernel/brightness.c) */
+#define SET_BRIGHTNESS_REAL 10  /* read only: 1 = the screen's light itself, 0 = only the picture is darkened (saves no power) */
+#define C_BRIGHTNESS_MIN 5  /* never all black */
 
 /* Window flags for SYS_WINDOW_NEW (in the upper bits of the width) */
 #define WINDOW_RESIZABLE    0x10000
@@ -323,6 +331,37 @@ typedef struct {
     char device[48];        /* "AMD Ryzen 5 7600X 6-Core Processor" */
 } CHwSensor;
 
+/* the battery (SYS_BATTERY); several batteries count as one */
+enum { C_BATTERY_NONE,          /* this PC has none */
+       C_BATTERY_DISCHARGING, C_BATTERY_CHARGING,
+       C_BATTERY_FULL,          /* plugged in and full */
+       C_BATTERY_IDLE,          /* plugged in, neither charging nor full (some laptops stop early) */
+       C_BATTERY_WAIT,          /* there is one, but Colibri does not know it yet */
+       C_BATTERY_FAILED };      /* there is one, but it cannot be read ("why") */
+#define C_BATTERY_LOW 10        /* percent: from here on it is shown red, with a warning */
+typedef struct {
+    int state;
+    int percent;                /* 0..100, -1 = unknown */
+    int minutes;                /* until empty / until full, -1 = unknown */
+    int mains;                  /* 1 = plugged in, 0 = not, -1 = unknown */
+    int milliwatts;             /* what flows in or out right now, -1 = unknown */
+    int health;                 /* what it holds today in percent of when it was new, -1 = unknown */
+    int count;                  /* how many batteries */
+    char name[48];              /* maker and model */
+    char why[96];               /* C_BATTERY_FAILED: the reason */
+} CBattery;
+
+/* signing in from another computer (SYS_SSH) */
+enum { C_SSH_INFO,              /* (CSsh *) */
+       C_SSH_ON, C_SSH_OFF,     /* on needs sudo, off does not */
+       C_SSH_NEW_CODE,          /* sudo: a code that lets one new computer in (5 minutes) */
+       C_SSH_CHECK_CODE };      /* (code, 6 digits) only the service: 0 right, -C_EACCES wrong, -C_ENOENT there is none */
+typedef struct {
+    int on, running;
+    int code_seconds;           /* the code is good for so long, 0 = there is none */
+    char code[8];
+} CSsh;
+
 /* graphics cards (SYS_GPU). The Nvidia driver works on its own: starting it returns at once
    (0, or -C_EBUSY while it works); C_GPU_STATE says how it is, C_GPU_REPORT what it said so far. */
 enum { C_GPU_LIST,              /* -> length of the text: the cards in this PC */
@@ -334,6 +373,9 @@ enum { C_GPU_LIST,              /* -> length of the text: the cards in this PC *
        C_GPU_REPORT,            /* -> length of the text: the driver's report, it only ever grows until the next start */
        C_GPU_STATE };           /* -> C_GPU_IDLE, _WORKING or _OFF */
 enum { C_GPU_IDLE, C_GPU_WORKING, C_GPU_OFF };      /* off: it hung or crashed, only a restart of the PC helps */
+
+/* the line below a bar while a drive is being written (the kernel's work_screen and the setup) */
+#define C_TEXT_KEEP_ON "Please do not switch off the PC or pull out the stick."
 
 /* a newer Colibri on a stick (SYS_UPDATE) */
 enum { C_UPDATE_NO_STICK,       /* no stick with a Colibri on it (or an old one, from before there were updates) */

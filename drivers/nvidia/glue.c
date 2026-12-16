@@ -192,57 +192,11 @@ void os_bug_check(NvU32 code, const char *text) { say("NV: bug check %u: %s", co
 void os_add_record_for_crashLog(void *p, NvU32 size) { (void)p; (void)size; }
 void os_delete_record_for_crashLog(void *p) { (void)p; }
 
-/* --- Memory ------------------------------------------------------------------
-   Small pieces come from free lists of 32 .. 2048 bytes, carved out of 64 KB
-   chunks; big ones get pages of their own. A 16-byte header remembers which. */
-typedef struct Hdr { NvU64 pages; NvU32 cls, magic; } Hdr;
-typedef struct Free { struct Free *next; } Free;
-#define CLASSES 7
-#define MAGIC 0xC011B21u
-static Free *free_list[CLASSES];
-static char *chunk;
-static NvU64 chunk_left;
-
-static void *mem_get(NvU64 size) {
-    NvU64 need = size + sizeof(Hdr);
-    Hdr *h;
-    if (need <= 2048) {
-        int c = 0;
-        while ((32ull << c) < need) c++;
-        if (free_list[c]) {
-            h = (Hdr *)free_list[c];
-            free_list[c] = free_list[c]->next;
-        } else {
-            if (chunk_left < (32ull << c)) {
-                chunk = (char *)C->pages_alloc(16);
-                if (!chunk) return 0;
-                chunk_left = 16 * 4096;
-            }
-            h = (Hdr *)chunk;
-            chunk += 32ull << c;
-            chunk_left -= 32ull << c;
-        }
-        memset(h, 0, 32ull << c);
-        h->cls = (NvU32)c;
-    } else {
-        NvU64 pages = (need + 4095) / 4096;
-        h = (Hdr *)C->pages_alloc(pages);
-        if (!h) return 0;
-        h->pages = pages;
-        h->cls = 255;
-    }
-    h->magic = MAGIC;
-    return h + 1;
-}
-static void mem_put(void *p) {
-    Hdr *h;
-    if (!p) return;
-    h = (Hdr *)p - 1;
-    if (h->magic != MAGIC) { say("NV: freeing memory that was never given out (%p)", p); return; }
-    h->magic = 0;
-    if (h->cls == 255) C->pages_free((NvU64)h, h->pages);
-    else { Free *f = (Free *)h; f->next = free_list[h->cls]; free_list[h->cls] = f; }
-}
+/* --- Memory (the small heap all driver modules share) -------------------------- */
+#define HEAP_PAGES_ALLOC(n) C->pages_alloc(n)
+#define HEAP_PAGES_FREE(a, n) C->pages_free((NvU64)(a), n)
+#define HEAP_BAD(p) say("NV: freeing memory that was never given out (%p)", p)
+#include "../heap.h"
 
 NV_STATUS os_alloc_mem(void **addr, NvU64 size) {
     *addr = mem_get(size);

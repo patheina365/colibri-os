@@ -266,6 +266,11 @@ def build_commands(sdk):
     common = os.path.join(obj_dir, "common.o")
     run(APP_FLAGS + ["-I" + src, "-c", "-o", common, os.path.join(src, "common.c")])
     aliases = {"rm": ["rmdir"], "cp": ["mv"], "head": ["tail"], "true": ["false"], "ls": ["dir"]}
+    crypto = []                                         # only for the SSH programs (bin/sshproto.h)
+    for f in ("monocypher.c", "monocypher-ed25519.c", "sha256.c"):
+        o = os.path.join(obj_dir, f[:-2] + ".o")
+        run(APP_FLAGS + ["-Wno-all", "-c", "-o", o, os.path.join(HERE, "crypto", f)])
+        crypto.append(o)
     made = []
     for f in sorted(os.listdir(src)):
         if not f.endswith(".c") or f == "common.c":
@@ -274,9 +279,11 @@ def build_commands(sdk):
         o = os.path.join(obj_dir, name + ".o")
         prog = os.path.join(obj_dir, name)
         try:
-            run(APP_FLAGS + ["-I" + src, "-c", "-o", o, os.path.join(src, f)])
+            ssh = '"sshproto.h"' in open(os.path.join(src, f), encoding="utf-8").read()
+            run(APP_FLAGS + ["-I" + src, "-I" + os.path.join(HERE, "crypto"),
+                             "-I" + os.path.join(HERE, "apps", "browser", "bearssl", "inc"), "-c", "-o", o, os.path.join(src, f)])
             run([LLD, "-static", "-pie", "--no-dynamic-linker", "-z", "norelro", "-z", "noexecstack",
-                 "--gc-sections", "-e", "_start", "-o", prog, o, common] + sdk)
+                 "--gc-sections", "-e", "_start", "-o", prog, o, common] + (crypto if ssh else []) + sdk)
         except SystemExit as e:
             print("  Command    %-14s FAILED, left out (%s)" % (name, e))
             continue
@@ -354,7 +361,7 @@ def build_nvidia():
     folder = os.path.join(BUILD, "nvidia")
     os.makedirs(folder, exist_ok=True)
     mod = os.path.join(folder, "nvidia.mod")
-    inputs = [core, kms] + [os.path.join(src, f) for f in os.listdir(src)]
+    inputs = [core, kms, os.path.join(HERE, "drivers", "heap.h")] + [os.path.join(src, f) for f in os.listdir(src)]
     if not os.path.exists(mod) or max(os.path.getmtime(f) for f in inputs) > os.path.getmtime(mod):
         llvm = "/opt/homebrew/opt/llvm/bin/"
         flags = [line for line in open(os.path.join(src, "core_flags.txt")).read().split("\n") if line]
@@ -423,6 +430,34 @@ def build_nvidia():
         shutil.rmtree(fw_dst, ignore_errors=True)
 
 
+def build_acpi():
+    """ACPI driver module: the battery, the mains plug, brightness keys (kernel/power.c).
+    uACPI (drivers/acpi/uacpi, MIT) + our own parts in drivers/acpi. Result on the
+    stick: COLIBRI/DRIVERS/ACPI/ACPI.MOD."""
+    src = os.path.join(HERE, "drivers", "acpi")
+    files = sorted(glob.glob(os.path.join(src, "*.c"))) + sorted(glob.glob(os.path.join(src, "uacpi", "source", "*.c")))
+    folder = os.path.join(BUILD, "acpi")
+    os.makedirs(folder, exist_ok=True)
+    mod = os.path.join(folder, "acpi.mod")
+    inputs = files + glob.glob(os.path.join(src, "**", "*.h"), recursive=True) + [
+        os.path.join(HERE, "drivers", "heap.h"), os.path.join(HERE, "sdk", "abi.h")]
+    if not os.path.exists(mod) or max(os.path.getmtime(f) for f in inputs) > os.path.getmtime(mod):
+        cc = ["clang", "-target", "x86_64-unknown-linux-gnu", "-std=gnu17", "-ffreestanding", "-nostdlibinc", "-fpie",
+              "-fvisibility=hidden", "-mno-red-zone", "-mgeneral-regs-only", "-O2", "-ffunction-sections", "-fdata-sections",
+              "-fno-stack-protector", "-Wall", "-Wextra", "-Wno-unused-parameter",
+              "-ffile-prefix-map=%s/=" % HERE, "-I", os.path.join(src, "uacpi", "include")]
+        objects = []
+        for f in files:
+            o = os.path.join(folder, ("uacpi_" if "uacpi" in os.path.relpath(f, src) else "") + os.path.basename(f)[:-2] + ".o")
+            run(cc + ["-c", "-o", o, f])
+            objects.append(o)
+        run([LLD, "-pie", "--no-dynamic-linker", "-Bsymbolic", "--gc-sections", "-z", "norelro",
+             "-z", "nognustack", "-e", "acpimod_entry", "-o", mod] + objects)
+    dst_dir = os.path.join(STICK, "COLIBRI", "DRIVERS", "ACPI")
+    os.makedirs(dst_dir, exist_ok=True)
+    shutil.copy(mod, os.path.join(dst_dir, "ACPI.MOD"))
+
+
 def build_rescue_pack(out):
     """A copy of the system apps for the F8 console ("restore"). It lies in
     \\EFI\\BOOT next to the kernel: Colibri itself cannot see or delete it.
@@ -474,7 +509,9 @@ def build_licenses():
                     found.append(text)
         return "\n\n".join(found)
 
-    parts = [("BearSSL (secure connections in the Browser)", read(HERE, "apps", "browser", "bearssl", "LICENSE.txt"))]
+    parts = [("BearSSL (secure connections in the Browser, SSH)", read(HERE, "apps", "browser", "bearssl", "LICENSE.txt")),
+             ("Monocypher (SSH)", read(HERE, "crypto", "LICENCE.md")),
+             ("uACPI (reading the battery of laptops)", read(HERE, "drivers", "acpi", "uacpi", "LICENSE"))]
     js = os.path.join(ext, "quickjs-ng", "quickjs-amalgam.c")
     if os.path.exists(js):
         parts.append(("QuickJS-ng (JavaScript in the Browser)", notices([js])))
@@ -517,6 +554,10 @@ def build_release_list():
                    "1" if rel.lower() == "colibri/system/autostart.txt" else "-"
             data = open(full, "rb").read()
             lines.append("%08x %d %s %s" % (zlib.crc32(data), len(data), mark, rel))
+            if len(rel.encode()) > 122:
+                sys.exit("release.txt: path too long for the updater (UpFile in kernel/update.c): " + rel)
+    if len(lines) > 512:
+        sys.exit("release.txt: %d files, the updater takes 512 (UP_MAX in kernel/update.c)" % len(lines))
     with open(out, "w") as o:
         o.write("Colibri OS %s\n%s\nend %d\n" % (version, "\n".join(lines), len(lines)))
 
@@ -555,6 +596,7 @@ def main():
     build_runtimes()
     build_nvidia()
     build_wifi()
+    build_acpi()
     os.makedirs(os.path.join(STICK, "EFI", "BOOT"), exist_ok=True)
     build_rescue_pack(os.path.join(STICK, "EFI", "BOOT", "RESCUE.PAK"))
     shutil.copy(efi, os.path.join(STICK, "EFI", "BOOT", "BOOTX64.EFI"))

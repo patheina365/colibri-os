@@ -280,8 +280,11 @@ static int account_ok(int without_password) {
         r = c_sudo(0, pw);
         if (r == 0) r = c_sudo(pw, 0);
     }
-    if (r == -C_EAGAIN) { snprintf(msg, sizeof(msg), "Too fast -- wait 2 seconds and try again."); return 0; }
-    if (r != 0) { snprintf(msg, sizeof(msg), "Wrong password."); pw[0] = 0; ui.focus = 2; return 0; }
+    if (r != 0) {
+        snprintf(msg, sizeof(msg), "%s", c_sudo_text(r < 0 ? r : -C_EPERM));
+        if (r != -C_EAGAIN) { pw[0] = 0; ui.focus = 2; }     /* (too soon: keep what was typed) */
+        return 0;
+    }
     memset(pw, 0, sizeof(pw));
     memset(pw2, 0, sizeof(pw2));
     c_pref_set_text("system.user_name", name);
@@ -1004,7 +1007,7 @@ static void disk_count(void) {
 
 static const char *const dk_steps[] = {"Making Colibri's part ...", "Preparing it ...", "Copying Colibri ...", "Adding it to the boot menu ...", 0};
 static void disk_work_draw(void) {
-    disk_title("Installing", "Please do not switch off the PC or pull out the stick.");
+    disk_title("Installing", C_TEXT_KEEP_ON);
     for (int i = 0; dk_steps[i]; i++)
         center_text(card_y + 140 + 34 * i, dk_steps[i], i == dk_work ? C_FONT_BOLD : C_FONT_NORMAL,
                     i < dk_work ? C_COLOR_GOOD : i == dk_work ? c_theme.text : c_theme.text_dim);

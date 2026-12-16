@@ -540,12 +540,21 @@ static int pgfx_text(int x, int y, const char *t, int font, Color col) {
 }
 
 /* --- Putting it on the screen ------------------------------------------ */
+static u32 gfx_light = 256;
+static inline u32 dimmed(u32 p) {
+    return ((p & 0xFF00FF) * gfx_light >> 8 & 0xFF00FF) | ((p & 0xFF00) * gfx_light >> 8 & 0xFF00);
+}
 static void present_line(int y, int x0, int x1) {
     u32 *q = gfx_back + (u64)y * phys_w;
     volatile u32 *d = gfx_fb + (u64)y * gfx_fb_pitch;
     int x;
     int cr = y - gfx_cursor_y;
-    if (gfx_fb_bgr) {
+    if (gfx_light < 256) {
+        for (x = x0; x < x1; x++) {
+            u32 p = dimmed(q[x]);
+            d[x] = gfx_fb_bgr ? p : ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
+        }
+    } else if (gfx_fb_bgr) {
         for (x = x0; x < x1; x++) d[x] = q[x];
     } else {
         for (x = x0; x < x1; x++) {
@@ -562,6 +571,7 @@ static void present_line(int y, int x0, int x1) {
             u32 c = img[x], p;
             if (!(c >> 24) || px < x0 || px >= x1) continue;
             p = gfx_blend(q[px], c & 0xFFFFFF, c >> 24);
+            if (gfx_light < 256) p = dimmed(p);
             if (!gfx_fb_bgr) p = ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
             d[px] = p;
         }
@@ -594,6 +604,12 @@ void gfx_present(void) {
 }
 
 void gfx_invalidate_all(void) { gfx_mark_dirty(0, 0, phys_w, phys_h); }
+void gfx_dim(int light) {
+    u32 l = light < 16 ? 16 : light > 256 ? 256 : (u32)light;
+    if (l == gfx_light) return;
+    gfx_light = l;
+    gfx_invalidate_all();
+}
 
 /* --- Pixel look (crash screen, emergency console) ------------------------
    Between begin and end everything is drawn on a small screen (about 850-960

@@ -1198,45 +1198,168 @@ static void ribbon_trans(void) {
     group_label(x0, x, "Timing");
 }
 
-/* --- Animations of single objects ------------------------------------------------------------- */
+/* --- Animations of single objects -------------------------------------------------------------
+   The user sees steps (anim_steps): the same number on the slide = starts at the same time.
+   Changes work on keys = step * 100, so there is room for new steps in between. */
+#define STEP_ROOM 100           /* more than MAX_OBJS */
+enum { HOW_TOGETHER, HOW_IN_TURN, HOW_EACH_CLICK };     /* several selected objects */
+
+static int anim_keys(int *key, int *start) {
+    int n = anim_steps(S(), key, start);
+    for (int i = 0; i < S()->n; i++) key[i] *= STEP_ROOM;
+    return n;
+}
+
+static int animated_selected(void) {
+    int n = 0;
+    for (int i = 0; i < S()->n; i++) n += S()->o[i].sel && S()->o[i].anim;
+    return n;
+}
+
+/* the selected objects: all in one step, one step after the other, or each on its own click */
+static void arrange_steps(int how) {
+    int key[MAX_OBJS], start[MAX_OBJS], first = -1, n = 0;
+    anim_keys(key, start);
+    for (int i = 0; i < S()->n; i++)
+        if (S()->o[i].sel && key[i] && (first < 0 || S()->o[i].anim_order < S()->o[first].anim_order)) first = i;
+    if (first < 0) return;
+    {
+        int k0 = key[first], s0 = how == HOW_EACH_CLICK ? AS_CLICK : start[first];
+        for (int ord = 1; ord <= anim_count(S()); ord++)
+            for (int i = 0; i < S()->n; i++) {
+                if (S()->o[i].anim_order != ord || !S()->o[i].sel || !S()->o[i].anim) continue;
+                key[i] = how == HOW_TOGETHER ? k0 : k0 + n;
+                start[i] = !n || how == HOW_TOGETHER ? s0 : how == HOW_IN_TURN ? AS_AFTER : AS_CLICK;
+                n++;
+            }
+        for (int i = 0; i < S()->n; i++) if (key[i] == k0) start[i] = s0;
+    }
+    anim_set_steps(S(), key, start);
+}
+
 static void set_anim(int kind) {
-    if (!sel_count()) { msg("Select something on the slide first"); return; }
+    int added = 0, n = sel_count();
+    if (!n) { msg("Click something on the slide first"); return; }
     undo_push();
     stop_edit();
     for (int i = 0; i < S()->n; i++) {
         Obj *o = &S()->o[i];
         if (!o->sel) continue;
-        if (!kind) { o->anim = 0; continue; }
-        if (!o->anim) o->anim_order = 1 << 20;          /* new ones come last */
+        if (kind && !o->anim) { o->anim_order = 1 << 20; o->anim_start = AS_CLICK; added = 1; }   /* new ones come last */
         o->anim = kind;
+    }
+    anim_renumber(S());
+    if (added && n > 1) {                               /* picked together: they start together */
+        char t[64];
+        arrange_steps(HOW_TOGETHER);
+        snprintf(t, sizeof(t), "These %d start together", n);
+        msg(t);
     }
     touch();
 }
 
-static void set_anim_start(int start) {
-    int any = 0;
-    for (int i = 0; i < S()->n; i++) if (S()->o[i].sel && S()->o[i].anim) any = 1;
-    if (!any) { msg("Give the selected object an animation first"); return; }
+static void set_steps(int how) {
     undo_push();
-    for (int i = 0; i < S()->n; i++) if (S()->o[i].sel && S()->o[i].anim) S()->o[i].anim_start = start;
+    arrange_steps(how);
     touch();
 }
 
-/* one place earlier (-1) or later (+1) in the order */
-static void move_anim(int d) {
-    int i = first_sel(), want;
-    Obj *o;
-    if (i < 0 || !(o = &S()->o[i])->anim) { msg("Select an animated object first"); return; }
-    want = o->anim_order + d;
-    if (want < 1 || want > anim_count(S())) return;
+/* one object: on a click, together with the step before, or after it */
+static void set_anim_start(int how) {
+    int key[MAX_OBJS], start[MAX_OBJS], i = first_sel(), shared = 0, before = -1;
+    if (i < 0 || !S()->o[i].anim) return;
+    anim_keys(key, start);
+    for (int k = 0; k < S()->n; k++) {
+        if (k != i && key[k] == key[i]) shared = 1;
+        if (key[k] == key[i] - STEP_ROOM && key[k]) before = k;
+    }
+    if (how == AS_WITH && shared) return;               /* it is together with others already */
     undo_push();
-    for (int k = 0; k < S()->n; k++) if (S()->o[k].anim && S()->o[k].anim_order == want) S()->o[k].anim_order = o->anim_order;
-    o->anim_order = want;
+    if (how == AS_WITH && before >= 0) { key[i] = key[before]; start[i] = start[before]; }
+    else {
+        if (shared) key[i]++;                           /* leaves the others: its own step after them */
+        start[i] = how;
+    }
+    anim_set_steps(S(), key, start);
     touch();
+}
+
+/* the whole step one place earlier (-1) or later (+1) */
+static void move_anim(int d) {
+    int key[MAX_OBJS], start[MAX_OBJS], i = first_sel(), n = anim_keys(key, start), from, to;
+    if (i < 0 || !S()->o[i].anim) return;
+    from = key[i]; to = from + d * STEP_ROOM;
+    if (to < STEP_ROOM || to > n * STEP_ROOM) return;
+    undo_push();
+    for (int k = 0; k < S()->n; k++) {
+        if (key[k] == from) key[k] = to;
+        else if (key[k] == to) key[k] = from;
+    }
+    anim_set_steps(S(), key, start);
+    touch();
+}
+
+/* how the selected objects start now: HOW_..., -1 = mixed */
+static int steps_now(const int *step, const int *start) {
+    int last = 0, same = 1, turn = 1, click = 1;
+    for (int ord = 1; ord <= anim_count(S()); ord++)
+        for (int i = 0; i < S()->n; i++) {
+            if (S()->o[i].anim_order != ord || !S()->o[i].sel || !step[i]) continue;
+            if (last) {
+                if (step[i] != last) same = 0;
+                if (step[i] != last + 1) turn = click = 0;
+                if (start[i] != AS_AFTER) turn = 0;
+            }
+            if (start[i] != AS_CLICK) click = 0;
+            last = step[i];
+        }
+    return same ? HOW_TOGETHER : turn ? HOW_IN_TURN : click ? HOW_EACH_CLICK : -1;
+}
+
+/* the buttons say in words what will happen, with the numbers seen on the slide */
+static int ribbon_anim_start(int x, int y) {
+    int step[MAX_OBJS], start[MAX_OBJS], i = first_sel(), w = 134, n = animated_selected(), steps = anim_steps(S(), step, start);
+    if (n > 1) {
+        static const char *names[3] = {"Together", "One After Another", "Each on a Click"};
+        int now = steps_now(step, start);
+        for (int k = 0; k < 3; k++) if (rbtn(x, y + k * 18, w, 18, names[k], 0, now == k)) { set_steps(k); break; }
+    } else {
+        int k = i >= 0 ? step[i] : 0, shared = 0, how;
+        char with[40] = "With the Slide", after[40] = "After Another";
+        for (int j = 0; j < S()->n; j++) if (j != i && k && step[j] == k) shared = 1;
+        if (shared) { snprintf(with, sizeof(with), "Together (%d)", k); snprintf(after, sizeof(after), "After %d", k); }
+        else if (k > 1) { snprintf(with, sizeof(with), "Together With %d", k - 1); snprintf(after, sizeof(after), "After %d", k - 1); }
+        how = !k ? -1 : shared ? AS_WITH : start[i];
+        if (rbtn(x, y, w, 18, "On a Click", 0, !k ? -1 : how == AS_CLICK)) set_anim_start(AS_CLICK);
+        else if (rbtn(x, y + 18, w, 18, with, 0, !k ? -1 : how == AS_WITH)) set_anim_start(AS_WITH);
+        else if (rbtn(x, y + 36, w, 18, after, 0, !k || (k == 1 && !shared) ? -1 : how == AS_AFTER)) set_anim_start(AS_AFTER);
+    }
+    x = group_label(x, x + w + 2, "Start");
+    {
+        int k = i >= 0 ? step[i] : 0;
+        if (rbtn(x, y, 108, SMALL_H, "Move Earlier", 0, k > 1 ? 0 : -1)) move_anim(-1);
+        else if (rbtn(x, C_OFFICE_ROW2, 108, SMALL_H, "Move Later", 0, k && k < steps ? 0 : -1)) move_anim(1);
+    }
+    return group_label(x, x + 110, "Order");
+}
+
+/* a short help for what is selected right now, where the ribbon is empty */
+static void ribbon_anim_help(int x, int y) {
+    char a[64];
+    const char *b;
+    int n = sel_count();
+    if (n > 1) { snprintf(a, sizeof(a), "%d selected: pick an animation", n); b = "and they start together."; }
+    else if (n == 1) { snprintf(a, sizeof(a), "Several at the same time?"); b = "Hold Shift and click the others too."; }
+    else if (anim_count(S())) { snprintf(a, sizeof(a), "Same number on the slide"); b = "= starts at the same time."; }
+    else { snprintf(a, sizeof(a), "Click something on the slide,"); b = "then pick an animation."; }
+    if (animated_selected() > 1) { snprintf(a, sizeof(a), "Same number on the slide"); b = "= starts at the same time."; }
+    if (x + c_text_width(a, font_small) > win.w - 10 || x + c_text_width(b, font_small) > win.w - 10) return;
+    c_text(&win, x, y + 9, a, font_small, c_theme.text_dim);
+    c_text(&win, x, y + 27, b, font_small, c_theme.text_dim);
 }
 
 static void ribbon_anim(void) {
-    int x = 10, y = C_OFFICE_ROW1, x0 = x, y2 = C_OFFICE_ROW2;
+    int x = 10, y = C_OFFICE_ROW1, x0 = x;
     Obj *t = first_target();
     int on_kind = t ? t->anim : -1;
     if (rbtn(x, y, 62, BIG_H, "Preview", I_PREVIEW, anim_count(S()) ? 0 : -1)) {
@@ -1274,21 +1397,8 @@ static void ribbon_anim(void) {
     }
     group_label(x0, x - 2, "Animation");
     x += 14;
-    x0 = x;
-    {
-        int st = t && t->anim ? t->anim_start : -1, off = t && t->anim ? 0 : -1;
-        if (rbtn(x, y, 124, 18, "On Click", 0, off < 0 ? -1 : st == AS_CLICK)) set_anim_start(AS_CLICK);
-        if (rbtn(x, y + 18, 124, 18, "With Previous", 0, off < 0 ? -1 : st == AS_WITH)) set_anim_start(AS_WITH);
-        if (rbtn(x, y + 36, 124, 18, "After Previous", 0, off < 0 ? -1 : st == AS_AFTER)) set_anim_start(AS_AFTER);
-        x += 126;
-        group_label(x0, x, "Start");
-        x += 14;
-        x0 = x;
-        if (rbtn(x, y, 120, SMALL_H, "Move Earlier", 0, t && t->anim && t->anim_order > 1 ? 0 : -1)) move_anim(-1);
-        if (rbtn(x, y2, 120, SMALL_H, "Move Later", 0, t && t->anim && t->anim_order < anim_count(S()) ? 0 : -1)) move_anim(1);
-        x += 122;
-        group_label(x0, x, "Order");
-    }
+    x = ribbon_anim_start(x, y);
+    ribbon_anim_help(x + 4, y);
 }
 
 /* --- Align: several objects to each other, a single one to the slide ------------------------- */
@@ -1530,8 +1640,10 @@ static void draw_canvas(void) {
             c_fill(&win, x, L->l[line].y, 2, L->l[line].h - 2, obj_text_color(E(), s) == C_RGB(255, 255, 255) ? C_RGB(255, 255, 255) : c_theme.accent);
         }
     }
-    /* Animations tab: the place of every animated object in the order */
-    if (tab == TAB_ANIM)
+    /* Animations tab: the step of every animated object (same number = same time) */
+    if (tab == TAB_ANIM) {
+        int step[MAX_OBJS], start[MAX_OBJS];
+        anim_steps(s, step, start);
         for (int i = 0; i < s->n; i++) {
             Obj *o = &s->o[i];
             char t[8];
@@ -1539,11 +1651,12 @@ static void draw_canvas(void) {
             if (!o->anim) continue;
             bx = sx(o->w < 0 ? o->x + o->w : o->x) - 10;
             by = sy(o->h < 0 ? o->y + o->h : o->y) - 9;
-            snprintf(t, sizeof(t), "%d", o->anim_order);
+            snprintf(t, sizeof(t), "%d", step[i]);
             bw = c_text_width(t, font_small_bold) + 12;
-            c_round_rect(&win, bx, by, bw, 18, 5, o->anim_start == AS_CLICK ? c_theme.accent : c_shade(c_theme.accent, -30));
+            c_round_rect(&win, bx, by, bw, 18, 5, start[i] == AS_CLICK ? c_theme.accent : c_shade(c_theme.accent, -30));
             c_text(&win, bx + 6, by + 1, t, font_small_bold, C_RGB(255, 255, 255));
         }
+    }
     /* guides while moving */
     if (mode == M_MOVE && moved) {
         CColor g = C_RGB(255, 59, 48);

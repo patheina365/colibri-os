@@ -260,8 +260,7 @@ static void try_password(void) {
     memset(pw, 0, sizeof(pw));
     memset(pw2, 0, sizeof(pw2));
     if (r == 0) { step = S_WORK; file_index = 0; pw_msg[0] = 0; return; }
-    if (r == -C_EAGAIN) snprintf(pw_msg, sizeof(pw_msg), "Too fast -- wait 2 seconds and try again.");
-    else snprintf(pw_msg, sizeof(pw_msg), "Wrong password.");
+    snprintf(pw_msg, sizeof(pw_msg), "%s", c_sudo_text(r));
     ui.focus = 1;
 }
 

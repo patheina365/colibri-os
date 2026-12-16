@@ -160,10 +160,28 @@ static void show_sensors(void) {
             snprintf(v, sizeof(v), "%d.%d C", l[i].value / 10, l[i].value % 10);
             if (l[i].hot && l[i].value >= l[i].hot) col = COL_ERROR;
             else if (l[i].hot && l[i].value >= l[i].hot - 150) col = COL_YELLOW;
-        } else if (l[i].kind == C_SENSOR_BATTERY) snprintf(v, sizeof(v), "%d %%", l[i].value);
-        else snprintf(v, sizeof(v), "%d rpm", l[i].value);
+        } else if (l[i].kind == C_SENSOR_BATTERY) {
+            CBattery b;
+            char t[100];
+            snprintf(v, sizeof(v), "%d %%", l[i].value);
+            if (c_battery(&b) == 0) {
+                c_battery_text(&b, t, sizeof(t));
+                out(b.state == C_BATTERY_DISCHARGING && b.percent <= C_BATTERY_LOW ? COL_ERROR : col, "%-12s %-10s %s  (%s)", l[i].name, v, l[i].device, t);
+                continue;
+            }
+        } else snprintf(v, sizeof(v), "%d rpm", l[i].value);
         out(col, "%-12s %-10s %s", l[i].name, v, l[i].device);
     }
+}
+
+/* brightness -> what it is; brightness 40 -> set it */
+static void b_brightness(void) {
+    if (argc_ > 1) {
+        int p = atoi(argv_[1]);
+        if (p < 1 || p > 100) { out(COL_ERROR, "brightness: a number from %d to 100", C_BRIGHTNESS_MIN); return; }
+        c_setting_set(SET_BRIGHTNESS, p);
+    }
+    out(COL_GREEN, "%d %%%s", c_setting(SET_BRIGHTNESS), c_setting(SET_BRIGHTNESS_REAL) ? "" : "  (the picture is darkened, not the light itself)");
 }
 
 static void b_cd(void) {
@@ -287,6 +305,8 @@ static void b_help(void) {
     out(COL_TEXT, "  env / export X=y / unset X   variables ($X uses one, e.g. echo $HOME)");
     out(COL_TEXT, "  history               old commands (!! repeats the last, !7 number 7)");
     out(COL_TEXT, "  hardware              every device in the PC and its driver");
+    out(COL_TEXT, "  sensors, battery      temperature and battery");
+    out(COL_TEXT, "  brightness <5-100>    how bright the screen is");
     out(COL_TEXT, "  gpu                   the graphics cards in this PC");
     out(COL_TEXT, "  disks / disk 0        SSDs, hard disks, sticks: parts and free space / one in detail");
     out(COL_TEXT, "  sudo disk 0 dump 0    one block of a drive as hex (only looks)");
@@ -1307,10 +1327,7 @@ static void password_entered(char *pw) {
     if (mode == PW_ASK) {
         r = c_sudo_ticket(pw);                                    /* also counts for sudo programs in this window */
         if (r == 0) sudo_run(sudo_cmd);
-        else if (r == -C_EAGAIN) out(COL_ERROR, "sudo: too many wrong passwords -- wait a few minutes, then try again "
-                                               "(right after a wrong one: 2 seconds)");
-        else if (r == -C_EACCES) out(COL_ERROR, "sudo: locked after 10 wrong passwords -- use the emergency console (hold F8 for 5 seconds)");
-        else out(COL_ERROR, "sudo: wrong password");
+        else out(COL_ERROR, "sudo: %s", c_sudo_text(r));
     } else if (mode == PW_NEW) {
         if (strlen(pw) < 4) { out(COL_ERROR, "Too short -- at least 4 characters."); pw_mode = PW_NEW; return; }
         snprintf(pw_first, sizeof(pw_first), "%s", pw);
@@ -1655,7 +1672,8 @@ static void run(char *line) {
         if (hidden) out(COL_TEXT, "(%d mainboard parts that need no driver -- hardware all shows them)", hidden);
         show_sensors();
     }
-    else if (!strcmp(argv_[0], "sensors") || !strcmp(argv_[0], "temp")) show_sensors();
+    else if (!strcmp(argv_[0], "sensors") || !strcmp(argv_[0], "temp") || !strcmp(argv_[0], "battery")) show_sensors();
+    else if (!strcmp(argv_[0], "brightness")) b_brightness();
     else if (!strcmp(argv_[0], "devices")) {         /* keyboards and mice that may type and click */
         char t[1200];
         int what = argc_ < 2 ? 0 : !strcmp(argv_[1], "off") ? 3 : !strcmp(argv_[1], "usual") ? 4
@@ -1869,7 +1887,7 @@ static int history_expand(char *s, int max) {
 /* Tab: complete the command (first word) or a name from the folder.
    Several fit: complete what they share; a second Tab lists them. */
 static const char *commands[] = {
-    "accent", "cat", "cd", "clear", "cores", "cp", "gamemode", "curl", "date", "devices", "df", "disk", "disks", "du", "echo", "env", "exit", "export",
+    "accent", "battery", "brightness", "cat", "cd", "clear", "cores", "cp", "gamemode", "curl", "date", "devices", "df", "disk", "disks", "du", "echo", "env", "exit", "export",
     "find", "free", "glass", "gpu", "grep", "hardware", "sensors", "head", "help", "history", "hollywood", "info", "ip", "kill",
     "ls", "mkdir", "mv", "nslookup", "open", "ping", "ps", "pwd", "reset-pc", "rm", "rmdir", "runtimes", "settings", "sort", "start", "sudo",
     "tail", "top", "touch", "traceroute", "tree", "uname", "unset", "update", "uptime", "version", "wc", "wget", "whoami", "wifi", 0};

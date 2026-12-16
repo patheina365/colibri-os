@@ -1,6 +1,6 @@
 {
   "name": "Crash Test",
-  "version": "1.0",
+  "version": "1.1",
   "author": "Toobad Studios (test)",
   "description": "Crashes Colibri on purpose -- to check the crash screen (kernel panic via sudo) and program isolation. For your own system only."
 }

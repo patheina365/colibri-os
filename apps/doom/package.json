@@ -1,6 +1,6 @@
 {
   "name": "DOOM",
-  "version": "1.0",
-  "author": "id Software (Spiel) + doomgeneric; Port: Toobad Studios",
-  "description": "Das Original-DOOM (Shareware-Episode) auf Colibri. Laeuft als ganz normales Programm. Steuerung: Pfeile/WASD, F schiessen, Leertaste/E Tueren, 1-7 Waffen, Tab Karte, Esc Menue."
+  "version": "1.1",
+  "author": "id Software (game) + doomgeneric; Port: Toobad Studios",
+  "description": "The original DOOM (shareware episode) on Colibri. Runs as an ordinary program. Controls: arrows/WASD, F fire, Space/E doors, 1-7 weapons, Tab map, Esc menu."
 }

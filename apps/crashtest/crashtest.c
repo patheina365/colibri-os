@@ -65,8 +65,9 @@ static void crash_whole_system(void) {
             msg_bad = 1;
             return;
         }
-        if (c_sudo(pw, 0) != 0) {
-            snprintf(msg, sizeof(msg), "Wrong password.");
+        r = c_sudo(pw, 0);
+        if (r != 0) {
+            snprintf(msg, sizeof(msg), "%s", c_sudo_text(r));
             msg_bad = 1;
             memset(pw, 0, sizeof(pw));
             return;

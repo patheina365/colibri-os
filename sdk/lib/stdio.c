@@ -200,38 +200,77 @@ int printf(const char *f, ...) {
 }
 
 /* sscanf: %d %u %x %f %lf %s %c -- enough for numbers and words */
+/* sscanf: %d %i %u %x %f %g %e %s %c %[set] %[^set] %n, with field widths, 'l'/'ll'/'h'
+   sizes and '*' (read but do not store), like the C standard. */
 int sscanf(const char *s, const char *f, ...) {
+    const char *start = s;
     va_list va;
     int n = 0;
     va_start(va, f);
     for (; *f; f++) {
-        int longs = 0;
+        int longs = 0, skip = 0, width = 0;
         if (isspace((unsigned char)*f)) { while (isspace((unsigned char)*s)) s++; continue; }
         if (*f != '%') { if (*s != *f) break; s++; continue; }
         f++;
-        while (*f == 'l') { longs++; f++; }
-        if (*f != 'c') while (isspace((unsigned char)*s)) s++;
+        if (*f == '%') { while (isspace((unsigned char)*s)) s++; if (*s != '%') break; s++; continue; }
+        if (*f == '*') { skip = 1; f++; }
+        while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
+        while (*f == 'l' || *f == 'h' || *f == 'z' || *f == 'j') { if (*f == 'l' || *f == 'z' || *f == 'j') longs++; f++; }
+        if (*f == 'n') { if (!skip) *va_arg(va, int *) = (int)(s - start); continue; }
+        if (*f != 'c' && *f != '[') while (isspace((unsigned char)*s)) s++;
         if (!*s) break;
-        if (*f == 'd' || *f == 'u' || *f == 'x' || *f == 'i') {
-            char *e;
-            long long v = strtoll(s, &e, *f == 'x' ? 16 : 10);
-            if (e == s) break;
-            if (longs) *va_arg(va, long long *) = v;
-            else *va_arg(va, int *) = (int)v;
-            s = e; n++;
+        if (*f == 'd' || *f == 'u' || *f == 'x' || *f == 'X' || *f == 'i') {
+            char tmp[64], *e;
+            const char *src = s;
+            long long v;
+            if (width > 0 && width < (int)sizeof(tmp)) { memcpy(tmp, s, (size_t)width); tmp[width] = 0; src = tmp; }
+            v = (*f == 'u' || *f == 'x' || *f == 'X') ? (long long)strtoull(src, &e, (*f == 'u') ? 10 : 16)
+                                                       : strtoll(src, &e, *f == 'i' ? 0 : 10);
+            if (e == src) break;
+            s += e - src;
+            if (!skip) {
+                if (longs) *va_arg(va, long long *) = v;
+                else *va_arg(va, int *) = (int)v;
+                n++;
+            }
         } else if (*f == 'f' || *f == 'g' || *f == 'e') {
             char *e;
             double v = strtod(s, &e);
             if (e == s) break;
-            if (longs) *va_arg(va, double *) = v;
-            else *va_arg(va, float *) = (float)v;
-            s = e; n++;
+            s = e;
+            if (!skip) {
+                if (longs) *va_arg(va, double *) = v;
+                else *va_arg(va, float *) = (float)v;
+                n++;
+            }
         } else if (*f == 's') {
-            char *dst = va_arg(va, char *);
-            while (*s && !isspace((unsigned char)*s)) *dst++ = *s++;
-            *dst = 0; n++;
+            char *dst = skip ? 0 : va_arg(va, char *);
+            int k = 0;
+            while (*s && !isspace((unsigned char)*s) && (!width || k < width)) { if (dst) dst[k] = *s; k++; s++; }
+            if (dst) { dst[k] = 0; n++; }
         } else if (*f == 'c') {
-            *va_arg(va, char *) = *s++; n++;
+            char *dst = skip ? 0 : va_arg(va, char *);
+            int k = 0, w = width ? width : 1;
+            while (*s && k < w) { if (dst) dst[k] = *s; k++; s++; }
+            if (k < w) break;
+            if (dst) n++;
+        } else if (*f == '[') {
+            unsigned char set[256];
+            int neg = 0, k = 0;
+            char *dst;
+            memset(set, 0, sizeof(set));
+            f++;
+            if (*f == '^') { neg = 1; f++; }
+            if (*f == ']') { set[']'] = 1; f++; }
+            while (*f && *f != ']') {
+                if (f[1] == '-' && f[2] && f[2] != ']') { for (int c = (unsigned char)f[0]; c <= (unsigned char)f[2]; c++) set[c] = 1; f += 3; }
+                else set[(unsigned char)*f++] = 1;
+            }
+            if (!*f) break;
+            dst = skip ? 0 : va_arg(va, char *);
+            while (*s && (set[(unsigned char)*s] != neg) && (!width || k < width)) { if (dst) dst[k] = *s; k++; s++; }
+            if (!k) break;
+            if (dst) { dst[k] = 0; n++; }
         } else break;
     }
     va_end(va);

@@ -116,6 +116,13 @@ void deck_dirty_all(void);
 void deck_sample(void);
 void anim_renumber(Slide *s);    /* animation order 1..n again, without gaps */
 int anim_count(const Slide *s);
+/* The animations as steps: everything in one step starts at the same time.
+   step[i] = 1, 2, ... (0 = object i is not animated), start[i] = how that step starts
+   (AS_CLICK, AS_AFTER: after the step before, AS_WITH: only step 1, by itself with the slide).
+   Returns the number of steps. */
+int anim_steps(const Slide *s, int *step, int *start);
+/* The way back: key[i] says which objects belong together and in which order (any numbers) */
+void anim_set_steps(Slide *s, const int *key, const int *start);
 uint32_t slide_look(const Slide *s);    /* a fingerprint of everything seen on a slide */
 /* undo / redo: snapshot BEFORE a change */
 void undo_push(void);

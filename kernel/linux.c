@@ -503,7 +503,7 @@ static Frame *linux_syscall(Frame *f) {
     case 258:                                                                       /* mkdirat */
         if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
         if (node_find(path)) { ret = -C_EEXIST; break; }
-        if (apps_locked(path)) { ret = -C_EPERM; break; }
+        if (path_locked(path)) { ret = -C_EPERM; break; }
         ret = node_create(path, 1) ? 0 : -C_ENOENT;
         break;
     case 263: {                                                                     /* unlinkat */
@@ -511,7 +511,7 @@ static Frame *linux_syscall(Frame *f) {
         if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
         n = node_find(path);
         if (!n) { ret = -C_ENOENT; break; }
-        if (apps_locked(path) || programs_using(path, 0)) { ret = -C_EPERM; break; }
+        if (path_locked(path) || programs_using(path, 0)) { ret = -C_EPERM; break; }
         ret = node_delete(n);
         break;
     }

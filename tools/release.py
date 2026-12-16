@@ -20,7 +20,7 @@ medium, small changes. Ten small ones make a medium one.
 Write the "Was ist neu" entry in CHANGELOG.md before running it.
 tools/publish.py then puts the finished version into the public repository.
 """
-import pathlib, re, shutil, subprocess, sys, zipfile
+import json, pathlib, re, shutil, subprocess, sys, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # The stick gets only the system. The office apps are their own downloads
@@ -36,6 +36,23 @@ def release_notes(v):
     """What CHANGELOG.md says about this version."""
     notes = (ROOT / "CHANGELOG.md").read_text().split(f"## {v}", 1)[1].split("\n## ", 1)[0]
     return notes.partition("\n")[2].strip() or f"Colibri {v}"
+
+
+def check_app_versions():
+    """Every app with a package has its own number ("version" in package.json). Whoever
+    changes the app counts it up; here we stop when someone forgot."""
+    def git(*cmd):
+        return subprocess.run(["git", *cmd], cwd=ROOT, capture_output=True, text=True).stdout
+    last, forgotten = git("describe", "--tags", "--abbrev=0", "--match", "v*").strip(), []
+    for package in sorted(ROOT.glob("apps/*/package.json")):
+        folder = package.parent.relative_to(ROOT).as_posix()
+        old = git("show", f"{last}:{folder}/package.json")
+        new = git("show", f"HEAD:{folder}/package.json")        # what is saved: that is what gets built
+        if old and new and git("diff", "--name-only", last, "HEAD", "--", folder) and \
+           json.loads(old)["version"] == json.loads(new)["version"]:
+            forgotten.append(f"  {folder}: still {json.loads(new)['version']}")
+    if forgotten:
+        sys.exit(f"Changed since {last}, but the number in package.json was not counted up:\n" + "\n".join(forgotten))
 
 
 def main():
@@ -58,6 +75,8 @@ def main():
     v = ".".join(str(x) for x in cur)
     if f"## {v}" not in (ROOT / "CHANGELOG.md").read_text():
         sys.exit(f"CHANGELOG.md has no '## {v}' entry yet")
+
+    check_app_versions()
 
     (ROOT / "VERSION").write_text(v + "\n")
     base = ROOT / "kernel/base.h"

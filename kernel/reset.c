@@ -15,7 +15,7 @@
 /* The screen while erasing: Settings has just played its little show on a black
    screen, so the kernel's black work screen follows on without a jump. */
 static void reset_screen(int permille, const char *text) {
-    work_screen(permille, text, "Please do not switch off the PC or pull out the stick.");
+    work_screen(permille, text, C_TEXT_KEEP_ON);
 }
 static void reset_saving(int done, int total) {          /* saving on the stick: 30 .. 100 % */
     reset_screen(300 + (total > 0 ? 690 * done / total : 690), "Erasing everything ...");   /* (100 % = done) */
@@ -42,7 +42,7 @@ static void reset_empty(Node *dir) {
 
 /* The files that belong to the person, not to Colibri (the installer leaves them behind too) */
 const char *const personal_files[] = {PREFS_FILE, PREFS_BACKUP, OLD_KEY_FILE, USERS_FILE, WIFI_FILE,
-                                      LOG_FILE, BOOT_LOG_FILE, NV_REPORT_FILE, 0};
+                                      LOG_FILE, BOOT_LOG_FILE, NV_REPORT_FILE, SSH_KEY_FILE, SSH_PRINT_FILE, 0};
 
 void system_reset(void) {
     static const char *dirs[] = {"/documents", "/downloads", "/desktop", "/users", "/apps", "/system/crashes"};

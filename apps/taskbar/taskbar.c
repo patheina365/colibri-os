@@ -17,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 #include <dirent.h>
+#include <math.h>
 #include <colibri.h>
 
 #define TOP_H 32
@@ -80,13 +81,7 @@ static void load_apps(void) {
         if ((f = fopen(n, "r"))) { fclose(f); continue; }       /* shell parts like this taskbar */
         memset(a, 0, sizeof(*a));
         snprintf(a->dir, sizeof(a->dir), "%s", e->d_name);
-        snprintf(a->name, sizeof(a->name), "%s", e->d_name);
-        snprintf(n, sizeof(n), "/apps/%s/name.txt", e->d_name);
-        if ((f = fopen(n, "r"))) {
-            if (fgets(a->name, sizeof(a->name), f)) a->name[strcspn(a->name, "\r\n")] = 0;
-            fclose(f);
-            if (!a->name[0]) snprintf(a->name, sizeof(a->name), "%s", e->d_name);
-        }
+        c_app_title(a->dir, a->name, sizeof(a->name));
         a->icon = c_load_app_icon(p, DOCK_ICON);
         a->icon_big = c_load_app_icon(p, 64);
         app_count++;
@@ -638,11 +633,35 @@ static void draw_wifi_icon(int x) {
     if (hover && ui_top.clicked) wifi_toggle();
 }
 
+/* --- Battery (only on PCs that have one) ------------------------------------- */
+#define BAT_W 27                                            /* the picture */
+static CBattery bat;
+static int battery_poll(void) {                             /* 1 = something to show changed */
+    CBattery old = bat;
+    if (c_battery(&bat) < 0) memset(&bat, 0, sizeof(bat));
+    return old.state != bat.state || old.percent != bat.percent || old.mains != bat.mains;
+}
+/* picture and percent; its right edge at x. Returns the left edge. A click: Settings > Battery & Power */
+static int draw_battery(int x) {
+    char t[8];
+    int w, hover;
+    if (bat.percent < 0 || bat.state == C_BATTERY_NONE) return x;
+    snprintf(t, sizeof(t), "%d%%", bat.percent);
+    w = c_text_width(t, C_FONT_NORMAL) + 6 + BAT_W;
+    x -= w;
+    hover = c_ui_hover(&ui_top, x - 7, 0, w + 14, TOP_H);
+    if (hover) c_round_rect(&top, x - 7, 4, w + 14, TOP_H - 8, 8, c_theme.surface);
+    c_text(&top, x, 7, t, C_FONT_NORMAL, c_theme.text);
+    c_draw_battery(&top, x + w - BAT_W, (TOP_H - 13) / 2, BAT_W, 13, &bat, c_theme.text);
+    if (hover && ui_top.clicked) c_spawn_app("settings", "power");
+    return x - 12;
+}
+
 /* --- Top bar -------------------------------------------------------------- */
 static void draw_top(void) {
     char t[64];
     time_t now = time(0);
-    int hover_logo = c_ui_hover(&ui_top, 6, 0, 100, TOP_H), x = 118;
+    int hover_logo = c_ui_hover(&ui_top, 6, 0, 100, TOP_H), x = 118, right;
     c_fill(&top, 0, 0, top.w, top.h, C_RGBA(0, 0, 0, 0));      /* the system draws the glass below */
     if (hover_logo || menu_open) c_round_rect(&top, 6, 4, 100, TOP_H - 8, 8, c_theme.surface);
     c_circle(&top, 22, TOP_H / 2, 8, c_theme.accent);
@@ -661,7 +680,8 @@ static void draw_top(void) {
     }
     strftime(t, sizeof(t), "%a %b %d   %H:%M", localtime(&now));
     c_text(&top, top.w - 16 - c_text_width(t, C_FONT_BOLD), 7, t, C_FONT_BOLD, c_theme.text);
-    if (wst.card || wnet.state) draw_wifi_icon(top.w - 16 - c_text_width(t, C_FONT_BOLD) - 40);
+    right = draw_battery(top.w - 16 - c_text_width(t, C_FONT_BOLD) - 18);
+    if (wst.card || wnet.state) draw_wifi_icon(right - 22);
     if (hover_logo && ui_top.clicked) { drop_close(); menu_toggle(); }
 }
 
@@ -673,7 +693,29 @@ static void draw_top(void) {
 typedef struct { int app, x; } DockItem;    /* app: index in apps, -1 = the gap for a dragged app, -2 = the line */
 static DockItem items[MAX_APPS + 4];
 static int item_count, dock_x = -1, dock_y = -1;
-static float slide[MAX_APPS];               /* where each icon is drawn (screen x): it glides to its place */
+static float slide[MAX_APPS], slide_line;   /* where each icon and the line are drawn (screen x): they glide to their place */
+static float dock_w;                        /* the dock's width now: it glides along, at the same pace */
+static int dock_to;                         /* where its left edge will be */
+#define NOWHERE (-100000.0f)                /* slide of something that is not shown: it starts right at its place */
+
+/* Everything in the dock moves by the clock, not by the picture: while the mouse moves,
+   pictures come with every mouse event, many in one moment. glide_k: how much of the
+   way is done in this picture (half of it every 55 ms). */
+static float glide_k;
+static void glide_clock(void) {
+    static unsigned long long last;
+    unsigned long long now = c_millis(), d = now - last;
+    last = now;
+    if (!animating) d = 16;                                 /* after a rest: like one picture */
+    else if (d > 100) d = 100;                              /* a slow PC: bigger steps, the same pace */
+    glide_k = 1.0f - powf(0.5f, (float)d / 55.0f);
+}
+static void glide(float *cur, float to, float near) {
+    if (*cur <= NOWHERE) *cur = to;
+    *cur += (to - *cur) * glide_k;
+    if (fabsf(*cur - to) > near) animating = 1; else *cur = to;
+}
+static int rounded(float v) { return (int)(v + (v < 0 ? -0.5f : 0.5f)); }
 
 /* dragging an app to the dock: from the start panel, the dock itself or another
    program (Files, the desktop). The system carries it (c_drag_start); the dock
@@ -715,12 +757,20 @@ static int dock_build(int gap) {
 static int dock_app_at(int x, int y) {                      /* which app is at this point of the dock */
     if (y < ICON_Y || y >= ICON_Y + DOCK_ICON) return -1;
     for (int i = 0; i < item_count; i++)
-        if (items[i].app >= 0 && x >= items[i].x && x < items[i].x + DOCK_ICON) return items[i].app;
+        if (items[i].app >= 0) {
+            int left = rounded(slide[items[i].app]) - dock_x;         /* where it is drawn right now */
+            if (x >= left && x < left + DOCK_ICON) return items[i].app;
+        }
     return -1;
 }
 
-static void place_dock(int w) {
-    int x = (sw - w) / 2, y = sh - DOCK_H - 10 - ROOM;
+static void place_dock(int to) {                            /* to: how wide it should be */
+    int w, x, y = sh - DOCK_H - 10 - ROOM;
+    dock_to = (sw - to) / 2;
+    if (!dock_w) dock_w = (float)to;
+    glide(&dock_w, (float)to, 1.0f);
+    w = (rounded(dock_w) - to) / 2 * 2 + to;                /* (in steps of two: both edges move alike) */
+    x = (sw - w) / 2;
     if (w != dock.w || dock.h != DOCK_H + ROOM) { c_window_resize(&dock, w, DOCK_H + ROOM); c_window_glass_top(&dock, ROOM); }
     if (x != dock_x || y != dock_y) c_window_move(&dock, x, y);
     dock_x = x;
@@ -755,7 +805,8 @@ static int dropped_app(void) {                              /* what another prog
     char t[C_DRAG_TEXT];
     int kind = 0, n;
     if (c_drag_get(&kind, t, sizeof(t)) < 0) return -1;
-    if (kind == C_DRAG_FILES) {                             /* a folder in /apps (Files) */
+    if (kind == C_DRAG_FILES && c_shortcut_app(t, t, sizeof(t))) ;      /* an app's shortcut (the desktop) */
+    else if (kind == C_DRAG_FILES) {                        /* a folder in /apps (Files) */
         if (strncasecmp(t, "/apps/", 6) || strchr(t, '\n')) return -1;
         memmove(t, t + 6, strlen(t + 6) + 1);
         n = (int)strlen(t);
@@ -845,11 +896,12 @@ static float jump_height(unsigned long long since) {
 }
 
 static void draw_dock(void) {
-    int x = 16, y = ICON_Y, label_x = -1, dragging = drag.state == 2, shown[MAX_APPS] = {0};
+    int x = 16, y = ICON_Y, label_x = -1, line = 0, dragging = drag.state == 2, shown[MAX_APPS] = {0};
     const char *label = 0;
     unsigned long long now = c_millis();
-    place_dock(dock_build(dragging && drag.over ? drag.slot : -1));
+    glide_clock();
     animating = 0;
+    place_dock(dock_build(dragging && drag.over ? drag.slot : -1));
     c_fill(&dock, 0, 0, dock.w, dock.h, C_RGBA(0, 0, 0, 0));      /* the system draws the glass below */
     /* start button: 3 x 3 dots */
     {
@@ -863,16 +915,16 @@ static void draw_dock(void) {
         if (hover && !start_open) { label = "All Apps"; label_x = x + DOCK_ICON / 2; }
     }
     for (int n = 0; n < item_count; n++) {
-        int a = items[n].app, hover, l, running, up, draw_x;
-        float target, *cur;
-        x = items[n].x;
-        if (a == -2) { c_fill(&dock, x, y + 8, 1, DOCK_ICON - 16, c_theme.dark ? C_RGBA(255, 255, 255, 70) : C_RGBA(0, 0, 0, 60)); continue; }
+        int a = items[n].app, hover, l, running, up;
+        float *cur;
+        if (a == -2) { glide(&slide_line, (float)(dock_to + items[n].x), 0.5f); line = 1; c_fill(&dock, rounded(slide_line) - dock_x, y + 8, 1, DOCK_ICON - 16, c_theme.dark ? C_RGBA(255, 255, 255, 70) : C_RGBA(0, 0, 0, 60)); continue; }
         if (a < 0) continue;                                /* the gap: the dragged app lands here */
         shown[a] = 1;
+        glide(&slide[a], (float)(dock_to + items[n].x), 0.5f);          /* sideways to its place (a gap opened or closed) */
+        x = rounded(slide[a]) - dock_x;
         hover = !dragging && ctx_app < 0 && c_ui_hover(&ui_dock, x, y, DOCK_ICON, DOCK_ICON);
         l = is_launching(apps[a].dir);
         running = app_running(&apps[a]);
-        target = hover ? 5.0f : 0.0f;
         cur = &lift[a];
         if (l >= 0 && running && !launching[l].end)            /* there: finish the jump it is in, then stop */
             launching[l].end = launching[l].since + ((now - launching[l].since) / 600 + 1) * 600;
@@ -881,27 +933,18 @@ static void draw_dock(void) {
             *cur = 0;
         }
         if (l >= 0) { *cur = jump_height(launching[l].since); animating = 1; }
-        else {
-            *cur += (target - *cur) * 0.35f;                   /* ease towards the target */
-            if (*cur - target > 0.3f || target - *cur > 0.3f) animating = 1; else *cur = target;
-        }
-        {                                                   /* glide sideways to its place (a gap opened or closed) */
-            float to = (float)(dock_x + x);
-            if (slide[a] < -9999.0f) slide[a] = to;
-            slide[a] += (to - slide[a]) * 0.35f;
-            if (slide[a] - to > 0.5f || to - slide[a] > 0.5f) animating = 1; else slide[a] = to;
-            draw_x = (int)(slide[a] + (slide[a] < 0 ? -0.5f : 0.5f)) - dock_x;
-        }
+        else glide(cur, hover ? 5.0f : 0.0f, 0.3f);
         up = (int)(*cur + 0.5f);
-        if (apps[a].icon) c_image(&dock, draw_x, y - up, DOCK_ICON, DOCK_ICON, apps[a].icon);
-        else c_draw_app_letter_icon(&dock, draw_x, y - up, DOCK_ICON, apps[a].name);
-        if (running || l >= 0) c_circle(&dock, draw_x + DOCK_ICON / 2, dock.h - 7, 2, c_theme.text);
+        if (apps[a].icon) c_image(&dock, x, y - up, DOCK_ICON, DOCK_ICON, apps[a].icon);
+        else c_draw_app_letter_icon(&dock, x, y - up, DOCK_ICON, apps[a].name);
+        if (running || l >= 0) c_circle(&dock, x + DOCK_ICON / 2, dock.h - 7, 2, c_theme.text);
         if (hover && ui_dock.clicked) { drop_close(); app_clicked(&apps[a]); load_windows(); }
         if (hover) { label = apps[a].name; label_x = x + DOCK_ICON / 2; }
         if (ui_dock.right_clicked && !dragging && ui_dock.right_x >= x && ui_dock.right_x < x + DOCK_ICON
             && ui_dock.right_y >= y && ui_dock.right_y < y + DOCK_ICON) { ui_dock.right_clicked = 0; label = 0; ctx_show(a, x); }
     }
-    for (int a = 0; a < app_count; a++) if (!shown[a] && !in_hand(a) && (drag.state != 2 || a != drag.app)) slide[a] = -100000.0f;
+    for (int a = 0; a < app_count; a++) if (!shown[a] && !in_hand(a) && (drag.state != 2 || a != drag.app)) slide[a] = NOWHERE;
+    if (!line) slide_line = NOWHERE;
     if (label && !ui_dock.down) {                       /* the name above the icon, like on the Mac */
         int tw = c_text_width(label, C_FONT_NORMAL), pw = tw + 24, ph = 28, px = label_x - pw / 2;
         if (px < 2) px = 2;
@@ -990,7 +1033,7 @@ static void apps_reload(void) {
     ctx_close();
     load_apps();
     pins_refresh();
-    for (int i = 0; i < MAX_APPS; i++) slide[i] = -100000.0f;
+    for (int i = 0; i < MAX_APPS; i++) slide[i] = NOWHERE;
 }
 
 /* --- Main loop ------------------------------------------------------------ */
@@ -1029,6 +1072,7 @@ int main(void) {
     ui_top.mx = ui_dock.mx = -1;
     load_menus();
     wifi_poll();
+    battery_poll();
     redraw_all();
     for (;;) {
         int got = c_event(&e, animating ? 16 : 1000), wifi_new = 0, dropped = 0;
@@ -1068,7 +1112,7 @@ int main(void) {
             if (dropped) ui->clicked = 0;                   /* letting an app go is no click */
             if (e.type == EV_REDRAW) apps_reload();
         }
-        if (now_ms() - wifi_polled >= (wifi_open || join_name[0] ? 1000u : 3000u)) wifi_new = wifi_poll();
+        if (now_ms() - wifi_polled >= (wifi_open || join_name[0] ? 1000u : 3000u)) wifi_new = wifi_poll() | battery_poll();
         if (!got && !wifi_new && tm->tm_min == last_minute && !animating) continue;   /* nothing new: no redraw */
         last_minute = tm->tm_min;
         redraw_all();

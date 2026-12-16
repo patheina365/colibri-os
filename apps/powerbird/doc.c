@@ -564,6 +564,43 @@ int anim_count(const Slide *s) {
     return n;
 }
 
+/* the animated objects in their order; returns how many */
+static int anim_sorted(const Slide *s, int *idx) {
+    int n = 0;
+    for (int i = 0; i < s->n; i++) {
+        int j;
+        if (!s->o[i].anim) continue;
+        for (j = n++; j > 0 && s->o[idx[j - 1]].anim_order > s->o[i].anim_order; j--) idx[j] = idx[j - 1];
+        idx[j] = i;
+    }
+    return n;
+}
+
+int anim_steps(const Slide *s, int *step, int *start) {
+    int idx[MAX_OBJS], n = anim_sorted(s, idx), k = 0, how = AS_WITH;
+    for (int i = 0; i < s->n; i++) { step[i] = 0; start[i] = AS_CLICK; }
+    for (int j = 0; j < n; j++) {
+        int as = s->o[idx[j]].anim_start;
+        if (j == 0 || as != AS_WITH) { k++; how = j == 0 && as == AS_AFTER ? AS_WITH : as; }
+        step[idx[j]] = k;
+        start[idx[j]] = how;
+    }
+    return k;
+}
+
+void anim_set_steps(Slide *s, const int *key, const int *start) {
+    int idx[MAX_OBJS], n = anim_sorted(s, idx);
+    for (int i = 1; i < n; i++)                                       /* by key; inside a step the order stays */
+        for (int j = i; j > 0 && key[idx[j - 1]] > key[idx[j]]; j--) { int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t; }
+    for (int j = 0; j < n; j++) {
+        Obj *o = &s->o[idx[j]];
+        o->anim_order = j + 1;
+        if (j && key[idx[j]] == key[idx[j - 1]]) o->anim_start = AS_WITH;
+        else if (start[idx[j]] == AS_CLICK) o->anim_start = AS_CLICK;
+        else o->anim_start = j ? AS_AFTER : AS_WITH;
+    }
+}
+
 /* --- Undo / redo: whole copies of the presentation as text ---------------------- */
 #define UNDO_MAX 64
 static char *undo_stack[UNDO_MAX], *redo_stack[UNDO_MAX];

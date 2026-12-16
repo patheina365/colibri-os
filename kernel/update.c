@@ -29,7 +29,7 @@ enum { REL_MUST = '-',          /* has to be on the stick */
        REL_MAYBE = '?',         /* may be missing there (Nvidia's firmware is not in the download): then the old one stays */
        REL_ONCE = '1' };        /* the user may have changed it: only written when it is missing */
 
-#define UP_MAX 512
+#define UP_MAX 512              /* files in a list; build.py (build_release_list) stops at the same limits */
 typedef struct {
     u32 crc, size;
     char mark, path[123];
@@ -87,10 +87,11 @@ static int release_load(Release *r) {
         while (*p != '\n' && n < (int)sizeof(r->version) - 1) r->version[n++] = *p++;
         r->version[n] = 0;
         while (*p++ != '\n') ;
-        while (p < (const char *)text + size && r->count < UP_MAX) {       /* (the last line ends with \n: checked above) */
+        while (p < (const char *)text + size) {                            /* (the last line ends with \n: checked above) */
             UpFile *f = &r->file[r->count];
             u32 lines;
             if (!memcmp(p, "end ", 4)) { up_number(p + 4, 10, &lines); whole = (int)lines == r->count; break; }
+            if (r->count >= UP_MAX) break;
             memset(f, 0, sizeof(*f));
             p = up_number(up_number(p, 16, &f->crc), 10, &f->size);
             f->mark = *p;
@@ -103,7 +104,11 @@ static int release_load(Release *r) {
         }
     }
     pages_free((u64)text, file_pages(size));
-    if (!whole) { r->count = 0; r->version[0] = 0; }
+    if (!whole) {
+        klog("Update: the list on drive %d is %s after %d files -- not used", vol.disk, r->count >= UP_MAX ? "too long" : "not complete", r->count);
+        r->count = 0;
+        r->version[0] = 0;
+    }
     return whole;
 }
 
@@ -148,7 +153,7 @@ static int up_judge(CUpdate *u, const char *running) {
     return u->state == C_UPDATE_READY;
 }
 
-/* only between fat_take() and fat_taken = 0 */
+/* only between fat_take() and fat_give() */
 static int up_look(CUpdate *u) {
     memset(u, 0, sizeof(*u));
     u->state = C_UPDATE_NO_STICK;
@@ -184,13 +189,13 @@ static int up_look(CUpdate *u) {
 int update_look(CUpdate *u) {
     if (!fat_take()) return -C_EAGAIN;
     up_look(u);
-    fat_taken = 0;
+    fat_give();
     return 0;
 }
 
 /* --- The update ------------------------------------------------------------------- */
 static void up_screen(int permille, const char *text) {
-    work_screen(permille, text, "Please do not switch off the PC or pull out the stick.");
+    work_screen(permille, text, C_TEXT_KEEP_ON);
 }
 
 /* is this file on the open volume, with exactly this content? */
@@ -294,7 +299,7 @@ int update_run(CUpdate *u) {
     up_error[0] = 0;
     if (fat_flush() < 0) { format(u->error, sizeof(u->error), "Your changes could not be saved first"); return -C_EIO; }
     if (!fat_take()) return -C_EAGAIN;
-    if (!up_look(u)) { fat_taken = 0; return -C_ENOENT; }
+    if (!up_look(u)) { fat_give(); return -C_ENOENT; }
     klog("Update: %s -> %s on drive %d (%s)", u->old_version[0] ? u->old_version : "?", u->new_version, up_to.disk, u->drive);
     compositor_hold(1);
     home = vol;
@@ -315,7 +320,7 @@ int update_run(CUpdate *u) {
         home.free_hint = vol.free_hint; home.free_count = vol.free_count; home.free_changed = vol.free_changed;
     }
     vol_use(home);
-    fat_taken = 0;
+    fat_give();
     compositor_hold(0);
     format(u->error, sizeof(u->error), "%s", up_error);
     return -C_EIO;

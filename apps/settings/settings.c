@@ -34,11 +34,12 @@ static void reset_draw(void);
 static void update_draw(void);
 static CUpdate update;
 
-enum { S_GENERAL, S_USERS, S_NETWORK, S_DEVICES, S_APPEARANCE, S_POWER, S_FONTS, S_APPS, S_KEYBOARD, SECTIONS };
+enum { S_GENERAL, S_USERS, S_NETWORK, S_REMOTE, S_DEVICES, S_APPEARANCE, S_POWER, S_FONTS, S_APPS, S_KEYBOARD, SECTIONS };
 static const CSidebarItem sections[SECTIONS] = {
     {"General", C_SYM_INFO, C_RGB(142, 146, 160)},
     {"Users", C_SYM_USERS, C_RGB(255, 159, 10)},
     {"Network", C_SYM_NETWORK, C_RGB(10, 132, 255)},
+    {"Remote Login", C_SYM_COMPUTER, C_RGB(46, 196, 182)},
     {"Devices", C_SYM_COMPUTER, C_RGB(88, 86, 214)},
     {"Appearance", C_SYM_APPEARANCE, C_RGB(10, 132, 255)},
     {"Battery & Power", C_SYM_SYSTEM, C_RGB(52, 199, 89)},
@@ -154,9 +155,7 @@ static int panel_end(int x, int y, const char *button) {
         r = c_sudo(panel_pw, 0);
         memset(panel_pw, 0, sizeof(panel_pw));
     }
-    panel_msg = r == -C_EAGAIN ? "Too many wrong passwords -- wait a few minutes."
-              : r == -C_EACCES ? "Locked -- use the emergency console (hold F8)."
-              : r < 0 ? "Wrong password." : 0;
+    panel_msg = r < 0 ? c_sudo_text(r) : 0;
     return r >= 0;
 }
 
@@ -326,8 +325,7 @@ static int u_unlocked(int *y) {
         memset(u_sudo_pw, 0, sizeof(u_sudo_pw));
         if (r == 0 && u_view == U_ADD) ui.focus = 61;
         if (r == 0 && u_view == U_PASSWORD) ui.focus = 62;
-        u_say(r == 0 ? 0 : r == -C_EAGAIN ? "Too many wrong passwords -- wait a few minutes." :
-              r == -C_EACCES ? "Locked -- use the emergency console (hold F8)." : "Wrong password.", r != 0);
+        u_say(r < 0 ? c_sudo_text(r) : 0, r < 0);
     }
     *y += 46;
     return 0;
@@ -618,7 +616,46 @@ static void appearance(int y) {
 
 /* --- Battery & Power ------------------------------------------------------------ */
 static void power(int y) {
-    int on = c_setting(SET_POWER_SAVE), sy = c_group(&win, CX, y, CW, "POWER", 1);
+    int on = c_setting(SET_POWER_SAVE), light = c_setting(SET_BRIGHTNESS), sy, fh = c_font_height(C_FONT_NORMAL);
+    CBattery b;
+    char t[120];
+    if (c_battery(&b) == 0 && b.state != C_BATTERY_NONE) {
+        sy = c_group(&win, CX, y, CW, "BATTERY", 2);
+        c_draw_battery(&win, CX + 18, sy + 22, 84, 44, &b, c_theme.text);
+        if (b.percent >= 0) snprintf(t, sizeof(t), "%d %%", b.percent); else snprintf(t, sizeof(t), "Battery");
+        c_text(&win, CX + 120, sy + 14, t, C_FONT_LARGE, b.state == C_BATTERY_DISCHARGING && b.percent <= C_BATTERY_LOW ? C_COLOR_BAD : c_theme.text);
+        c_battery_text(&b, t, sizeof(t));
+        if (b.state == C_BATTERY_FAILED) {
+            c_text_wrap(&win, CX + 120, sy + 18 + c_font_height(C_FONT_LARGE), CW - 260, t, C_FONT_NORMAL, c_theme.text_dim);
+            if (c_button(&win, &ui, CX + CW - 126, sy + 28, 110, 32, "Try Again", 0)) {
+                c_battery_retry();
+                c_notify("Colibri tries again at the next start");
+            }
+        } else {
+            c_text(&win, CX + 120, sy + 18 + c_font_height(C_FONT_LARGE), t, C_FONT_NORMAL, c_theme.text_dim);
+            /* on the right: what flows, and how much it holds compared with a new one */
+            if (b.milliwatts > 0) {
+                snprintf(t, sizeof(t), "%d.%d W", b.milliwatts / 1000, b.milliwatts / 100 % 10);
+                c_text_right(&win, CX + CW - 16, sy + 20, t, C_FONT_NORMAL, c_theme.text);
+            }
+            if (b.health >= 0) {
+                snprintf(t, sizeof(t), "Health %d %%", b.health);
+                c_text_right(&win, CX + CW - 16, sy + 22 + fh, t, C_FONT_NORMAL, c_theme.text_dim);
+            }
+        }
+        y = sy + 2 * C_ROW_H + 22;
+    }
+    sy = c_group(&win, CX, y, CW, "SCREEN", 1);
+    c_group_row(&win, CX, sy, CW, 0, "Brightness", 0);
+    if (c_slider(&win, &ui, CX + 150, sy + (C_ROW_H - 28) / 2, CW - 150 - 80, &light, C_BRIGHTNESS_MIN, 100)) c_setting_set(SET_BRIGHTNESS, light);
+    snprintf(t, sizeof(t), "%d %%", light);
+    c_text_right(&win, CX + CW - 16, sy + (C_ROW_H - fh) / 2, t, C_FONT_NORMAL, c_theme.text_dim);
+    y = sy + C_ROW_H + 12;
+    if (!c_setting(SET_BRIGHTNESS_REAL))
+        y += c_text_wrap(&win, CX + 4, y, CW - 8, "Colibri cannot turn down this screen's light, so it darkens the picture instead. That saves no power.",
+                         C_FONT_NORMAL, c_theme.text_dim);
+    y += 12;
+    sy = c_group(&win, CX, y, CW, "POWER", 1);
     c_group_row(&win, CX, sy, CW, 0, "Power saving", 0);
     if (c_switch(&win, &ui, CX + CW - 64, sy + (C_ROW_H - 28) / 2, &on)) c_setting_set(SET_POWER_SAVE, on);
     y = sy + C_ROW_H + 16;
@@ -713,6 +750,74 @@ static void network(int y) {
         snprintf(t, sizeof(t), "%02x:%02x:%02x:%02x:%02x:%02x", n.mac[0], n.mac[1], n.mac[2], n.mac[3], n.mac[4], n.mac[5]);
         c_group_row(&win, CX, sy + 5 * C_ROW_H, CW, 5, "MAC address", t);
     }
+}
+
+/* --- Remote Login (SSH) -------------------------------------------------------------
+   Signing in to this PC from another computer, off from the start (kernel/ssh.c,
+   bin/sshd.c). Only with a key; a new computer shows its key together with the code
+   from here. */
+static void remote_panel(const char *title, const char *line, const char *text, const char *button, int what) {
+    int x, y, inner = RD_W - 56, bh = c_font_height(C_FONT_NORMAL);
+    panel_card(PANEL_HEAD + c_font_height(C_FONT_BOLD) + 10 + 4 * (bh + 4) + 16 + panel_end_height(), title, &x, &y);
+    c_text(&rw, x, y, line, C_FONT_BOLD, c_theme.text);
+    y += c_font_height(C_FONT_BOLD) + 10;
+    c_text_wrap(&rw, x, y, inner, text, C_FONT_NORMAL, c_theme.text_dim);
+    y += 4 * (bh + 4) + 16;
+    if (panel_end(x, y, button)) {
+        if (c_ssh(what, 0) < 0) { panel_msg = "That did not work."; return; }
+        panel_close();
+    }
+}
+static void remote_on_draw(void) {
+    remote_panel("Remote Login", "Let other computers sign in to this PC?",
+                 "Only computers you add here can do it, and only as the person signed in at this PC. They can read and change "
+                 "your files and start commands. Switch it on only in networks you trust.", "Switch On", C_SSH_ON);
+}
+static void remote_code_draw(void) {
+    remote_panel("Add a Computer", "Show a code for a new computer?",
+                 "The code works once and for 5 minutes. Whoever types it may sign in to this PC from then on, so do not show "
+                 "it to anyone you do not trust.", "Show Code", C_SSH_NEW_CODE);
+}
+static void remote(int y) {
+    CSsh s;
+    CNetInfo n;
+    char t[128], me[40];
+    int sy;
+    memset(&s, 0, sizeof(s));
+    c_ssh(C_SSH_INFO, &s);
+    c_net_info(&n);
+    sy = c_group(&win, CX, y, CW, "REMOTE LOGIN (SSH)", s.on ? 4 : 1);
+    c_group_row(&win, CX, sy, CW, 0, "Other computers may sign in", s.on ? "" : "Off");
+    if (c_button(&win, &ui, CX + CW - 16 - 120 - (s.on ? 0 : 40), sy + 7, 120, 30, s.on ? "Switch Off" : "Switch On...", 0)) {
+        if (s.on) c_ssh(C_SSH_OFF, 0);
+        else panel_open(remote_on_draw);
+    }
+    if (s.on) {
+        char print[80] = "";
+        FILE *f = fopen("/system/ssh/fingerprint.txt", "r");
+        if (f) { if (fgets(print, sizeof(print), f)) print[strcspn(print, "\r\n")] = 0; fclose(f); }
+        if (c_whoami(me, sizeof(me)) != 0) snprintf(me, sizeof(me), "NAME");
+        if (n.state == 3) snprintf(t, sizeof(t), strchr(me, ' ') ? "ssh \"%s\"@%s" : "ssh %s@%s", me, c_ip_text(n.ip));
+        else snprintf(t, sizeof(t), "No network right now");
+        c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "On the other computer, type", t);
+        if (s.code_seconds > 0) {
+            snprintf(t, sizeof(t), "%.3s %s   ·   %d:%02d left", s.code, s.code + 3, s.code_seconds / 60, s.code_seconds % 60);
+            c_group_row(&win, CX, sy + 2 * C_ROW_H, CW, 2, "Code, as the password", t);
+        } else {
+            c_group_row(&win, CX, sy + 2 * C_ROW_H, CW, 2, "Add a computer", "");
+            if (c_button(&win, &ui, CX + CW - 16 - 120, sy + 2 * C_ROW_H + 7, 120, 30, "Show Code...", 0)) panel_open(remote_code_draw);
+        }
+        c_group_row(&win, CX, sy + 3 * C_ROW_H, CW, 3, "", "");
+        c_text(&win, CX + 16, sy + 3 * C_ROW_H + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2,
+               print[0] ? print : "This PC's key is being made ...", C_FONT_NORMAL, c_theme.text);
+    }
+    y = sy + (s.on ? 4 : 1) * C_ROW_H + 10;
+    c_text_wrap(&win, CX + 4, y, CW - 8, s.on ?
+                "The other computer needs a key (ssh-keygen -t ed25519). The first time, compare what ssh shows there with "
+                "\"SHA256:...\" above, this PC's key. Computers you added stand in documents/.ssh/authorized_keys: delete a line there and that "
+                "computer is out." :
+                "With this, someone with an SSH program on another computer can sign in here: look at files, copy them, start "
+                "commands. Nobody can sign in with your password, only with a key you allowed.", C_FONT_NORMAL, c_theme.text_dim);
 }
 
 /* --- Apps --------------------------------------------------------------------- */
@@ -897,6 +1002,7 @@ static void draw(void) {
     case S_GENERAL: general(y); break;
     case S_USERS: users_section(y); break;
     case S_NETWORK: network(y); break;
+    case S_REMOTE: remote(y); break;
     case S_DEVICES: devices_section(y); break;
     case S_APPEARANCE: appearance(y); break;
     case S_POWER: power(y); break;
@@ -910,6 +1016,7 @@ int main(int argc, char **argv) {
     CEvent e;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "network")) section = S_NETWORK;     /* from the Wi-Fi menu */
     if (argc > 1 && argv[1] && !strcmp(argv[1], "devices")) section = S_DEVICES;
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "remote")) section = S_REMOTE;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "power")) section = S_POWER;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "users")) section = S_USERS;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "appearance")) section = S_APPEARANCE;   /* from the desktop's right click */

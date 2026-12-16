@@ -140,9 +140,15 @@ static int dir_load(Dir *d, u32 first) {
     return 0;
 }
 
-static int dir_save_at(Dir *d, int entry) {          /* write the cluster holding this entry */
-    int i = (int)((u64)entry * 32 / vol.cluster_bytes);
-    return wr(cluster_sector(d->list[i]), vol.spc, d->buf + (u64)i * vol.cluster_bytes);
+static int dir_count(const Dir *d) { return (int)(d->bytes / sizeof(DirEntry)); }
+static DirEntry *dir_entry(const Dir *d, int i) { return (DirEntry *)d->buf + i; }
+static u32 entry_cluster(const DirEntry *e) { return (u32)e->cluster_high << 16 | e->cluster_low; }
+
+static int dir_save(Dir *d, int from, int to) {      /* write the clusters holding these entries */
+    int per = (int)(vol.cluster_bytes / sizeof(DirEntry));
+    for (int i = from / per; i <= to / per; i++)
+        if (wr(cluster_sector(d->list[i]), vol.spc, d->buf + (u64)i * vol.cluster_bytes) < 0) return -1;
+    return 0;
 }
 
 /* the folder needs more room: one more cluster, empty */
@@ -189,6 +195,12 @@ static u8 short_sum(const u8 *n) {
     return s;
 }
 
+/* letter j (0 .. 12) of a piece of a long name */
+static u16 long_get(const LongEntry *l, int j) { return j < 5 ? l->a[j] : j < 11 ? l->b[j - 5] : l->c[j - 11]; }
+static void long_set(LongEntry *l, int j, u16 c) {
+    if (j < 5) l->a[j] = c; else if (j < 11) l->b[j - 5] = c; else l->c[j - 11] = c;
+}
+
 typedef struct { int entry, first_slot; u32 cluster, size; int is_dir; } Found;
 
 /* look for a name in a loaded folder */
@@ -196,49 +208,62 @@ static int dir_find(Dir *d, const char *name, Found *f) {
     u16 lfn[260];
     int lfn_ok = 0, lfn_start = -1;
     u8 lfn_sum = 0;
-    int n = (int)(d->bytes / 32);
-    for (int i = 0; i < n; i++) {
-        u8 *e = d->buf + i * 32;
+    for (int i = 0; i < dir_count(d); i++) {
+        const DirEntry *e = dir_entry(d, i);
         char got[256];
         int k = 0;
-        if (e[0] == 0) break;
-        if (e[0] == 0xE5) { lfn_ok = 0; continue; }
-        if (e[11] == 0x0F) {                          /* a piece of a long name */
-            int ord = e[0] & 0x1F;
-            static const int pos[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
-            if (e[0] & 0x40) { memset(lfn, 0, sizeof(lfn)); lfn_ok = 1; lfn_start = i; lfn_sum = e[13]; }
-            if (!lfn_ok || ord < 1 || ord > 20 || e[13] != lfn_sum) { lfn_ok = 0; continue; }
-            for (int j = 0; j < 13; j++) lfn[(ord - 1) * 13 + j] = (u16)(e[pos[j]] | e[pos[j] + 1] << 8);
+        if (e->name[0] == ENTRY_END) break;
+        if (e->name[0] == ENTRY_GONE) { lfn_ok = 0; continue; }
+        if (e->attr == ATTR_LONG) {
+            const LongEntry *l = (const LongEntry *)e;
+            int ord = l->order & 0x1F;
+            if (l->order & LONG_LAST) { memset(lfn, 0, sizeof(lfn)); lfn_ok = 1; lfn_start = i; lfn_sum = l->sum; }
+            if (!lfn_ok || ord < 1 || ord > 20 || l->sum != lfn_sum) { lfn_ok = 0; continue; }
+            for (int j = 0; j < 13; j++) lfn[(ord - 1) * 13 + j] = long_get(l, j);
             continue;
         }
-        if (e[11] & 0x08) { lfn_ok = 0; continue; }   /* the stick's name */
-        if (lfn_ok && short_sum(e) == lfn_sum) {
+        if (e->attr & ATTR_LABEL) { lfn_ok = 0; continue; }   /* the stick's name */
+        if (lfn_ok && short_sum(e->name) == lfn_sum) {
             for (int j = 0; j < 259 && lfn[j] && lfn[j] != 0xFFFF; j++) k = put_char(got, k, lfn[j]);
         } else {
-            for (int j = 0; j < 8 && e[j] != ' '; j++) got[k++] = (char)e[j];
-            if (e[8] != ' ') { got[k++] = '.'; for (int j = 8; j < 11 && e[j] != ' '; j++) got[k++] = (char)e[j]; }
+            const u8 *s = e->name;
+            for (int j = 0; j < 8 && s[j] != ' '; j++) got[k++] = (char)s[j];
+            if (s[8] != ' ') { got[k++] = '.'; for (int j = 8; j < 11 && s[j] != ' '; j++) got[k++] = (char)s[j]; }
             lfn_start = i;
         }
         got[k] = 0;
-        if (!lfn_ok || short_sum(e) != lfn_sum) lfn_start = i;
+        if (!lfn_ok || short_sum(e->name) != lfn_sum) lfn_start = i;
         lfn_ok = 0;
         if (same_name(got, name)) {
             f->entry = i;
             f->first_slot = lfn_start;
-            f->cluster = (u32)(e[20] | e[21] << 8) << 16 | (u32)(e[26] | e[27] << 8);
-            f->size = *(u32 *)(e + 28);
-            f->is_dir = (e[11] & 0x10) != 0;
+            f->cluster = entry_cluster(e);
+            f->size = e->size;
+            f->is_dir = (e->attr & ATTR_FOLDER) != 0;
             return 1;
         }
     }
     return 0;
 }
 
-static void fat_time(u16 *date, u16 *time) {
+/* where the content begins, how big it is, changed now */
+static void entry_set(DirEntry *e, u32 first, u32 size) {
     Time t;
     clock_read(&t);
-    *date = (u16)(((t.year - 1980) << 9) | (t.month << 5) | t.day);
-    *time = (u16)((t.hour << 11) | (t.minute << 5) | (t.second / 2));
+    e->cluster_high = (u16)(first >> 16);
+    e->cluster_low = (u16)first;
+    e->size = size;
+    e->date = e->read_date = (u16)(((t.year - 1980) << 9) | (t.month << 5) | t.day);
+    e->time = (u16)((t.hour << 11) | (t.minute << 5) | (t.second / 2));
+}
+/* a whole new entry (name: 11 letters, filled up with spaces) */
+static void entry_new(DirEntry *e, const void *name, u8 attr, u32 first, u32 size) {
+    memset(e, 0, sizeof(*e));
+    memcpy(e->name, name, sizeof(e->name));
+    e->attr = attr;
+    entry_set(e, first, size);
+    e->made_date = e->date;
+    e->made_time = e->time;
 }
 
 /* a short 8.3 name nobody in this folder uses yet, like NOTES~1.TXT */
@@ -272,10 +297,10 @@ static void make_short(Dir *d, const char *name, u8 *out) {
                 if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out[8 + en++] = (u8)c;
             }
         }
-        for (int i = 0; i < (int)(d->bytes / 32); i++) {
-            u8 *e = d->buf + i * 32;
-            if (e[0] == 0) break;
-            if (e[0] != 0xE5 && e[11] != 0x0F && !memcmp(e, out, 11)) { taken = 1; break; }
+        for (int i = 0; i < dir_count(d); i++) {
+            const DirEntry *e = dir_entry(d, i);
+            if (e->name[0] == ENTRY_END) break;
+            if (e->name[0] != ENTRY_GONE && e->attr != ATTR_LONG && !memcmp(e->name, out, 11)) { taken = 1; break; }
         }
         if (!taken) return;
     }
@@ -299,55 +324,33 @@ static int dir_add(Dir *d, const char *name, u8 attr, u32 cluster, u32 size) {
     u16 u[256];
     u8 sn[11];
     int len = to_ucs2(name, u, 255), parts = (len + 12) / 13, need = parts + 1, run = 0, at = -1;
-    u16 date, time;
     if (len == 0) return -1;
     make_short(d, name, sn);
     for (;;) {
-        int n = (int)(d->bytes / 32);
         run = 0;
-        for (int i = 0; i < n; i++) {
-            u8 c = d->buf[i * 32];
-            if (c == 0 || c == 0xE5) { if (++run == need) { at = i - need + 1; break; } }
+        for (int i = 0; i < dir_count(d); i++) {
+            u8 c = dir_entry(d, i)->name[0];
+            if (c == ENTRY_END || c == ENTRY_GONE) { if (++run == need) { at = i - need + 1; break; } }
             else run = 0;
         }
         if (at >= 0) break;
         if (dir_grow(d) < 0) return -1;
     }
     for (int k = 0; k < parts; k++) {                 /* long name, last piece first */
-        static const int pos[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
         int ord = parts - k;
-        u8 *e = d->buf + (at + k) * 32;
-        memset(e, 0, 32);
-        e[0] = (u8)(ord | (k == 0 ? 0x40 : 0));
-        e[11] = 0x0F;
-        e[13] = short_sum(sn);
+        LongEntry *l = (LongEntry *)dir_entry(d, at + k);
+        memset(l, 0, sizeof(*l));
+        l->order = (u8)(ord | (k == 0 ? LONG_LAST : 0));
+        l->attr = ATTR_LONG;
+        l->sum = short_sum(sn);
         for (int j = 0; j < 13; j++) {
             int ci = (ord - 1) * 13 + j;
-            u16 c = ci < len ? u[ci] : ci == len ? 0 : 0xFFFF;
-            e[pos[j]] = (u8)c;
-            e[pos[j] + 1] = (u8)(c >> 8);
+            long_set(l, j, ci < len ? u[ci] : ci == len ? 0 : 0xFFFF);
         }
     }
-    {
-        u8 *e = d->buf + (at + parts) * 32;
-        memset(e, 0, 32);
-        memcpy(e, sn, 11);
-        e[11] = attr;
-        fat_time(&date, &time);
-        *(u16 *)(e + 14) = time; *(u16 *)(e + 16) = date; *(u16 *)(e + 18) = date;
-        *(u16 *)(e + 22) = time; *(u16 *)(e + 24) = date;
-        *(u16 *)(e + 20) = (u16)(cluster >> 16);
-        *(u16 *)(e + 26) = (u16)cluster;
-        *(u32 *)(e + 28) = size;
-    }
-    for (int k = 0; k <= parts; k++) {                /* the clusters these entries are in */
-        int ci = (int)((u64)(at + k) * 32 / vol.cluster_bytes);
-        if (k == 0 || ci != (int)((u64)(at + k - 1) * 32 / vol.cluster_bytes))
-            if (dir_save_at(d, at + k) < 0) return -1;
-    }
-    return at + parts;
+    entry_new(dir_entry(d, at + parts), sn, attr, cluster, size);
+    return dir_save(d, at, at + parts) < 0 ? -1 : at + parts;
 }
-
 /* walk a path inside \COLIBRI; create missing folders if asked */
 static u32 dir_for(const char *path, int create, const char **last) {
     u32 cur = vol.base;
@@ -374,23 +377,13 @@ static u32 dir_for(const char *path, int create, const char **last) {
         {   /* new folder: one empty cluster with "." and ".." */
             u32 c = cluster_alloc(0);
             u8 *z = sector_buf;
-            u16 date, time;
+            DirEntry *dots = (DirEntry *)z;
             if (!c) { dir_free(&d); return 0; }
             memset(z, 0, PAGE_SIZE);
             for (u32 s = 1; s < vol.spc; s++) wr(cluster_sector(c) + s, 1, z);
-            fat_time(&date, &time);
-            memset(z, ' ', 11); z[0] = '.';
-            z[11] = 0x10;
-            *(u16 *)(z + 20) = (u16)(c >> 16); *(u16 *)(z + 26) = (u16)c;
-            *(u16 *)(z + 22) = time; *(u16 *)(z + 24) = date;
-            memset(z + 32, ' ', 11); z[32] = '.'; z[33] = '.';
-            z[43] = 0x10;
-            {
-                u32 up = cur == vol.root_cluster ? 0 : cur;
-                *(u16 *)(z + 52) = (u16)(up >> 16); *(u16 *)(z + 58) = (u16)up;
-            }
-            *(u16 *)(z + 54) = time; *(u16 *)(z + 56) = date;
-            if (wr(cluster_sector(c), 1, z) < 0 || dir_add(&d, part_name, 0x10, c, 0) < 0) { dir_free(&d); return 0; }
+            entry_new(&dots[0], ".          ", ATTR_FOLDER, c, 0);
+            entry_new(&dots[1], "..         ", ATTR_FOLDER, cur == vol.root_cluster ? 0 : cur, 0);
+            if (wr(cluster_sector(c), 1, z) < 0 || dir_add(&d, part_name, ATTR_FOLDER, c, 0) < 0) { dir_free(&d); return 0; }
             dir_free(&d);
             cur = c;
         }
@@ -444,14 +437,11 @@ fail:
     return r;
 }
 
-static void entry_set(u8 *e, u32 first, u32 size) {
-    u16 date, time;
-    fat_time(&date, &time);
-    *(u16 *)(e + 20) = (u16)(first >> 16);
-    *(u16 *)(e + 26) = (u16)first;
-    *(u32 *)(e + 28) = size;
-    *(u16 *)(e + 22) = time; *(u16 *)(e + 24) = date; *(u16 *)(e + 18) = date;
-    e[11] |= 0x20;                                    /* "changed" (archive) */
+/* an existing file's entry switched over to other content */
+static int entry_switch(Dir *d, int entry, u32 first, u32 size) {
+    entry_set(dir_entry(d, entry), first, size);
+    dir_entry(d, entry)->attr |= ATTR_CHANGED;
+    return dir_save(d, entry, entry);
 }
 
 static int write_file(const char *path, const u8 *data, u64 size) {
@@ -468,8 +458,7 @@ static int write_file(const char *path, const u8 *data, u64 size) {
     if (there && f.is_dir) goto out;
     w = chain_write(data, size, &first);
     if (w == -2 && there && f.cluster) {              /* no room for old and new at once: the old one has to go first */
-        entry_set(d.buf + f.entry * 32, 0, 0);
-        if (dir_save_at(&d, f.entry) < 0) goto out;
+        if (entry_switch(&d, f.entry, 0, 0) < 0) goto out;
         chain_free(f.cluster);
         f.cluster = 0;
         w = chain_write(data, size, &first);
@@ -477,9 +466,8 @@ static int write_file(const char *path, const u8 *data, u64 size) {
     if (w < 0) goto out;
     if (win_flush() < 0 || drive_flush(vol.disk) < 0) goto undo;    /* the new content is safe ... */
     if (there) {
-        entry_set(d.buf + f.entry * 32, first, (u32)size);          /* ... now the entry points to it */
-        if (dir_save_at(&d, f.entry) < 0) goto undo;
-    } else if (dir_add(&d, name, 0x20, first, (u32)size) < 0) goto undo;
+        if (entry_switch(&d, f.entry, first, (u32)size) < 0) goto undo;     /* ... now the entry points to it */
+    } else if (dir_add(&d, name, ATTR_CHANGED, first, (u32)size) < 0) goto undo;
     r = win_flush();
     if (there && f.cluster) {
         if (drive_flush(vol.disk) < 0) r = -1;
@@ -545,12 +533,11 @@ static int vol_has_room(u64 need) {
 static void free_tree(u32 c, int depth) {            /* a folder and everything in it */
     Dir d;
     if (depth < 8 && dir_load(&d, c) == 0) {
-        for (int i = 0; i < (int)(d.bytes / 32); i++) {
-            u8 *e = d.buf + i * 32;
-            u32 k = (u32)(e[20] | e[21] << 8) << 16 | (u32)(e[26] | e[27] << 8);
-            if (e[0] == 0) break;
-            if (e[0] == 0xE5 || e[0] == '.' || e[11] == 0x0F || (e[11] & 0x08)) continue;
-            if (e[11] & 0x10) free_tree(k, depth + 1); else chain_free(k);
+        for (int i = 0; i < dir_count(&d); i++) {
+            const DirEntry *e = dir_entry(&d, i);
+            if (e->name[0] == ENTRY_END) break;
+            if (e->name[0] == ENTRY_GONE || e->name[0] == '.' || (e->attr & ATTR_LABEL)) continue;   /* (long names have that bit, too) */
+            if (e->attr & ATTR_FOLDER) free_tree(entry_cluster(e), depth + 1); else chain_free(entry_cluster(e));
         }
         dir_free(&d);
     }
@@ -566,9 +553,8 @@ static int delete_path(const char *path) {
     if (!dirc || !*name) return 0;                    /* was never on the stick */
     if (dir_load(&d, dirc) < 0) return -1;
     if (dir_find(&d, name, &f)) {
-        for (int i = f.first_slot; i <= f.entry; i++) d.buf[i * 32] = 0xE5;
-        for (int i = f.first_slot; i <= f.entry; i++)
-            if (i == f.first_slot || (u64)i * 32 / vol.cluster_bytes != (u64)(i - 1) * 32 / vol.cluster_bytes) r |= dir_save_at(&d, i);
+        for (int i = f.first_slot; i <= f.entry; i++) dir_entry(&d, i)->name[0] = ENTRY_GONE;
+        r |= dir_save(&d, f.first_slot, f.entry);
         if (f.is_dir) free_tree(f.cluster, 0); else chain_free(f.cluster);
         r |= win_flush();
     }
@@ -761,6 +747,7 @@ static int fat_take(void) {
     irq_restore(f);
     return ok;
 }
+static void fat_give(void) { fat_taken = 0; }
 int fat_flush(void) {
     int r = 0;
     u64 t0 = time_ms();
@@ -781,7 +768,7 @@ int fat_flush(void) {
     if (flush_node(node_root()) < 0) r = -1;
     if (win_flush() < 0) r = -1;
     fsinfo_save();
-    fat_taken = 0;
+    fat_give();
     klog("Stick: saved (%lu ms)", time_ms() - t0);
     if (r < 0) { changes = 1; klog("Stick: saving failed, will try again"); }
     return r;
@@ -835,7 +822,7 @@ u8 *fat_read_file(const char *path, u64 *size) {
         worker_sleep(20);
     }
     data = read_file(path, size);
-    fat_taken = 0;
+    fat_give();
     return data;
 }
 
@@ -878,7 +865,7 @@ void fat_init(void) {
 }
 
 /* --- A second volume beside the one Colibri saves to ------------------------------------
-   Only between fat_take() and fat_taken = 0. */
+   Only between fat_take() and fat_give(). */
 static Volume vol_use(Volume next) {              /* open this one; returns the one open so far */
     Volume old = vol;
     if (win_flush() < 0) klog("Drive %d: the file table could not be saved", vol.disk);
@@ -968,7 +955,7 @@ int fat_format(int d, u64 first, u64 blocks) {
     r = drive_flush(d);
 out:
     vol_use(keep);
-    fat_taken = 0;
+    fat_give();
     return r;
 }
 
@@ -1035,6 +1022,6 @@ int fat_install_copy(int d, u64 first, int (*skip)(const char *path)) {
     r = files;
 back:
     vol_use(keep);
-    fat_taken = 0;
+    fat_give();
     return r;
 }

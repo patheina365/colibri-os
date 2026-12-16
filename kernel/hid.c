@@ -11,6 +11,7 @@
 #define PG_DESKTOP 0x01
 #define PG_KEYS 0x07
 #define PG_BUTTONS 0x09
+#define PG_CONSUMER 0x0C
 
 /* bits from a message, lowest bit first; bits beyond its end count as 0 */
 static uint32_t get_bits(const uint8_t *r, int len, int pos, int size) {
@@ -42,7 +43,7 @@ int hid_parse(const uint8_t *d, int len, HidMap *m) {
         for (k = 0; k < (int)sizeof(*m); k++) p[k] = 0;
     }
     for (k = 0; k < 8; k++) m->mod_pos[k] = -1;
-    m->keys_pos = m->bm_pos = m->btn_pos = m->x_pos = m->y_pos = m->w_pos = -1;
+    m->keys_pos = m->bm_pos = m->btn_pos = m->x_pos = m->y_pos = m->w_pos = m->cs_pos = -1;
 
     while (i < len) {
         int b = d[i], size, type, tag;
@@ -101,6 +102,30 @@ int hid_parse(const uint8_t *d, int len, HidMap *m) {
                 int id = g.rid, start = bitpos[id];
                 int constant = u & 1, variable = u & 2, relative = u & 4;
                 bitpos[id] += g.rsize * g.rcount;
+                if (!constant && g.rcount) {  /* special keys, in whichever part they are */
+                    uint32_t first = has_min ? umin : nus ? us[0] : 0;
+                    int list = !variable && g.rsize <= 16, bright = 0;
+                    if ((first >> 16) == PG_CONSUMER && (list || g.rsize == 1)) {
+                        for (k = 0; k < nus; k++) bright |= us[k] == (PG_CONSUMER << 16 | HID_BRIGHTER);
+                        bright |= has_min && umin <= (PG_CONSUMER << 16 | HID_BRIGHTER) && umax >= (PG_CONSUMER << 16 | HID_DARKER);
+                        if (m->cs && id != m->cs_id && bright && !m->cs_bright) {   /* several messages: the one with the brightness keys */
+                            m->cs = m->cb_n = 0;
+                            m->cs_pos = -1;
+                        }
+                        if (!m->cs || id == m->cs_id) {
+                            m->cs = 1; m->cs_id = id; m->cs_bright |= bright;
+                            if (list && m->cs_pos < 0) {
+                                m->cs_pos = start; m->cs_n = g.rcount; m->cs_size = g.rsize;
+                                m->cs_umin = (int)(first & 0xFFFF); m->cs_lmin = g.lmin;
+                            }
+                            for (k = 0; !list && k < g.rcount && m->cb_n < 16; k++) {
+                                uint32_t us_k = k < nus ? us[k] : has_min ? (umin + (uint32_t)k <= umax ? umin + (uint32_t)k : 0) : 0;
+                                if ((us_k >> 16) != PG_CONSUMER) continue;
+                                m->cb_pos[m->cb_n] = start + k; m->cb_use[m->cb_n++] = (int)(us_k & 0xFFFF);
+                            }
+                        }
+                    }
+                }
                 if (!constant && kb_cur && !(kb_locked && id != m->kb_id)) {
                     if (variable) {
                         for (k = 0; k < g.rcount; k++) {
@@ -143,8 +168,8 @@ int hid_parse(const uint8_t *d, int len, HidMap *m) {
             nus = 0; has_min = 0; umin = umax = 0;   /* names count only for one Main item */
         }
     }
-    if (!m->ids) m->kb_id = m->ms_id = 0;
-    return m->kb || m->ms;
+    if (!m->ids) m->kb_id = m->ms_id = m->cs_id = 0;
+    return m->kb || m->ms || m->cs;
 }
 
 /* the message's own part (after its number); 0 = not the wanted number */
@@ -172,6 +197,19 @@ int hid_keyboard(const HidMap *m, const uint8_t *r, int len, uint8_t out[8]) {
     if (m->bm_pos >= 0)
         for (k = 0; k < m->bm_n && n < 8; k++)
             if (get_bits(r, len, m->bm_pos + k, 1)) out[n++] = (uint8_t)(m->bm_min + k);
+    return 1;
+}
+
+int hid_special(const HidMap *m, const uint8_t *r, int len, int *key) {
+    int k;
+    if (!m->cs || !(r = body(m, m->cs_id, r, &len))) return 0;
+    *key = 0;
+    if (m->cs_pos >= 0)
+        for (k = 0; k < m->cs_n && !*key; k++) {
+            int v = (int)get_bits(r, len, m->cs_pos + k * m->cs_size, m->cs_size);
+            if (v >= m->cs_lmin && v) *key = v - m->cs_lmin + m->cs_umin;
+        }
+    for (k = 0; k < m->cb_n && !*key; k++) if (get_bits(r, len, m->cb_pos[k], 1)) *key = m->cb_use[k];
     return 1;
 }
 

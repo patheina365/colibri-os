@@ -14,6 +14,33 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.4.7.0 — 16.12.2026
+
+Mittlere Änderung: Anmelden von einem anderen Computer, Akku und Helligkeit.
+
+- **Fern-Anmeldung (SSH):** Einstellungen → „Remote Login“. Sie ist
+  ausgeschaltet, bis man sie einschaltet. Hinein kommt man nur mit einem
+  Schlüssel, nie mit dem Passwort. Einen neuen Computer fügt man mit einem
+  Code hinzu, den die Einstellungen zeigen (5 Minuten, gilt einmal). Jede
+  Anmeldung meldet Colibri oben rechts.
+- Neue Befehle: `ssh` und `ssh-keygen` zum Anmelden bei anderen Computern,
+  `sh` als kleine Shell.
+- **Akku:** Prozent und Symbol oben rechts, Restzeit und Zustand in
+  Einstellungen → Battery & Power, `battery` im Terminal, Warnung bei 10 % und
+  5 %. Gelesen wird über uACPI, den üblichen Weg für Laptops.
+- **Helligkeit:** Regler in den Einstellungen und die Tasten auf der Tastatur.
+  Kann Colibri das Licht nicht selbst dimmen, macht es das Bild dunkler.
+- Auf Geräten mit Akku speichert ein kurzer Druck auf den Ein-/Aus-Knopf alles
+  und schaltet aus.
+- **Dock:** Apps lassen sich auf den Schreibtisch ziehen, dort entsteht eine
+  Verknüpfung. Die Symbole gleiten immer gleich schnell zur Seite.
+- Während der Einrichtung erscheinen keine Nachrichten mehr.
+- Ist ein Passwort nach zu vielen Versuchen gesperrt, sagen das jetzt alle
+  Programme, statt „falsches Passwort“.
+- Die Dateien mit Passwörtern und Schlüsseln kann kein Programm mehr lesen.
+- Programme haben jetzt eigene Versionsnummern: PowerBird 2.6, PageBird 2.5,
+  CountBird 2.1, DOOM 1.1.
+
 ## 0.4.6.0 — 16.12.2026
 
 Mittlere Änderung: Der Nvidia-Treiber kann Colibri nicht mehr einfrieren.

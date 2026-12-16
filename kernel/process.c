@@ -265,6 +265,7 @@ static void file_close(OpenFile *o) {
 }
 
 static int session_of(Process *p) { return p->session ? p->session : p->pid; }
+static int started_by(const Process *p, int pid);
 
 static Process *proc_alloc_slot(void) {
     int i;
@@ -760,6 +761,15 @@ int process_count(void) {
 
 /* Part of Colibri itself: a kernel task, or a program from /system (taskbar, desktop,
    the commands). Ending one of those needs sudo: without them the screen stops working. */
+/* did this program start p, or the one that started it ...? (its own it may always end) */
+static int started_by(const Process *p, int pid) {
+    for (int k = 0; p && p->parent && k < 16; k++) {
+        if (p->parent == pid) return 1;
+        p = proc_find(p->parent);
+    }
+    return 0;
+}
+
 static int process_is_system(Process *p) {
     return p->kernel || path_starts(p->path, "/system/");
 }
@@ -882,7 +892,7 @@ int process_start_args(const char *path, int argc, const char *const *argv, cons
     if (setup) {
         Process *from = setup->from;
         p->parent = from->pid;
-        p->session = session_of(from);
+        p->session = ssh_is_service(from->pid) ? 0 : session_of(from);   /* each SSH sign-in is a session of its own (sudo) */
         for (i = 0; i < 3; i++) {
             int fd = setup->fds[i];
             if (fd < 0 || fd >= MAX_FILES || !from->files[fd].used) continue;
@@ -1192,6 +1202,20 @@ static int apps_locked(const char *path) {
     return n && node_in_apps(n) && current->sudo_until <= ticks;
 }
 
+/* Files with passwords and keys: the kernel uses them itself, no program opens, moves or
+   deletes them, not even with sudo. What lies in /system/ssh belongs to the SSH service. */
+static int path_secret(const char *path) {
+    static const char *const secret[] = {PREFS_FILE, PREFS_BACKUP, USERS_FILE, OLD_KEY_FILE, WIFI_FILE, 0};
+    int l = (int)strlen(path);
+    for (int i = 0; secret[i]; i++) if (l == (int)strlen(secret[i]) && lower_eq_n(path, secret[i], l)) return 1;
+    return lower_eq_n(path, SSH_KEY_FILE, sizeof(SSH_KEY_FILE)) && !ssh_is_service(current->pid);
+}
+static int path_locked(const char *path) {               /* writing, moving, deleting: not here */
+    if (path_secret(path) || lower_eq_n(path, "/system", 8)) return 1;      /* (nor the folder they are in) */
+    if (lower_eq_n(path, "/system/ssh", 11) && (!path[11] || path[11] == '/')) return !ssh_is_service(current->pid);
+    return apps_locked(path);
+}
+
 static i64 file_open(const char *path, int flags);
 static i64 sys_open(u64 path_addr, int flags) {
     char path[256];
@@ -1228,7 +1252,8 @@ static i64 file_open(const char *path, int flags) {
         if (r != -C_ENOENT) return r;
     }
     if ((flags & 0xC0) == 0xC0 && node_find(path)) return -C_EEXIST;   /* O_CREAT | O_EXCL */
-    if (((flags & 3) != C_O_RDONLY || (flags & (C_O_CREAT | C_O_TRUNC))) && apps_locked(path)) return -C_EPERM;
+    if (path_secret(path)) return -C_EACCES;
+    if (((flags & 3) != C_O_RDONLY || (flags & (C_O_CREAT | C_O_TRUNC))) && path_locked(path)) return -C_EPERM;
     node = node_find(path);
     if (!node && (flags & C_O_CREAT)) node = node_create(path, 0);
     if (!node) return -C_ENOENT;
@@ -1355,7 +1380,7 @@ Frame *syscall_dispatch(Frame *f) {
         char path[256];
         if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
         if (node_find(path)) { ret = -C_EEXIST; break; }
-        if (apps_locked(path)) { ret = -C_EPERM; break; }
+        if (path_locked(path)) { ret = -C_EPERM; break; }
         ret = node_create(path, 1) ? 0 : -C_ENOENT;
         break;
     }
@@ -1364,7 +1389,7 @@ Frame *syscall_dispatch(Frame *f) {
         Node *node;
         if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
         node = node_find(path);
-        if (node && apps_locked(path)) { ret = -C_EPERM; break; }
+        if (node && path_locked(path)) { ret = -C_EPERM; break; }
         if (node && programs_using(path, 0)) {      /* a program that is open: */
             if (current->sudo_until <= ticks) { ret = -C_EBUSY; break; }    /* without sudo: close it first */
             programs_using(path, 1);                /* with sudo: closed at once, out of memory */
@@ -1567,6 +1592,23 @@ Frame *syscall_dispatch(Frame *f) {
         net_tcp_close(current->pid, (int)a);
         ret = 0;
         break;
+    case SYS_TCP_LISTEN:
+        if (!ssh_is_service(current->pid) && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
+        ret = net_tcp_listen(current->pid, (int)a);
+        break;
+    case SYS_TCP_ACCEPT:
+        if (!user_ok(b, 8)) { ret = -C_EFAULT; break; }
+        net_service();
+        ret = net_tcp_accept(current->pid, (int)a, (u32 *)b, (u32 *)b + 1);
+        break;
+    case SYS_TCP_UNLISTEN: net_tcp_unlisten(current->pid, (int)a); ret = 0; break;
+    case SYS_SSH: {
+        char code[8] = "";
+        if (a == C_SSH_INFO && !user_ok(b, sizeof(CSsh))) { ret = -C_EFAULT; break; }
+        if (a == C_SSH_CHECK_CODE && !fetch_string(b, code, sizeof(code))) { ret = -C_EFAULT; break; }
+        ret = ssh_syscall(current->pid, (int)a, (CSsh *)b, code, current->sudo_until > ticks);
+        break;
+    }
     case SYS_PING: {
         int r;
         net_service();
@@ -1658,6 +1700,12 @@ Frame *syscall_dispatch(Frame *f) {
         if (current->sudo_until <= ticks && sudo_has_password()) { ret = -C_EPERM; break; }   /* no password set: nothing to protect */
         klog("%s resets the PC", current->name);
         system_reset();
+        break;
+    case SYS_BATTERY:
+        if (!a) { battery_retry(); ret = 0; break; }
+        if (!user_ok(a, sizeof(CBattery))) { ret = -C_EFAULT; break; }
+        battery_get((CBattery *)a);
+        ret = 0;
         break;
     case SYS_HW_SENSORS:
         if (b <= 0 || b > 32 || !user_ok(a, (u64)b * sizeof(CHwSensor))) { ret = -C_EFAULT; break; }
@@ -1843,7 +1891,7 @@ Frame *syscall_dispatch(Frame *f) {
         Node *node;
         if ((fp_r = fetch_path(a, from, sizeof(from))) <= 0 || (fp_r = fetch_path(b, to, sizeof(to))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
         if (!(node = node_find(from))) { ret = -C_ENOENT; break; }
-        if (apps_locked(from) || apps_locked(to)) { ret = -C_EPERM; break; }
+        if (path_locked(from) || path_locked(to)) { ret = -C_EPERM; break; }
         ret = node_rename(node, to);
         break;
     }
@@ -1903,7 +1951,7 @@ Frame *syscall_dispatch(Frame *f) {
     }
     case SYS_KILL:
         if (!proc_find(a) || proc_find(a)->kernel) { ret = -C_EINVAL; break; }
-        if ((int)a != current->pid && process_is_system(proc_find(a)) &&
+        if ((int)a != current->pid && process_is_system(proc_find(a)) && !started_by(proc_find(a), current->pid) &&
             current->sudo_until <= ticks && sudo_has_password()) { ret = -C_EPERM; break; }   /* Colibri's own: only with the password */
         klog("%s ends %s (%d)", current->name, proc_find(a)->name, (int)a);
         process_kill(a, 0);

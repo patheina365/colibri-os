@@ -7,6 +7,7 @@ Start Colibri OS in the emulator (QEMU).
     COLIBRI_RETINA=1 python3 tools/run.py ...   screen with 2560 x 1600 pixels (Retina)
     COLIBRI_USB=1 python3 tools/run.py ...      keyboard and mouse over USB
     COLIBRI_DISK=stick.img python3 tools/run.py ...   a real (writable) FAT32 stick image instead of output/USB-Stick
+    COLIBRI_BATTERY=battery.aml python3 tools/run.py ...  a laptop: pretend battery from tools/test_battery.py
     COLIBRI_NVME=ssd.img python3 tools/run.py ...     an NVMe SSD (M.2) with this image
     COLIBRI_SATA=hdd.img python3 tools/run.py ...     a SATA hard disk with this image (on the mainboard's AHCI)
     COLIBRI_STICK_FIRST=1 ...                         start from the stick even when the SSD can start too
@@ -23,6 +24,7 @@ Script: one line per step, "milliseconds command ...", e.g.
     3800 click                  left click
     3900 wheel 3                scroll (positive = down)
     9000 end
+COLIBRI_FWD=tcp:127.0.0.1:5522-:22 lets this computer connect to a port of Colibri (here: SSH).
 The kernel log (serial port) is printed afterwards. In window mode it is
 in build.nosync/kernel-log.txt
 """
@@ -75,11 +77,13 @@ def main():
            "-serial", "file:" + log, "-monitor", "unix:%s,server,nowait" % sock,
            "-no-reboot",
            # network: an Intel card connected to the Mac's internet (DHCP 10.0.2.15, router 10.0.2.2, DNS 10.0.2.3)
-           "-netdev", "user,id=net0", "-device", os.environ.get("COLIBRI_NIC", "e1000e") + ",netdev=net0"]
+           "-netdev", "user,id=net0" + (",hostfwd=" + os.environ["COLIBRI_FWD"] if os.environ.get("COLIBRI_FWD") else ""), "-device", os.environ.get("COLIBRI_NIC", "e1000e") + ",netdev=net0"]
     if os.environ.get("COLIBRI_NVME"):
         cmd += ["-drive", "if=none,id=ssd,format=raw,file=" + os.environ["COLIBRI_NVME"], "-device", "nvme,serial=COLIBRI-TEST-1,drive=ssd" + (",bootindex=0" if os.environ.get("COLIBRI_SSD_FIRST") else "")]
     if os.environ.get("COLIBRI_SATA"):
         cmd += ["-drive", "if=none,id=hdd,format=raw,file=" + os.environ["COLIBRI_SATA"], "-device", "ide-hd,drive=hdd,bus=ide.0,rotation_rate=7200"]
+    if os.environ.get("COLIBRI_BATTERY"):      # an ACPI table with a pretend battery (tools/test_battery.py)
+        cmd += ["-acpitable", "file=" + os.environ["COLIBRI_BATTERY"]]
     if os.environ.get("COLIBRI_EDU"):          # QEMU's teaching device: tests that MSI arrives
         cmd += ["-device", "edu"]
     if os.environ.get("COLIBRI_PCAP"):     # record all network packets (open with Wireshark / tcpdump -r)

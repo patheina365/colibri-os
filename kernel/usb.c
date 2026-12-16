@@ -105,7 +105,8 @@ enum { DEV_NONE, DEV_KEYBOARD, DEV_MOUSE, DEV_DISK, DEV_HUB };
 typedef struct HidPart {
     int iface, dci, mps, interval, rlen;
     int boot;                                         /* 1 = simple keyboard, 2 = simple mouse, 0 = full language */
-    int kb, ms;                                       /* what it does */
+    int kb, ms, cs;                                   /* what it does (cs: special keys, e.g. brightness) */
+    int cs_key;                                       /* the special key held at the last message */
     Ring r;
     u8 *buf;                                          /* 4 places for messages, 1 KB each */
     u8 last[8];                                       /* keys held at the last message */
@@ -377,6 +378,15 @@ static void part_report(UsbDev *d, HidPart *p, const u8 *r, int len) {
         u8 k[8];
         int dx = 0, dy = 0, b = 0, w = 0, kind;
         static int shown;                             /* the first USB_SHOW_REPORTS messages go to the log, byte by byte */
+        int special = hid_special(&p->map, r, len, &b);
+        if (special && b != p->cs_key) {
+            static int keys_shown;                    /* what a keyboard calls its special keys: the first ones go to the log */
+            if (b && keys_shown < 24) { keys_shown++; klog("USB: %04x:%04x special key %x", d->vid, d->pid, b); }
+            if (d->trusted && (b == HID_BRIGHTER || b == HID_DARKER)) brightness_key(b == HID_BRIGHTER ? 1 : -1, 1);
+            else if (p->cs_key == HID_BRIGHTER || p->cs_key == HID_DARKER) brightness_key(0, 0);
+            p->cs_key = b;
+        }
+        b = 0;
         if (hid_keyboard(&p->map, r, len, k)) { keyboard_report(d, p, k); kind = 1; }
         else if (hid_pointer(&p->map, r, len, &dx, &dy, &b, &w)) {
             if (d->trusted) input_mouse_event(dx, dy, b, w > 0 ? 1 : w < 0 ? -1 : 0);
@@ -384,7 +394,7 @@ static void part_report(UsbDev *d, HidPart *p, const u8 *r, int len) {
             p->held = b;
             p->held_since = time_ms();
             kind = 2;
-        } else kind = 0;
+        } else kind = special;
         if (kind != 1 && shown < USB_SHOW_REPORTS) {
             char hex[64];
             int n = 0;
@@ -775,18 +785,19 @@ static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_p
                 int len = p->rlen > 0 && p->rlen <= 4096 ? p->rlen : 1024;
                 memset(rd, 0, PAGE_SIZE);
                 r = control(d, 0x81, 6, 0x2200, (u16)p->iface, (u16)len, rd);   /* its description */
-                if (r == 0 && hid_parse(rd, len, &p->map)) { p->kb = p->map.kb; p->ms = p->map.ms; }
+                if (r == 0 && hid_parse(rd, len, &p->map)) { p->kb = p->map.kb; p->ms = p->map.ms; p->cs = p->map.cs; }
                 if (p->kb || p->ms)
                     klog("USB: part %d: numbers %d, keys in %d, pointer in %d (buttons bit %d x%d, x bit %d, y bit %d)", p->iface,
                          p->map.ids, p->map.kb_id, p->map.ms_id, p->map.btn_pos, p->map.btn_n, p->map.x_pos, p->map.y_pos);
                 if (!flap_quiet(d)) klog("USB: %04x:%04x part %d: full language, %d byte description%s%s%s%s", d->vid, d->pid, p->iface, len,
                      r < 0 ? " -- could not be read" : "", p->kb ? ", keyboard" : "", p->ms ? ", pointer" : "",
-                     r == 0 && !p->kb && !p->ms ? ", nothing for us" : "");
+                     p->cs ? ", special keys" : r == 0 && !p->kb && !p->ms ? ", nothing for us" : "");
             }
             control(d, 0x21, 0x0A, 0, (u16)p->iface, 0, 0);       /* SET_IDLE: report only changes */
             kb |= p->kb; ms |= p->ms;
-            if (p->kb || p->ms) d->part[n++] = *p;    /* keep only useful parts */
+            if (p->kb || p->ms || p->cs) d->part[n++] = *p;    /* keep only useful parts */
         }
+        if (!kb && !ms) n = 0;                        /* only special keys (a headset ...): not a keyboard */
         if (rd) pages_free((u64)rd, 1);
         d->parts = n;
         if (kb) d->kind = DEV_KEYBOARD;

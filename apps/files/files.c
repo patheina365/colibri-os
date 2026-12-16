@@ -22,7 +22,7 @@ static CUi ui;
 
 typedef struct {
     char name[256];
-    int folder, program;
+    int folder, program, shortcut;    /* program: an app's folder; shortcut: a file that starts an app (C_SHORTCUT) */
     long size;
     uint32_t *icon;             /* ICON x ICON, only for apps with an icon */
 } Entry;
@@ -92,7 +92,7 @@ static void read_folder(void) {
     d = opendir(cwd);
     if (!d) { show_message("Folder does not exist"); return; }
     while ((e = readdir(d))) {
-        char p[300];
+        char p[300], app[64];
         struct stat s;
         Entry *n;
         if (e->d_name[0] == '.') continue;          /* hidden (e.g. the desktop's .layout), like on the Mac */
@@ -104,6 +104,11 @@ static void read_folder(void) {
         n->folder = e->d_type == DT_DIR;
         if (stat(p, &s) == 0) { n->size = s.st_size; n->folder = S_ISDIR(s.st_mode); }
         if (n->folder && c_is_app_dir(p)) { n->program = 1; n->icon = load_icon(p); }
+        else if (!n->folder && c_shortcut_app(p, app, sizeof(app))) {        /* an app's shortcut: the app's icon */
+            snprintf(p, sizeof(p), "/apps/%s", app);
+            n->shortcut = 1;
+            n->icon = load_icon(p);
+        }
     }
     closedir(d);
     qsort(list, count, sizeof(Entry), compare);
@@ -214,8 +219,12 @@ static void pull_start(void) {
     CWindow pic;
     join(path, sizeof(path), cwd, e->name);
     if (c_canvas(&pic, DRAG_ICON, DRAG_ICON) < 0) return;
-    if (e->program) {
-        uint32_t *big = c_load_app_icon(path, DRAG_ICON);
+    if (e->program || e->shortcut) {
+        char app[64], dir[80];
+        uint32_t *big;
+        if (!e->shortcut || !c_shortcut_app(path, app, sizeof(app))) app[0] = 0;
+        snprintf(dir, sizeof(dir), "/apps/%s", app);
+        big = c_load_app_icon(e->shortcut ? dir : path, DRAG_ICON);
         if (big) c_image(&pic, 0, 0, DRAG_ICON, DRAG_ICON, big);
         else c_draw_app_letter_icon(&pic, 0, 0, DRAG_ICON, e->name);
         free(big);
@@ -337,13 +346,13 @@ static void draw(void) {
             CColor tc = i == selected ? C_RGB(255, 255, 255) : c_theme.text;
             CColor dc = i == selected ? C_RGBA(255, 255, 255, 210) : c_theme.text_dim;
             int sx = lx + 20, sy = ry + (ROW - 2 - ICON) / 2;
-            if (e->program) icon_app(e, sx, sy, ICON);
+            if (e->program || e->shortcut) icon_app(e, sx, sy, ICON);
             else if (e->folder) icon_folder(sx, sy, ICON);
             else icon_file(sx, sy, ICON, e->name);
             c_clip(&win, lx, TOOLBAR + HEADER, (lw > 460 ? win.w - 240 : win.w - 110) - lx, list_h());
             c_text(&win, lx + 52, ry + 8, e->name, C_FONT_NORMAL, tc);
             c_clip(&win, lx, TOOLBAR + HEADER, lw, list_h());
-            if (lw > 460) c_text(&win, win.w - 230, ry + 8, e->program || c_is_app_file(e->name) ? "App" : e->folder ? "Folder" : is_text(e->name) ? "Text" : is_package(e->name) ? "Installer" : "File", C_FONT_NORMAL, dc);
+            if (lw > 460) c_text(&win, win.w - 230, ry + 8, e->program || c_is_app_file(e->name) ? "App" : e->folder ? "Folder" : is_text(e->name) ? "Text" : is_package(e->name) ? "Installer" : e->shortcut ? "Shortcut" : "File", C_FONT_NORMAL, dc);
             if (e->folder) strcpy(t, "–"); else c_size_text(t, sizeof(t), (unsigned long long)e->size);
             c_text(&win, win.w - 100, ry + 8, t, C_FONT_NORMAL, dc);
         }
@@ -400,8 +409,7 @@ static void draw(void) {
                 if (r == 1) r = strlen(del_pw) >= 4 ? c_sudo(0, del_pw) : -2;
                 else if (r != 0 || del_pw[0]) r = c_sudo(del_pw, 0);   /* (asked again: check it) */
                 if (r == -2) show_message("The password needs at least 4 characters");
-                else if (r == -C_EAGAIN) show_message("Wait 2 seconds after a wrong password");
-                else if (r != 0) show_message("Wrong password -- nothing deleted");
+                else if (r != 0) show_message(c_sudo_text(r));
                 allowed = r == 0;
                 memset(del_pw, 0, sizeof(del_pw));
             }
@@ -447,7 +455,7 @@ static void draw(void) {
     if (!menu.open) ;
     else if (menu_on >= 0) {
         Entry *e = &list[menu_on];
-        const char *items[] = {"Open", e->folder || e->program ? "!Open with Text Editor" : "Open with Text Editor", "-", "Delete"};
+        const char *items[] = {"Open", e->folder || e->program || e->shortcut ? "!Open with Text Editor" : "Open with Text Editor", "-", "Delete"};
         switch (c_menu(&win, &ui, &menu, items, 4)) {
         case 0: open_entry(menu_on); break;
         case 1: join(t, sizeof(t), cwd, e->name); c_spawn_app("texteditor", t); break;

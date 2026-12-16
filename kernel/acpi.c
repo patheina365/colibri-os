@@ -8,7 +8,8 @@
 
 u64 acpi_rsdp;
 
-static const u8 *acpi_find(const char *sig) {
+/* the nth table with this name, 0 = there is none */
+static const u8 *acpi_table(const char *sig, int nth) {
     const u8 *rsdp = (const u8 *)acpi_rsdp;
     u64 root;
     int wide, n;
@@ -20,8 +21,39 @@ static const u8 *acpi_find(const char *sig) {
     for (int i = 0; i < n; i++) {
         u64 t = wide ? *(const u64 *)(root + 36 + 8 * i) : *(const u32 *)(root + 36 + 4 * i);
         map_range(t, 0x10000, 0);
-        if (!memcmp((const u8 *)t, sig, 4)) return (const u8 *)t;
+        if (!memcmp((const u8 *)t, sig, 4) && !nth--) return (const u8 *)t;
     }
+    return 0;
+}
+
+static const u8 *acpi_find(const char *sig) { return acpi_table(sig, 0); }
+
+/* the mainboard's description in AML (the FADT says where it is), 0 = none */
+static const u8 *acpi_dsdt(const u8 *fadt) {
+    u64 dsdt = *(const u32 *)(fadt + 4) >= 148 && *(const u64 *)(fadt + 140) ? *(const u64 *)(fadt + 140) : *(const u32 *)(fadt + 40);
+    if (!dsdt) return 0;
+    map_range(dsdt, 0x200000, 0);
+    if (memcmp((const u8 *)dsdt, "DSDT", 4)) return 0;
+    map_range(dsdt, *(const u32 *)(dsdt + 4), 0);
+    return (const u8 *)dsdt;
+}
+
+/* Does a table describe this kind of device? Written as text ("PNP0C0A") or as the
+   number it is packed into (id: 0x0A0CD041). Only looks, runs nothing. */
+static int acpi_mentions(const u8 *t, const char *text, u32 id) {
+    u32 len = t ? *(const u32 *)(t + 4) : 0, n = (u32)strlen(text);
+    if (!len) return 0;
+    map_range((u64)t, len, 0);
+    for (u32 i = 36; i + 8 <= len; i++)
+        if ((t[i] == 0x0C && !memcmp(t + i + 1, &id, 4)) || (i + n <= len && !memcmp(t + i, text, n))) return 1;
+    return 0;
+}
+/* a battery's place in this PC? (laptops, tablets) */
+int acpi_has_battery(void) {
+    const u8 *t = acpi_find("FACP");
+    if (!t) return 0;
+    if (acpi_mentions(acpi_dsdt(t), "PNP0C0A", 0x0A0CD041u)) return 1;
+    for (int i = 0; (t = acpi_table("SSDT", i)); i++) if (acpi_mentions(t, "PNP0C0A", 0x0A0CD041u)) return 1;
     return 0;
 }
 
@@ -30,17 +62,13 @@ void acpi_poweroff(void) {
     klog("Switching off");
     cli();
     if (fadt) {
-        u32 len = *(const u32 *)(fadt + 4);
-        u64 dsdt = len >= 148 && *(const u64 *)(fadt + 140) ? *(const u64 *)(fadt + 140) : *(const u32 *)(fadt + 40);
+        const u8 *d = acpi_dsdt(fadt);
         u32 pm1a = *(const u32 *)(fadt + 64), pm1b = *(const u32 *)(fadt + 68);
         u32 smi = *(const u32 *)(fadt + 48);
         u8 enable = fadt[52];
         int typa = -1, typb = 0;
-        map_range(dsdt, 0x200000, 0);
-        if (dsdt && !memcmp((const u8 *)dsdt, "DSDT", 4)) {
-            const u8 *d = (const u8 *)dsdt;
+        if (d) {
             u32 dl = *(const u32 *)(d + 4);
-            map_range(dsdt, dl, 0);
             for (u32 i = 36; i + 12 < dl; i++) {
                 /* "_S5_" followed by a package: 12 len count value value */
                 if (memcmp(d + i, "_S5_", 4) || d[i + 4] != 0x12) continue;

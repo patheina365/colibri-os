@@ -4,7 +4,8 @@
    shows its own plain background and starts it again.
 
    Icons: each has its own place (drag it somewhere else; dropped on a
-   folder it goes into it). Right click: New Folder, New Text File, ...;
+   folder it goes into it). An app dragged here from the dock or the start
+   panel becomes a shortcut (the app itself stays). Right click: New Folder, New Text File, ...;
    on an icon: Open, Rename, Delete.
 
    Wallpaper: /system/wallpaper.raw (the system unpacks the one chosen in
@@ -31,7 +32,8 @@ static int wallpaper_nr;           /* which one is loaded (SET_WALLPAPER) */
 
 typedef struct {
     char name[128];
-    int is_dir, is_app;
+    int is_dir, is_app;         /* is_app: an app folder, or a shortcut to an app */
+    int shortcut;
     uint32_t *icon;             /* app icon, ICON x ICON */
     int col, row;               /* its place on the grid */
 } Item;
@@ -157,7 +159,7 @@ static void scan(void) {
     d = opendir(DESKTOP_DIR);
     if (d) {
         while ((e = readdir(d)) && count < MAX_ITEMS) {
-            char p[300];
+            char p[300], app[64];
             struct stat st;
             Item *it = &items[count];
             if (e->d_name[0] == '.') continue;
@@ -166,6 +168,11 @@ static void scan(void) {
             snprintf(p, sizeof(p), DESKTOP_DIR "/%s", e->d_name);
             it->is_dir = stat(p, &st) == 0 ? S_ISDIR(st.st_mode) : e->d_type == DT_DIR;
             if (it->is_dir && c_is_app_dir(p)) { it->is_app = 1; it->icon = c_load_app_icon(p, ICON); }
+            else if (!it->is_dir && c_shortcut_app(p, app, sizeof(app))) {
+                it->is_app = it->shortcut = 1;
+                snprintf(p, sizeof(p), "/apps/%s", app);
+                it->icon = c_load_app_icon(p, ICON);
+            }
             it->col = it->row = -1;
             count++;
         }
@@ -201,6 +208,12 @@ static void scan(void) {
 }
 
 static int exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
+
+/* the name as it is shown: a shortcut without its ending */
+static void shown_name(int i, char *out, int max) {
+    snprintf(out, max, "%s", items[i].name);
+    if (items[i].shortcut && (int)strlen(out) > (int)strlen(C_SHORTCUT)) out[strlen(out) - strlen(C_SHORTCUT)] = 0;
+}
 
 static int find_item(const char *name) {
     for (int i = 0; i < count; i++) if (!strcmp(items[i].name, name)) return i;
@@ -276,6 +289,15 @@ static int on_desktop(const char *p) {                      /* "/desktop/name" (
     return !strncasecmp(p, DESKTOP_DIR "/", n + 1) && !strchr(p + n + 1, '/');
 }
 
+static void place_at(const char *name, int x, int y) {      /* something new goes where it was let go */
+    int col = (x - 20) / CELL_W, row = (y - TOP_BAR - 18) / CELL_H, i = find_item(name);
+    if (i < 0) return;
+    nearest_free(&col, &row, i);
+    items[i].col = col;
+    items[i].row = row;
+    layout_save();
+}
+
 /* something carried is let go at (x, y): do the work; 1 = taken */
 static int drop_files(char *text, int x, int y) {
     char *line, *next;
@@ -303,14 +325,21 @@ static int drop_files(char *text, int x, int y) {
         if (c_move_into(line, folder) <= 0) continue;
         done = 1;
         scan();
-        if (t < 0 && (me = find_item(name)) >= 0) {        /* came from elsewhere: where it was let go */
-            nearest_free(&col, &row, me);
-            items[me].col = col;
-            items[me].row = row;
-            layout_save();
-        }
+        if (t < 0) place_at(name, x, y);                    /* came from elsewhere */
     }
     return done;
+}
+
+/* an app from the dock or the start panel: a shortcut to it, here or in the folder below; 1 = taken */
+static int drop_app(const char *app, int x, int y) {
+    char folder[300], name[128];
+    int t = folder_at(x, y, -1);
+    if (t >= 0) snprintf(folder, sizeof(folder), DESKTOP_DIR "/%s", items[t].name);
+    else snprintf(folder, sizeof(folder), DESKTOP_DIR);
+    if (c_shortcut_make(app, folder, name, sizeof(name)) < 0) { c_notify("Could not make a shortcut here"); return 0; }
+    scan();
+    if (t < 0) place_at(name, x, y);
+    return 1;
 }
 
 /* --- Right click, new things, renaming, deleting --------------------------- */
@@ -326,7 +355,7 @@ static int deleting = -1;           /* asking "Delete ...?" for this icon */
 static void rename_start(int i) {
     renaming = i;
     selected = i;
-    snprintf(rename_text, sizeof(rename_text), "%s", items[i].name);
+    shown_name(i, rename_text, sizeof(rename_text));
     rename_fresh = 1;
     ui.focus = 1;
 }
@@ -336,13 +365,14 @@ static void rename_end(int keep) {
     int i = renaming;
     renaming = -1;
     ui.focus = 0;
-    if (!keep || i < 0 || i >= count || !rename_text[0] || !strcmp(rename_text, items[i].name)) return;
+    if (!keep || i < 0 || i >= count || !rename_text[0]) return;
+    snprintf(name, sizeof(name), "%.110s%s", rename_text, items[i].shortcut ? C_SHORTCUT : "");
+    if (!strcmp(name, items[i].name)) return;
     if (strchr(rename_text, '/') || rename_text[0] == '.') { c_notify("A name cannot have / in it or start with a dot"); return; }
     snprintf(from, sizeof(from), DESKTOP_DIR "/%s", items[i].name);
-    snprintf(to, sizeof(to), DESKTOP_DIR "/%s", rename_text);
+    snprintf(to, sizeof(to), DESKTOP_DIR "/%s", name);
     if (exists(to)) { c_notify("There is one with this name already"); return; }
     if (rename(from, to) < 0) { c_notify("Could not rename it"); return; }
-    snprintf(name, sizeof(name), "%s", rename_text);
     snprintf(items[i].name, sizeof(items[i].name), "%s", name);
     layout_save();                                          /* (it keeps its place under the new name) */
     scan();
@@ -377,9 +407,7 @@ static void create(int folder) {
 static void open_item(int i) {
     char p[300];
     snprintf(p, sizeof(p), DESKTOP_DIR "/%s", items[i].name);
-    if (c_open_path(p) < 0) {
-        c_notify("There is no app for this kind of file yet");
-    }
+    if (c_open_path(p) < 0) c_notify(items[i].shortcut ? "This app is not on the PC any more" : "There is no app for this kind of file yet");
 }
 
 static int draw_menu(void) {                         /* 1 = something was chosen */
@@ -406,11 +434,12 @@ static int draw_menu(void) {                         /* 1 = something was chosen
 }
 
 static int draw_delete(void) {                       /* 1 = answered: the card goes */
-    char t[200];
+    char t[200], shown[128];
     int a;
     if (deleting < 0 || deleting >= count) { deleting = -1; return 1; }
-    snprintf(t, sizeof(t), "Delete “%s”?", items[deleting].name);
-    a = c_ask(&win, &ui, t, items[deleting].is_dir ? "Deletes the folder and everything in it." : "This cannot be undone.", "Delete", 0);
+    shown_name(deleting, shown, sizeof(shown));
+    snprintf(t, sizeof(t), "Delete “%s”?", shown);
+    a = c_ask(&win, &ui, t, items[deleting].shortcut ? "Only the shortcut goes, the app stays." : items[deleting].is_dir ? "Deletes the folder and everything in it." : "This cannot be undone.", "Delete", 0);
     if (a == 3) { deleting = -1; return 1; }
     if (a == 1 || ui.key == K_ENTER) {
         char p[300];
@@ -429,6 +458,7 @@ static void draw(void) {
     memcpy(win.pixels, wallpaper, (size_t)win.pw * win.ph * 4);
     c_menu_hide_input(&ui, &menu);
     for (int i = 0; i < count; i++) {
+        char shown[128];
         int x, y, ix, iy;
         cell_pos(i, &x, &y);
         ix = x + (CELL_W - ICON) / 2;
@@ -440,7 +470,7 @@ static void draw(void) {
             if (c_textfield(&win, &ui, 1, x + 2, iy + ICON + 2, CELL_W - 4, rename_text, sizeof(rename_text), "Name")) rename_end(1);
             else if (ui.key == K_ESC || ui.focus != 1) rename_end(ui.focus == 1 ? 0 : 1);   /* Esc: as it was; clicked away: keep it */
             if (renaming < 0) { draw(); return; }
-        } else label(x + CELL_W / 2, iy + ICON + 8, items[i].name, i == selected);
+        } else { shown_name(i, shown, sizeof(shown)); label(x + CELL_W / 2, iy + ICON + 8, shown, i == selected); }
     }
     if (deleting >= 0 && draw_delete()) { c_ui_end(&ui); draw(); return; }   /* answered: the picture without it */
     if (draw_menu()) { c_ui_end(&ui); draw(); }             /* chosen: the picture with its result */
@@ -493,10 +523,14 @@ int main(void) {
             } else if (e.type == EV_DRAG_OVER || e.type == EV_DROP) {   /* something carried (ours or from Files) */
                 char text[C_DRAG_TEXT];
                 int kind = 0, t = -1, me = -1;
-                if (e.x != C_MOUSE_GONE && c_drag_get(&kind, text, sizeof(text)) >= 0 && kind == C_DRAG_FILES) {
-                    if (!strchr(text, '\n') && on_desktop(text)) me = find_item(base_name(text));
+                if (e.x != C_MOUSE_GONE && c_drag_get(&kind, text, sizeof(text)) >= 0 && (kind == C_DRAG_FILES || kind == C_DRAG_APP)) {
+                    if (kind == C_DRAG_FILES && !strchr(text, '\n') && on_desktop(text)) me = find_item(base_name(text));
                     t = folder_at(e.x, e.y, me);
-                    if (e.type == EV_DROP) { c_drag_accept(drop_files(text, e.x, e.y)); t = -1; changed = 1; }
+                    if (e.type == EV_DROP) {
+                        c_drag_accept(kind == C_DRAG_APP ? drop_app(text, e.x, e.y) : drop_files(text, e.x, e.y));
+                        t = -1;
+                        changed = 1;
+                    }
                 } else if (e.type == EV_DROP) c_drag_accept(0);
                 if (t != drag.target) { drag.target = t; changed = 1; }
             } else if (e.type == EV_DRAG_END) {             /* ours, let go somewhere */

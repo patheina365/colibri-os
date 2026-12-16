@@ -59,11 +59,18 @@ static int need_recalc = 1;
 static unsigned layout_ver = 1;         /* goes up when cells, widths or the sheet change (row heights) */
 static int show_formulas;               /* View: formulas instead of their results */
 static double usd_eur = 0.86;           /* 1 US dollar in euros (set by the user: no internet) */
-/* colour rules: a cell's colour depends on its value ("> 1000: green") */
-enum { RULE_GT, RULE_LT, RULE_BETWEEN, RULE_EQ };
-typedef struct { int c0, r0, c1, r1, op; double a, b; CColor fill; } Rule;
+/* colour rules: a cell's look depends on what is in it ("> 1000: green", "contains paid: whole row").
+   The numbers are in the files: new kinds go at the end. */
+enum { RULE_GT, RULE_LT, RULE_BETWEEN, RULE_EQ, RULE_NE, RULE_GE, RULE_LE, RULE_OUTSIDE,
+       RULE_HAS, RULE_HAS_NOT, RULE_STARTS, RULE_ENDS, RULE_IS, RULE_EMPTY, RULE_FILLED, RULE_TEXT,
+       RULE_TODAY, RULE_BEFORE, RULE_AFTER, RULE_PAST, RULE_NEXT, RULE_LAST, RULE_MONTH, RULE_WEEKEND,
+       RULE_TWICE, RULE_ONCE, RULE_TOP, RULE_BOTTOM, RULE_ABOVE, RULE_BELOW,
+       RULE_SCALE, RULE_SCALE_UP, RULE_SCALE_DOWN, RULE_BARS,
+       RULE_FORMULA, RULE_NUMBER, RULE_ERROR, RULE_KINDS };
+enum { LOOK_LETTERS = 1, LOOK_BOLD = 2, LOOK_STRIKE = 4, LOOK_ROW = 8 };     /* what the rule changes */
+#define RULE_TEXT_MAX 96
+typedef struct { int c0, r0, c1, r1, op; double a, b; CColor fill; unsigned look; char t[RULE_TEXT_MAX]; } Rule;
 #define MAXRULES 64
-static const char *const rule_ops[] = {"greater than", "less than", "between", "equal to"};
 
 /* cells joined into one (Merge) and pictures of the numbers (Chart) */
 typedef struct { int c0, r0, c1, r1; } Merge;
@@ -231,12 +238,18 @@ static void set_cell(int i, const char *t, unsigned s) {
 static void select_cell(int c, int r);
 static void show_sheet(int k);
 
+/* behind the n-th separator (0 = there are not so many) */
+static const char *after_field(const char *s, char sep, int n) {
+    while (n-- > 0) { s = strchr(s, sep); if (!s) return 0; s++; }
+    return s;
+}
+
 /* joined cells (i = -1) and colour rules (i = -2) are remembered as text: their whole list */
 #define EXTRA_MERGES (-1)
 #define EXTRA_RULES (-2)
 static char *extra_text(Sheet *s, int which) {
     int n = which == EXTRA_MERGES ? s->n_merges : which == -3 ? s->n_charts : s->n_rules, k;
-    char *out = malloc((size_t)n * 140 + 2), *o = out;
+    char *out = malloc((size_t)n * (160 + 2 * RULE_TEXT_MAX) + 2), *o = out;
     *o = 0;
     for (k = 0; k < n; k++) {
         if (which == EXTRA_MERGES) o += sprintf(o, "%d %d %d %d;", s->merges[k].c0, s->merges[k].r0, s->merges[k].c1, s->merges[k].r1);
@@ -245,7 +258,10 @@ static char *extra_text(Sheet *s, int which) {
             o += sprintf(o, "%d %d %d %d %d %d %d %d %d %d %d;", h->type, h->c0, h->r0, h->c1, h->r1, h->col, h->row, h->dx, h->dy, h->w, h->h);
         } else {
             Rule *u = &s->rules[k];
-            o += sprintf(o, "%d %d %d %d %d %.17g %.17g %u;", u->c0, u->r0, u->c1, u->r1, u->op, u->a, u->b, (unsigned)u->fill);
+            o += sprintf(o, "%d %d %d %d %d %.17g %.17g %u %u ", u->c0, u->r0, u->c1, u->r1, u->op, u->a, u->b, (unsigned)u->fill, u->look);
+            for (const char *q = u->t; *q; q++) o += sprintf(o, "%02x", (unsigned char)*q);    /* it may hold a ';' */
+            *o++ = ';';
+            *o = 0;
         }
     }
     return out;
@@ -264,7 +280,17 @@ static void extra_set(Sheet *s, int which, const char *t) {
         } else if (which == EXTRA_RULES && n < MAXRULES) {
             Rule *u = &s->rules[n];
             unsigned f;
-            if (sscanf(t, "%d %d %d %d %d %lf %lf %u", &u->c0, &u->r0, &u->c1, &u->r1, &u->op, &u->a, &u->b, &f) == 8) { u->fill = f; n++; }
+            const char *hex = after_field(t, ' ', 9);
+            int len = 0;
+            if (hex && sscanf(t, "%d %d %d %d %d %lf %lf %u %u", &u->c0, &u->r0, &u->c1, &u->r1, &u->op, &u->a, &u->b, &f, &u->look) == 9) {
+                u->fill = f;
+                for (; len < RULE_TEXT_MAX - 1 && isxdigit((unsigned char)hex[0]); hex += 2) {
+                    char two[3] = {hex[0], hex[1], 0};
+                    u->t[len++] = (char)strtoul(two, 0, 16);
+                }
+                u->t[len] = 0;
+                n++;
+            }
         }
         t = strchr(t, ';');
         if (t) t++;
@@ -288,6 +314,7 @@ static void remember_extra(int which, char *before) {
     hist_n++;
     hist_pos = hist_n;
     modified = 1;
+    layout_ver++;
 }
 
 static int sheet_number(const Sheet *s) {
@@ -1378,6 +1405,12 @@ static void show_sheet(int k) {
 
 /* all formulas on all sheets with their references changed (other sheets: only those that
    point to target); skip = a sheet already done */
+static void rule_rewrite(Rule *u, int mode) {
+    char *n = rewrite(u->t, mode);
+    if (n && strlen(n) < sizeof(u->t)) strcpy(u->t, n);
+    free(n);
+}
+
 static void rewrite_all(int mode, Sheet *target, Sheet *skip_sh, int remember) {
     for (int k = 0; k < nsheets; k++) {
         Sheet *h = sheets[k];
@@ -1392,6 +1425,8 @@ static void rewrite_all(int mode, Sheet *target, Sheet *skip_sh, int remember) {
             if (n && strcmp(n, cell[i])) { if (remember) set_cell(i, n, style[i]); else raw_set(i, n, style[i]); }
             free(n);
         }
+        for (int j = 0; j < h->n_rules; j++)
+            if (h->rules[j].op == RULE_FORMULA && strchr(h->rules[j].t, '!')) rule_rewrite(&h->rules[j], mode);
     }
     rw_home = rw_target = 0;
     bind_data(S);
@@ -2039,9 +2074,13 @@ static int load(const char *p) {
             if (line[0] == 'R' && line[1] == '\t' && nrules < MAXRULES) {    /* colour rule */
                 Rule u;
                 unsigned col;
-                if (sscanf(line + 2, "%d\t%d\t%d\t%d\t%d\t%lf\t%lf\t%x", &u.c0, &u.r0, &u.c1, &u.r1, &u.op, &u.a, &u.b, &col) == 8 &&
-                    u.c0 >= 0 && u.c1 < COLS && u.r0 >= 0 && u.r1 < ROWS && u.op >= 0 && u.op <= RULE_EQ) {
+                const char *text = after_field(line + 2, '\t', 9);
+                memset(&u, 0, sizeof(u));
+                /* (files from before version 2.1 end after the colour) */
+                if (sscanf(line + 2, "%d\t%d\t%d\t%d\t%d\t%lf\t%lf\t%x\t%u", &u.c0, &u.r0, &u.c1, &u.r1, &u.op, &u.a, &u.b, &col, &u.look) >= 8 &&
+                    u.c0 >= 0 && u.c1 < COLS && u.r0 >= 0 && u.r1 < ROWS && u.op >= 0 && u.op < RULE_KINDS) {
                     u.fill = 0xFF000000u | col;
+                    if (text) snprintf(u.t, sizeof(u.t), "%s", text);
                     rules[nrules++] = u;
                 }
                 continue;
@@ -2132,7 +2171,8 @@ static int save(const char *p) {
             for (int c = 0; c < COLS; c++) if (h->colw[c] != DEF_COL_W) fprintf(f, "W\t%d\t%d\n", c, h->colw[c]);
             for (int j = 0; j < h->n_rules; j++) {
                 Rule *u = &h->rules[j];
-                fprintf(f, "R\t%d\t%d\t%d\t%d\t%d\t%.17g\t%.17g\t%06X\n", u->c0, u->r0, u->c1, u->r1, u->op, u->a, u->b, u->fill & 0xFFFFFF);
+                fprintf(f, "R\t%d\t%d\t%d\t%d\t%d\t%.17g\t%.17g\t%06X\t%u\t%s\n", u->c0, u->r0, u->c1, u->r1, u->op, u->a, u->b,
+                        u->fill & 0xFFFFFF, u->look, u->t);
             }
             for (int j = 0; j < h->n_merges; j++)
                 fprintf(f, "M\t%d\t%d\t%d\t%d\n", h->merges[j].c0, h->merges[j].r0, h->merges[j].c1, h->merges[j].r1);
@@ -3011,28 +3051,292 @@ static void jump(int dc, int dr, int *c, int *r) {
 /* Colour rules: a cell's colour depends on its value ("> 1000: green")      */
 /* ======================================================================== */
 
-/* the colour a rule gives this cell (0 = none); the first rule that fits wins */
-static CColor rule_fill(int i) {
-    int c = i % COLS, r = i / COLS;
-    if (kind[i] != V_NUM) return 0;
-    for (int k = 0; k < nrules; k++) {
-        Rule *u = &rules[k];
-        double v = val[i], lo = u->a < u->b ? u->a : u->b, hi = u->a < u->b ? u->b : u->a;
-        if (c < u->c0 || c > u->c1 || r < u->r0 || r > u->r1) continue;
-        if ((u->op == RULE_GT && v > u->a) || (u->op == RULE_LT && v < u->a) ||
-            (u->op == RULE_BETWEEN && v >= lo && v <= hi) || (u->op == RULE_EQ && fabs(v - u->a) < 1e-9)) return u->fill;
-    }
+/* the kinds of rules: the button's text, its page in the window, what has to be typed, what it does */
+enum { ASK_NOTHING, ASK_NUMBER, ASK_TWO, ASK_TEXT, ASK_DATE, ASK_COUNT, ASK_FORMULA };
+enum { CAT_NUMBER, CAT_TEXT, CAT_DATE, CAT_COMPARE, CAT_SCALE, CAT_SPECIAL, CATS };
+static const char *const rule_cats[CATS] = {"Numbers", "Text", "Dates", "Compare", "Scales", "Special"};
+static const struct { const char *name; int cat, ask; const char *hint; } rule_kinds[RULE_KINDS] = {
+    [RULE_GT] = {"greater than", CAT_NUMBER, ASK_NUMBER, "e.g. 1000"},
+    [RULE_LT] = {"less than", CAT_NUMBER, ASK_NUMBER, "e.g. 1000"},
+    [RULE_BETWEEN] = {"between", CAT_NUMBER, ASK_TWO, "e.g. 1000"},
+    [RULE_EQ] = {"equal to", CAT_NUMBER, ASK_NUMBER, "e.g. 1000"},
+    [RULE_NE] = {"not equal to", CAT_NUMBER, ASK_NUMBER, "e.g. 1000"},
+    [RULE_GE] = {"at least", CAT_NUMBER, ASK_NUMBER, "e.g. 1000"},
+    [RULE_LE] = {"at most", CAT_NUMBER, ASK_NUMBER, "e.g. 1000"},
+    [RULE_OUTSIDE] = {"not between", CAT_NUMBER, ASK_TWO, "e.g. 1000"},
+    [RULE_HAS] = {"contains", CAT_TEXT, ASK_TEXT, "e.g. paid"},
+    [RULE_HAS_NOT] = {"does not contain", CAT_TEXT, ASK_TEXT, "e.g. paid"},
+    [RULE_STARTS] = {"starts with", CAT_TEXT, ASK_TEXT, "e.g. Inv"},
+    [RULE_ENDS] = {"ends with", CAT_TEXT, ASK_TEXT, "e.g. .pdf"},
+    [RULE_IS] = {"is exactly", CAT_TEXT, ASK_TEXT, "e.g. Yes"},
+    [RULE_EMPTY] = {"is empty", CAT_TEXT, ASK_NOTHING, "Cells with nothing in them."},
+    [RULE_FILLED] = {"is not empty", CAT_TEXT, ASK_NOTHING, "Cells with anything in them."},
+    [RULE_TEXT] = {"is a text", CAT_TEXT, ASK_NOTHING, "Every text, but no numbers and dates."},
+    [RULE_TODAY] = {"is today", CAT_DATE, ASK_NOTHING, "The colour moves on by itself every day."},
+    [RULE_BEFORE] = {"is before", CAT_DATE, ASK_DATE, "e.g. 24.12.2026"},
+    [RULE_AFTER] = {"is after", CAT_DATE, ASK_DATE, "e.g. 24.12.2026"},
+    [RULE_PAST] = {"is in the past", CAT_DATE, ASK_NOTHING, "Every date before today, for example a missed deadline."},
+    [RULE_NEXT] = {"in the next days", CAT_DATE, ASK_COUNT, "7"},
+    [RULE_LAST] = {"in the last days", CAT_DATE, ASK_COUNT, "7"},
+    [RULE_MONTH] = {"is this month", CAT_DATE, ASK_NOTHING, "Every date in the current month."},
+    [RULE_WEEKEND] = {"is a weekend", CAT_DATE, ASK_NOTHING, "Saturdays and Sundays."},
+    [RULE_TWICE] = {"is there twice", CAT_COMPARE, ASK_NOTHING, "Everything that is in these cells more than once."},
+    [RULE_ONCE] = {"is there once", CAT_COMPARE, ASK_NOTHING, "Everything that is in these cells only once."},
+    [RULE_TOP] = {"the highest", CAT_COMPARE, ASK_COUNT, "3"},
+    [RULE_BOTTOM] = {"the lowest", CAT_COMPARE, ASK_COUNT, "3"},
+    [RULE_ABOVE] = {"above average", CAT_COMPARE, ASK_NOTHING, "Numbers over the average of these cells."},
+    [RULE_BELOW] = {"below average", CAT_COMPARE, ASK_NOTHING, "Numbers under the average of these cells."},
+    [RULE_SCALE] = {"light to colour", CAT_SCALE, ASK_NOTHING, "The higher the number, the stronger the colour."},
+    [RULE_SCALE_UP] = {"red to green", CAT_SCALE, ASK_NOTHING, "Low = red, middle = yellow, high = green."},
+    [RULE_SCALE_DOWN] = {"green to red", CAT_SCALE, ASK_NOTHING, "Low = green, middle = yellow, high = red."},
+    [RULE_BARS] = {"bars", CAT_SCALE, ASK_NOTHING, "A bar in the cell: the higher the number, the longer."},
+    [RULE_FORMULA] = {"formula is true", CAT_SPECIAL, ASK_FORMULA, "e.g. =B1>C1  (for the first cell)"},
+    [RULE_NUMBER] = {"is a number", CAT_SPECIAL, ASK_NOTHING, "Every number and date, but no text."},
+    [RULE_ERROR] = {"is an error", CAT_SPECIAL, ASK_NOTHING, "#DIV/0!, #NAME? and the like."},
+};
+
+/* how the rules make a cell look; worked out once for the whole sheet, not for every picture */
+typedef struct { CColor fill, ink, bar_color; unsigned char bold, strike, bar; } Look;    /* bar: 0 to 100 */
+static Look *looks;                         /* NCELLS of them; 0 = no rules on this sheet */
+
+static const Look *look_of(int i) {
+    static const Look none;
+    return looks ? &looks[i] : &none;
+}
+
+/* black or white letters, whichever can be read on this colour */
+static CColor ink_on(CColor f) {
+    int light = (int)(((f >> 16) & 255) * 30 + ((f >> 8) & 255) * 59 + (f & 255) * 11) / 100;
+    return light > 140 ? C_RGB(30, 30, 30) : C_RGB(255, 255, 255);
+}
+
+static CColor scale_color(int op, CColor c, double t) {
+    const CColor red = C_RGB(248, 130, 120), yellow = C_RGB(255, 225, 120), green = C_RGB(110, 205, 130);
+    if (op == RULE_SCALE) return c_color_mix(C_RGB(255, 255, 255), c, (uint32_t)(20 + 235 * t));
+    if (op == RULE_SCALE_DOWN) t = 1 - t;
+    return t < 0.5 ? c_color_mix(red, yellow, (uint32_t)(t * 510)) : c_color_mix(yellow, green, (uint32_t)(t * 510 - 255));
+}
+
+/* is "part" in "s"? where: 0 = anywhere, 1 = at the start, 2 = at the end, 3 = all of it (a = A) */
+static int text_has(const char *s, const char *part, int where) {
+    size_t n = strlen(s), m = strlen(part);
+    if (m > n || (where == 3 && m != n)) return 0;
+    if (where == 2) return !strncasecmp(s + n - m, part, m);
+    if (where) return !strncasecmp(s, part, m);
+    for (size_t k = 0; k + m <= n; k++) if (!strncasecmp(s + k, part, m)) return 1;
     return 0;
 }
 
+/* a rule's formula, written for the first cell of its range, for another cell: is it true?
+   *error (may be 0) = why it could not be worked out */
+static int rule_formula(const Rule *u, int c, int r, int *error) {
+    const char *save_pp = pp, *save_tx = tx;
+    int save_err = perr, yes;
+    double v;
+    char *f;
+    rw_dc = c - u->c0;
+    rw_dr = r - u->r0;
+    f = rewrite(u->t, RW_SHIFT);
+    if (!f) return 0;
+    pp = f + 1;
+    perr = 0;
+    tx = 0;
+    v = compare();
+    skip();
+    if (*pp && !perr) perr = E_SYNTAX;
+    yes = !perr && !tx && v != 0;
+    if (error) *error = perr;
+    pp = save_pp; perr = save_err; tx = save_tx;
+    free(f);
+    return yes;
+}
+
+/* what a rule has to know about all its numbers first */
+typedef struct {
+    int n, *seen;                           /* seen: how often the value of each cell is there */
+    double lo, hi, avg, limit, day;
+    int month, year;
+} RuleFacts;
+
+static int same_value(int i, int j) {
+    if (kind[i] != kind[j]) return 0;
+    return kind[i] == V_NUM ? val[i] == val[j] : !strcasecmp(cell_text(i), cell_text(j));
+}
+
+static unsigned value_hash(int i) {
+    unsigned h = 2166136261u;
+    if (kind[i] == V_NUM) {
+        unsigned char b[sizeof(double)];
+        memcpy(b, &val[i], sizeof(b));
+        for (unsigned k = 0; k < sizeof(b); k++) h = (h ^ b[k]) * 16777619u;
+    } else for (const char *s = cell_text(i); *s; s++) h = (h ^ (unsigned)tolower((unsigned char)*s)) * 16777619u;
+    return h;
+}
+
+static int by_value(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+static void rule_facts(const Rule *u, RuleFacts *f) {
+    double sum = 0, *all = 0;
+    int d;
+    memset(f, 0, sizeof(*f));
+    f->day = today();
+    serial_date(f->day, &f->year, &f->month, &d);
+    if (u->op == RULE_TWICE || u->op == RULE_ONCE) {
+        enum { SLOTS = 1 << 16 };                               /* more than twice as many as cells */
+        int *slot = malloc(SLOTS * sizeof(int)), *first = malloc(NCELLS * sizeof(int));
+        f->seen = calloc(NCELLS, sizeof(int));
+        if (slot && first && f->seen) {
+            for (int k = 0; k < SLOTS; k++) slot[k] = -1;
+            for (int r = u->r0; r <= u->r1; r++)
+                for (int c = u->c0; c <= u->c1; c++) {
+                    int i = r * COLS + c;
+                    unsigned h;
+                    if (kind[i] != V_NUM && kind[i] != V_TEXT) continue;
+                    for (h = value_hash(i) % SLOTS; slot[h] >= 0 && !same_value(slot[h], i); h = (h + 1) % SLOTS) {}
+                    if (slot[h] < 0) slot[h] = i;
+                    first[i] = slot[h];
+                    f->seen[slot[h]]++;
+                }
+            for (int r = u->r0; r <= u->r1; r++)
+                for (int c = u->c0; c <= u->c1; c++) {
+                    int i = r * COLS + c;
+                    if (kind[i] == V_NUM || kind[i] == V_TEXT) f->seen[i] = f->seen[first[i]];
+                }
+        }
+        free(slot); free(first);
+        return;
+    }
+    if (rule_kinds[u->op].cat != CAT_COMPARE && rule_kinds[u->op].cat != CAT_SCALE) return;
+    all = malloc((size_t)(u->r1 - u->r0 + 1) * (u->c1 - u->c0 + 1) * sizeof(double));
+    if (!all) return;
+    for (int r = u->r0; r <= u->r1; r++)
+        for (int c = u->c0; c <= u->c1; c++)
+            if (kind[r * COLS + c] == V_NUM) { all[f->n++] = val[r * COLS + c]; sum += val[r * COLS + c]; }
+    if (f->n) {
+        int n = max(1, min(f->n, (int)u->a));
+        qsort(all, f->n, sizeof(double), by_value);
+        f->lo = all[0];
+        f->hi = all[f->n - 1];
+        f->avg = sum / f->n;
+        f->limit = u->op == RULE_TOP ? all[f->n - n] : all[n - 1];
+    }
+    free(all);
+}
+
+/* does the rule fit this cell? (scales and bars: every number) */
+static int rule_fits(const Rule *u, const RuleFacts *f, int c, int r) {
+    int i = r * COLS + c, num = kind[i] == V_NUM, how, red, y, m, d;
+    double v = num ? val[i] : 0, lo = min(u->a, u->b), hi = max(u->a, u->b), day = floor(v);
+    char t[MAXTEXT];
+    if (rule_kinds[u->op].cat == CAT_DATE && (!num || S_FMT(style[i]) != F_DATE)) return 0;
+    switch (u->op) {
+    case RULE_GT: return num && v > u->a;
+    case RULE_LT: return num && v < u->a;
+    case RULE_GE: return num && v >= u->a;
+    case RULE_LE: return num && v <= u->a;
+    case RULE_EQ: return num && fabs(v - u->a) < 1e-9;
+    case RULE_NE: return num && fabs(v - u->a) >= 1e-9;
+    case RULE_BETWEEN: return num && v >= lo && v <= hi;
+    case RULE_OUTSIDE: return num && (v < lo || v > hi);
+    case RULE_EMPTY: return kind[i] == V_EMPTY;
+    case RULE_FILLED: return kind[i] != V_EMPTY;
+    case RULE_TEXT: return kind[i] == V_TEXT;
+    case RULE_NUMBER: return num;
+    case RULE_ERROR: return kind[i] == V_ERR;
+    case RULE_HAS: case RULE_HAS_NOT: case RULE_STARTS: case RULE_ENDS: case RULE_IS:
+        if (kind[i] == V_EMPTY) return 0;
+        shown_text(i, t, &how, &red);                           /* as it looks: "2026" also finds dates */
+        if (u->op == RULE_HAS_NOT) return !text_has(t, u->t, 0);
+        return text_has(t, u->t, u->op == RULE_HAS ? 0 : u->op == RULE_STARTS ? 1 : u->op == RULE_ENDS ? 2 : 3);
+    case RULE_TODAY: return day == f->day;
+    case RULE_BEFORE: return day < u->a;
+    case RULE_AFTER: return day > u->a;
+    case RULE_PAST: return day < f->day;
+    case RULE_NEXT: return day >= f->day && day <= f->day + u->a;
+    case RULE_LAST: return day <= f->day && day >= f->day - u->a;
+    case RULE_MONTH: serial_date(v, &y, &m, &d); return y == f->year && m == f->month;
+    case RULE_WEEKEND: return (int)fmod(day, 7) <= 1;           /* day 0 was a Saturday */
+    case RULE_TWICE: return f->seen && f->seen[i] > 1;
+    case RULE_ONCE: return f->seen && f->seen[i] == 1;
+    case RULE_TOP: return num && v >= f->limit;
+    case RULE_BOTTOM: return num && v <= f->limit;
+    case RULE_ABOVE: return num && v > f->avg;
+    case RULE_BELOW: return num && v < f->avg;
+    case RULE_FORMULA: return rule_formula(u, c, r, 0);
+    default: return num;
+    }
+}
+
+/* the rules from top to bottom; what an earlier one has set stays */
+static void update_looks(void) {
+    static unsigned done_ver;
+    static Sheet *done_sheet;
+    static double done_day;
+    int used_c, used_r;
+    if (need_recalc) recalc();
+    if (done_ver == layout_ver && done_sheet == S && done_day == today()) return;
+    done_ver = layout_ver; done_sheet = S; done_day = today();
+    free(looks);
+    looks = nrules ? calloc(NCELLS, sizeof(Look)) : 0;
+    if (!looks) return;
+    used_size(&used_c, &used_r);
+    for (int k = 0; k < nrules; k++) {
+        const Rule *u = &rules[k];
+        int last = u->op == RULE_EMPTY ? u->r1 : min(u->r1, used_r - 1);       /* below that all is empty */
+        int scale = rule_kinds[u->op].cat == CAT_SCALE;
+        RuleFacts f;
+        rule_facts(u, &f);
+        for (int r = u->r0; r <= last; r++)
+            for (int c = u->c0; c <= u->c1; c++) {
+                int i = r * COLS + c, row = (u->look & LOOK_ROW) && !scale;
+                CColor col = u->fill;
+                if (!rule_fits(u, &f, c, r)) continue;
+                if (u->op == RULE_BARS) {
+                    double lo = min(0.0, f.lo), hi = max(0.0, f.hi);
+                    if (!looks[i].bar_color && hi > lo) {
+                        looks[i].bar = (unsigned char)((val[i] - lo) / (hi - lo) * 100 + 0.5);
+                        looks[i].bar_color = col;
+                    }
+                    continue;
+                }
+                if (scale) col = scale_color(u->op, col, f.hi > f.lo ? (val[i] - f.lo) / (f.hi - f.lo) : 1);
+                for (int x = row ? 0 : c; x <= (row ? used_c - 1 : c); x++) {
+                    Look *l = &looks[r * COLS + x];
+                    if (u->look & LOOK_LETTERS) { if (!l->ink) l->ink = col; }
+                    else if (!l->fill) l->fill = col;
+                    if (u->look & LOOK_BOLD) l->bold = 1;
+                    if (u->look & LOOK_STRIKE) l->strike = 1;
+                }
+            }
+        free(f.seen);
+    }
+}
+
+/* "A2:A9   contains "paid", whole row" */
 static void rule_text(const Rule *u, char *out, int size) {
     char a[8], b[8], x[48], y[48];
+    const char *name = rule_kinds[u->op].name;
+    int n;
     cell_name(u->c0, u->r0, a);
     cell_name(u->c1, u->r1, b);
-    format_number(u->a, F_GENERAL, x);
+    format_number(u->a, rule_kinds[u->op].ask == ASK_DATE ? F_DATE : F_GENERAL, x);
     format_number(u->b, F_GENERAL, y);
-    if (u->op == RULE_BETWEEN) snprintf(out, size, "%s:%s   between %s and %s", a, b, x, y);
-    else snprintf(out, size, "%s:%s   %s %s", a, b, rule_ops[u->op], x);
+    n = snprintf(out, size, "%s:%s   ", a, b);
+    switch (rule_kinds[u->op].ask) {
+    case ASK_NUMBER: case ASK_DATE: n += snprintf(out + n, size - n, "%s %s", name, x); break;
+    case ASK_TWO: n += snprintf(out + n, size - n, "%s %s and %s", name, x, y); break;
+    case ASK_TEXT: n += snprintf(out + n, size - n, "%s \"%s\"", name, u->t); break;
+    case ASK_FORMULA: n += snprintf(out + n, size - n, "%s", u->t); break;
+    case ASK_COUNT:
+        if (rule_kinds[u->op].cat == CAT_DATE) n += snprintf(out + n, size - n, "in the %s %s days", u->op == RULE_NEXT ? "next" : "last", x);
+        else n += snprintf(out + n, size - n, "%s %s", name, x);
+        break;
+    default: n += snprintf(out + n, size - n, "%s", name);
+    }
+    if ((u->look & LOOK_ROW) && n < size) snprintf(out + n, size - n, ", whole row");
 }
 
 /* rows and columns put in or taken out: the rules move along */
@@ -3043,23 +3347,126 @@ static void rules_restructure(int mode, int at) {
         int *p1 = (mode == RW_INS_ROW || mode == RW_DEL_ROW) ? &u->r1 : &u->c1;
         if (mode == RW_INS_ROW || mode == RW_INS_COL) { if (*p0 >= at) (*p0)++; if (*p1 >= at) (*p1)++; }
         else { if (*p0 > at) (*p0)--; if (*p1 >= at) (*p1)--; }
+        if (u->op == RULE_FORMULA) rule_rewrite(u, mode);
         if (*p1 < *p0) { memmove(u, u + 1, (nrules - k - 1) * sizeof(Rule)); nrules--; k--; }
     }
 }
 
-/* the colour rules window: what it is about to add */
-static int rule_op = RULE_GT, rule_c0, rule_r0, rule_c1, rule_r1;
-static char rule_a[32], rule_b[32];
+/* the colour rules window: what is being typed in there */
+static int rule_cat = CAT_NUMBER, rule_op = RULE_GT, rule_edit = -1, rule_top;     /* rule_edit: the rule being changed (-1 = a new one) */
+static unsigned rule_look;
+static char rule_a[RULE_TEXT_MAX], rule_b[32], rule_cells[16];
 static CColor rule_color = 0xFF7BD389;
 
+static void current_region(int *c0, int *r0, int *c1, int *r1);
 static void open_rules(void) {
     int c0, r0, c1, r1;
     sel_rect(&c0, &r0, &c1, &r1);
-    if (r1 - r0 > 990) r1 = r0;                  /* a whole column chosen: up to the last filled row */
-    rule_c0 = c0; rule_r0 = r0; rule_c1 = c1; rule_r1 = r1;
-    if (c0 == c1 && r0 == 0 && r1 == ROWS - 1) { int nc, nr; used_size(&nc, &nr); rule_r1 = max(0, nr - 1); }
+    if (r0 == 0 && r1 == ROWS - 1) { int nc, nr; used_size(&nc, &nr); r1 = max(0, nr - 1); }      /* whole columns: the filled part */
+    else if (c0 == c1 && r0 == r1) {                /* one cell: its column, as far as the list goes */
+        int b0, b1;
+        current_region(&b0, &r0, &b1, &r1);
+    }
+    sprintf(rule_cells, "%c%d:%c%d", 'A' + c0, r0 + 1, 'A' + c1, r1 + 1);
     rule_a[0] = rule_b[0] = 0;
+    rule_edit = -1;
+    rule_look = 0;
+    rule_top = 0;
     dialog = D_RULES;
+    ui.focus = 3;
+}
+
+/* put a rule that is there into the fields, to change it */
+static void edit_rule(int k) {
+    const Rule *u = &rules[k];
+    int ask = rule_kinds[u->op].ask;
+    rule_edit = k;
+    rule_op = u->op;
+    rule_cat = rule_kinds[u->op].cat;
+    rule_look = u->look;
+    rule_color = u->fill;
+    sprintf(rule_cells, "%c%d:%c%d", 'A' + u->c0, u->r0 + 1, 'A' + u->c1, u->r1 + 1);
+    rule_a[0] = rule_b[0] = 0;
+    if (ask == ASK_TEXT || ask == ASK_FORMULA) snprintf(rule_a, sizeof(rule_a), "%s", u->t);
+    else if (ask == ASK_DATE) format_number(u->a, F_DATE, rule_a);
+    else if (ask != ASK_NOTHING) snprintf(rule_a, sizeof(rule_a), "%.15g", u->a);
+    if (ask == ASK_TWO) snprintf(rule_b, sizeof(rule_b), "%.15g", u->b);
+    ui.focus = 3;
+}
+
+/* "B2:B9" or "B2" */
+static int parse_range(const char *s, int *c0, int *r0, int *c1, int *r1) {
+    int a, b, c, d, n = parse_ref(s, &a, &b, 0, 0), m;
+    if (n <= 0 || b < 0) return 0;
+    c = a; d = b;
+    if (s[n] == ':') {
+        if ((m = parse_ref(s + n + 1, &c, &d, 0, 0)) <= 0 || d < 0) return 0;
+        n += 1 + m;
+    }
+    if (s[n]) return 0;
+    *c0 = min(a, c); *c1 = max(a, c); *r0 = min(b, d); *r1 = max(b, d);
+    return 1;
+}
+
+/* "1.000 EUR" is fine too */
+static int rule_number(const char *t, double *v) {
+    char num[64];
+    int cur, pct;
+    return parse_number(money_parse(t, num, &cur) ? num : t, v, &pct);
+}
+
+/* the fields as a rule; what is wrong with them, or 0 */
+static const char *read_rule(Rule *u) {
+    int ask = rule_kinds[rule_op].ask, error = 0;
+    memset(u, 0, sizeof(*u));
+    if (!parse_range(rule_cells, &u->c0, &u->r0, &u->c1, &u->r1)) return "CountBird: please type the cells like B2:B20";
+    u->op = rule_op;
+    u->fill = rule_color;
+    u->look = rule_look;
+    /* a date typed as a number: greater than 24.12.2026 = after that day */
+    if ((rule_op == RULE_GT || rule_op == RULE_LT) && parse_date(rule_a, &u->a)) { u->op = rule_op == RULE_GT ? RULE_AFTER : RULE_BEFORE; return 0; }
+    switch (ask) {
+    case ASK_TWO:
+        if (!rule_number(rule_b, &u->b)) return "CountBird: please type two numbers for the rule";
+        /* and the first number */
+    case ASK_NUMBER:
+        return rule_number(rule_a, &u->a) ? 0 : "CountBird: please type a number for the rule";
+    case ASK_COUNT:
+        if (!rule_a[0]) u->a = atoi(rule_kinds[rule_op].hint);
+        else if (!rule_number(rule_a, &u->a) || u->a < 0 || u->a > 99999) return "CountBird: please type how many";
+        u->a = floor(u->a);
+        return 0;
+    case ASK_DATE:
+        return parse_date(rule_a, &u->a) ? 0 : "CountBird: please type a date like 24.12.2026";
+    case ASK_TEXT:
+        if (!rule_a[0]) return "CountBird: please type the text to look for";
+        snprintf(u->t, sizeof(u->t), "%s", rule_a);
+        break;
+    case ASK_FORMULA:
+        snprintf(u->t, sizeof(u->t), "%s%.90s", rule_a[0] == '=' ? "" : "=", rule_a);
+        rule_formula(u, u->c0, u->r0, &error);
+        if (!rule_a[0] || error == E_SYNTAX || error == E_NAME) return "CountBird: please type a formula like =B1>C1";
+        break;
+    }
+    for (char *q = u->t; *q; q++) if (*q == '\t' || *q == '\n') *q = ' ';        /* those end a field in the file */
+    return 0;
+}
+
+static void save_rule(void) {
+    Rule u;
+    const char *wrong = read_rule(&u);
+    char *before;
+    if (!wrong && rule_edit < 0 && nrules >= MAXRULES) wrong = "CountBird: there are too many rules already";
+    if (wrong) { c_notify(wrong); return; }
+    before = extra_text(S, EXTRA_RULES);
+    say(rule_edit < 0 ? "Rule added" : "Rule changed");
+    rules[rule_edit < 0 ? nrules++ : rule_edit] = u;
+    begin_group();
+    remember_extra(EXTRA_RULES, before);
+    rule_top = max(0, (rule_edit < 0 ? nrules : rule_edit + 1) - 5);
+    rule_edit = -1;
+    rule_look = 0;
+    rule_a[0] = rule_b[0] = 0;
     ui.focus = 3;
 }
 
@@ -3792,13 +4199,16 @@ static void draw_cell_content(int i, int c, int r, int x, int y, int w, int h, i
     int formula_shown = show_formulas && cell[i][0] == '=';
     char t[MAXTEXT];
     CColor ink;
+    const Look *look = look_of(i);
+    int strike = S_STRIKE(style[i]) || look->strike;
     if (formula_shown) { snprintf(t, sizeof(t), "%s", cell[i]); how = A_LEFT; red = 0; }
     else shown_text(i, t, &how, &red);
     if (!t[0]) return;
-    font = S_BOLD(style[i]) ? C_FONT_BOLD : C_FONT_NORMAL;
+    font = S_BOLD(style[i]) || look->bold ? C_FONT_BOLD : C_FONT_NORMAL;
     a = S_ALIGN(style[i]) ? S_ALIGN(style[i]) : how;
     if (formula_shown) a = A_LEFT;
-    ink = red ? C_RGB(222, 58, 48) : S_INK(style[i]) ? colors[S_INK(style[i])] : c_theme.text;
+    ink = look->ink ? look->ink : red ? C_RGB(222, 58, 48) : S_INK(style[i]) ? colors[S_INK(style[i])] :
+          look->fill ? ink_on(look->fill) : c_theme.text;
     tw = c_text_width(t, font);
     if (kind[i] == V_NUM && tw > room && S_FMT(style[i]) == F_GENERAL && !formula_shown) {
         /* too long: fewer digits after the point, as many as fit */
@@ -3824,7 +4234,7 @@ static void draw_cell_content(int i, int c, int r, int x, int y, int w, int h, i
                 tx = a == A_RIGHT ? x + w - 6 - lw : a == A_CENTER ? x + (w - lw) / 2 : x + 6;
                 c_text(&win, tx, ly, line, font, ink);
                 if (S_UNDER(style[i])) c_fill(&win, tx, ly + fh - 2, lw, 1, ink);
-                if (S_STRIKE(style[i])) c_fill(&win, tx, ly + fh / 2 + 1, lw, 1, ink);
+                if (strike) c_fill(&win, tx, ly + fh / 2 + 1, lw, 1, ink);
             }
             return;
         }
@@ -3842,16 +4252,23 @@ static void draw_cell_content(int i, int c, int r, int x, int y, int w, int h, i
             int ty = y + (h - fh) / 2;
             c_text(&win, tx, ty, t, font, ink);
             if (S_UNDER(style[i])) c_fill(&win, tx, ty + fh - 2, tw, 1, ink);
-            if (S_STRIKE(style[i])) c_fill(&win, tx, ty + fh / 2 + 1, tw, 1, ink);
+            if (strike) c_fill(&win, tx, ty + fh / 2 + 1, tw, 1, ink);
         }
     }
 }
 
 /* the colour behind a cell (a colour rule first) */
 static CColor cell_fill(int i) {
-    CColor rf = rule_fill(i);
+    CColor rf = look_of(i)->fill;
     if (rf) return rf;
     return S_FILL(style[i]) ? colors[S_FILL(style[i])] : 0;
+}
+
+/* a bar as long as the number is big (colour rule "Bars") */
+static void draw_bar(int i, int x, int y, int w, int h) {
+    const Look *l = look_of(i);
+    int bw = (w - 7) * l->bar / 100;
+    if (bw > 2) c_round_rect(&win, x + 3, y + 3, bw, h - 7, 3, (l->bar_color & 0xFFFFFF) | 0x90000000u);
 }
 
 static void draw_charts(void);
@@ -3861,6 +4278,7 @@ static void draw_grid(void) {
     int vr[260], vy[261], nvr = 0, vc[COLS + 1], vx[COLS + 2], nvc = 0, r, c, y, x;
     int x0, y0, x1, y1, one_merge;
     fix_scroll();
+    update_looks();
     sel_rect(&c0, &r0, &c1, &r1);
     {
         int k = merge_at(c0, r0);
@@ -3881,6 +4299,7 @@ static void draw_grid(void) {
             CColor f;
             if (merge_at(vc[b], vr[a]) >= 0) continue;
             if ((f = cell_fill(i))) c_fill(&win, vx[b], vy[a], colw[vc[b]], RH(vr[a]), f);
+            draw_bar(i, vx[b], vy[a], colw[vc[b]], RH(vr[a]));
         }
     /* the selected range */
     if ((c0 != c1 || r0 != r1) && !one_merge && range_rect(c0, r0, c1, r1, &x0, &y0, &x1, &y1))
@@ -3896,6 +4315,7 @@ static void draw_grid(void) {
         if (!range_rect(m->c0, m->r0, m->c1, m->r1, &x0, &y0, &x1, &y1)) continue;
         f = cell_fill(i);
         c_fill(&win, x0, y0, x1 - x0 - 1, y1 - y0 - 1, f ? f : sheet_color());
+        draw_bar(i, x0, y0, x1 - x0, y1 - y0);
         if ((c0 != c1 || r0 != r1) && !one_merge && m->c0 <= c1 && m->c1 >= c0 && m->r0 <= r1 && m->r1 >= r0)
             c_fill(&win, x0, y0, x1 - x0 - 1, y1 - y0 - 1, accent_alpha(36));
     }
@@ -4706,6 +5126,116 @@ static void after_confirmed(void) {
     if (then == 4) load(open_after);
 }
 
+static void draw_rules_dialog(void) {
+    static const struct { const char *name; unsigned bit; } extras[] = {
+        {"Bold", LOOK_BOLD}, {"Strikethrough", LOOK_STRIKE}, {"Colour the letters", LOOK_LETTERS}, {"Whole row", LOOK_ROW}};
+    enum { W = 700, H = 590, SHOWN = 5 };
+    int x, y, ask, ok = 0, n = 0, chosen = 0, changed = 0, scale;
+    CColor c = 0;
+    char *before;
+    dialog_box(W, H, &x, &y);
+    c_text(&win, x + 22, y + 20, rule_edit < 0 ? "New Colour Rule" : "Change Colour Rule", C_FONT_BOLD, c_theme.text);
+    c_text(&win, x + W - 222, y + 20, "Cells", C_FONT_NORMAL, c_theme.text_dim);
+    c_textfield(&win, &ui, 7, x + W - 172, y + 12, 150, rule_cells, sizeof(rule_cells), "B2:B20");
+
+    /* what kind of rule: the page, then the rule */
+    for (int k = 0; k < CATS; k++)
+        if (BTN(x + 22 + k * 110, y + 52, 106, SMALL, rule_cats[k], 0, rule_cat == k) && rule_cat != k) {
+            rule_cat = k;
+            for (rule_op = 0; rule_kinds[rule_op].cat != k; rule_op++) {}
+            changed = 1;
+        }
+    c_fill(&win, x + 22, y + 84, W - 44, 1, c_theme.line);
+    for (int k = 0; k < RULE_KINDS; k++) {
+        if (rule_kinds[k].cat != rule_cat) continue;
+        if (BTN(x + 22 + n % 4 * 165, y + 92 + n / 4 * 30, 161, SMALL, rule_kinds[k].name, 0, rule_op == k)) { rule_op = k; changed = 1; }
+        n++;
+    }
+    if (changed) { ui.focus = 3; ui.clicked = 0; }              /* straight on with typing */
+
+    /* what it needs to know */
+    ask = rule_kinds[rule_op].ask;
+    scale = rule_kinds[rule_op].cat == CAT_SCALE;
+    if (ask == ASK_NOTHING) c_text(&win, x + 22, y + 166, rule_kinds[rule_op].hint, C_FONT_NORMAL, c_theme.text_dim);
+    else {
+        int fw = ask == ASK_TEXT || ask == ASK_FORMULA ? 400 : 160;
+        ok |= c_textfield(&win, &ui, 3, x + 22, y + 160, fw, rule_a, sizeof(rule_a), rule_kinds[rule_op].hint);
+        if (ask == ASK_TWO) {
+            c_text(&win, x + 196, y + 166, "and", C_FONT_NORMAL, c_theme.text);
+            ok |= c_textfield(&win, &ui, 4, x + 236, y + 160, 160, rule_b, sizeof(rule_b), "e.g. 5000");
+        }
+        if (ask == ASK_COUNT) c_text(&win, x + 196, y + 166, rule_cat == CAT_DATE ? "days" : "numbers", C_FONT_NORMAL, c_theme.text);
+    }
+
+    /* how it looks then */
+    if (rule_op != RULE_SCALE_UP && rule_op != RULE_SCALE_DOWN) {
+        c_office_palette(&of, x + 22, y + 206, 0, 0, 0, 0, &chosen, &c);
+        if (chosen) rule_color = c | 0xFF000000u;
+    } else c_text(&win, x + 22, y + 206, "This scale has its own colours.", of.font_small, c_theme.text_dim);
+    for (int k = 0; k < 4 && rule_op != RULE_BARS; k++) {
+        if (extras[k].bit == LOOK_ROW && scale) continue;
+        if (BTN(x + 300 + k % 2 * 152, y + 206 + k / 2 * 30, 148, SMALL, extras[k].name, 0, (rule_look & extras[k].bit) != 0)) rule_look ^= extras[k].bit;
+    }
+    {   /* a cell to try it on (a scale: low, middle, high) */
+        static const char *const samples[] = {"10", "55", "100"};
+        int cells = scale ? 3 : 1, cw = scale ? 60 : 180, fh = c_font_height(C_FONT_NORMAL);
+        for (int k = 0; k < cells; k++) {
+            int sx = x + 300 + k * cw, sy = y + 282, font = rule_look & LOOK_BOLD && rule_op != RULE_BARS ? C_FONT_BOLD : C_FONT_NORMAL, tw;
+            const char *s = scale ? samples[k] : rule_cat == CAT_TEXT ? "Text" : rule_cat == CAT_DATE ? "24.12.2026" : "1,234.00";
+            CColor col = scale && rule_op != RULE_BARS ? scale_color(rule_op, rule_color, k / 2.0) : rule_color, ink = c_theme.text;
+            c_fill(&win, sx, sy, cw, ROW_H, sheet_color());
+            if (rule_op == RULE_BARS) c_round_rect(&win, sx + 3, sy + 3, (cw - 7) * (k ? 45 * k + 10 : 10) / 100, ROW_H - 7, 3, (col & 0xFFFFFF) | 0x90000000u);
+            else if (rule_look & LOOK_LETTERS) ink = col;
+            else { c_fill(&win, sx, sy, cw, ROW_H, col); ink = ink_on(col); }
+            c_round_outline(&win, sx, sy, cw + 1, ROW_H + 1, 0, c_theme.line);
+            tw = c_text_width(s, font);
+            c_text(&win, sx + cw - 8 - tw, sy + (ROW_H - fh) / 2, s, font, ink);
+            if (rule_look & LOOK_STRIKE && rule_op != RULE_BARS) c_fill(&win, sx + cw - 8 - tw, sy + ROW_H / 2 + 1, tw, 1, ink);
+        }
+    }
+    if (c_button(&win, &ui, x + W - 162, y + 320, 140, 32, rule_edit < 0 ? "Add Rule" : "Save Change", 1)) ok = 1;
+    if (rule_edit >= 0 && c_button(&win, &ui, x + W - 272, y + 320, 100, 32, "Cancel", 0)) { rule_edit = -1; rule_a[0] = rule_b[0] = 0; }
+
+    /* the rules there are */
+    c_fill(&win, x + 22, y + 362, W - 44, 1, c_theme.line);
+    c_text(&win, x + 22, y + 370, nrules ? "Rules in this sheet (the upper ones win)" : "No rules in this sheet yet", of.font_small_bold, c_theme.text);
+    rule_top = max(0, min(nrules - SHOWN, rule_top - ui.wheel));
+    before = extra_text(S, EXTRA_RULES);
+    changed = 0;
+    for (int k = rule_top, ly = y + 392; k < nrules && k < rule_top + SHOWN; k++, ly += 28) {
+        char t[200];
+        if (k == rule_edit) c_round_rect(&win, x + 16, ly, W - 32, 28, 6, c_office_tint(40));
+        if (rules[k].op == RULE_SCALE_UP || rules[k].op == RULE_SCALE_DOWN)
+            for (int j = 0; j < 3; j++) c_fill(&win, x + 22 + j * 6, ly + 5, 6, 18, scale_color(rules[k].op, 0, j / 2.0));
+        else c_round_rect(&win, x + 22, ly + 5, 18, 18, 4, rules[k].fill);
+        rule_text(&rules[k], t, sizeof(t));
+        c_clip(&win, x + 50, ly, W - 50 - 196, 28);
+        c_text(&win, x + 50, ly + (28 - c_font_height(C_FONT_NORMAL)) / 2, t, C_FONT_NORMAL, c_theme.text);
+        c_clip(&win, 0, 0, 0, 0);
+        if (changed) continue;                      /* (the list is another one now) */
+        if (BTN(x + W - 190, ly + 1, 36, SMALL, "Up", 0, k ? 0 : -1)) {
+            Rule u = rules[k];
+            rules[k] = rules[k - 1];
+            rules[k - 1] = u;
+            changed = 1;
+        } else if (BTN(x + W - 148, ly + 1, 48, SMALL, "Edit", 0, 0)) edit_rule(k);
+        else if (BTN(x + W - 94, ly + 1, 72, SMALL, "Delete", 0, 0)) {
+            memmove(&rules[k], &rules[k + 1], (nrules - k - 1) * sizeof(Rule));
+            nrules--;
+            changed = 1;
+        }
+    }
+    if (changed) { rule_edit = -1; begin_group(); remember_extra(EXTRA_RULES, before); }
+    else free(before);
+    if (nrules > SHOWN) {
+        char t[60];
+        snprintf(t, sizeof(t), "%d to %d of %d - scroll for more", rule_top + 1, rule_top + SHOWN, nrules);
+        c_text(&win, x + 22, y + H - 40, t, of.font_small, c_theme.text_dim);
+    }
+    if (c_button(&win, &ui, x + W - 122, y + H - 46, 100, 32, "Done", 0)) dialog = 0;
+    if (ok) save_rule();
+}
+
 static void draw_dialog(void) {
     int x, y;
     if (dialog == D_CONFIRM) {
@@ -4783,91 +5313,7 @@ static void draw_dialog(void) {
         }
         return;
     }
-    if (dialog == D_RULES) {
-        int w = 560, h = 500, ok = 0, ly;
-        char tx[160], a[8], b[8];
-        dialog_box(w, h, &x, &y);
-        cell_name(rule_c0, rule_r0, a);
-        cell_name(rule_c1, rule_r1, b);
-        snprintf(tx, sizeof(tx), "Colour Rules for %s:%s", a, b);
-        c_text(&win, x + 22, y + 18, tx, C_FONT_BOLD, c_theme.text);
-        c_text(&win, x + 22, y + 42, "A cell gets the colour when its number fits the rule.", of.font_small, c_theme.text_dim);
-        c_text(&win, x + 22, y + 76, "When the value is", C_FONT_NORMAL, c_theme.text);
-        for (int k = 0; k < 4; k++)
-            if (BTN(x + 160 + k * 96, y + 70, 92, SMALL, rule_ops[k], 0, rule_op == k)) {
-                rule_op = k;
-                ui.focus = 3;                   /* straight on with typing the number */
-                ui.clicked = 0;
-            }
-        ok |= c_textfield(&win, &ui, 3, x + 22, y + 110, 150, rule_a, sizeof(rule_a), "e.g. 1000");
-        if (rule_op == RULE_BETWEEN) {
-            c_text(&win, x + 186, y + 116, "and", C_FONT_NORMAL, c_theme.text);
-            ok |= c_textfield(&win, &ui, 4, x + 222, y + 110, 150, rule_b, sizeof(rule_b), "e.g. 5000");
-        }
-        c_text(&win, x + 22, y + 156, "Colour", C_FONT_NORMAL, c_theme.text);
-        {
-            int chosen = 0;
-            CColor c = 0;
-            c_office_palette(&of, x + 22, y + 176, 0, 0, 0, 0, &chosen, &c);
-            if (chosen) { rule_color = c | 0xFF000000u; ui.focus = rule_a[0] && rule_op == RULE_BETWEEN && !rule_b[0] ? 4 : 3; }
-        }
-        c_text(&win, x + 300, y + 176, "Looks like", of.font_tiny, c_theme.text_dim);
-        c_fill(&win, x + 300, y + 194, 120, ROW_H, rule_color);
-        c_round_outline(&win, x + 300, y + 194, 120, ROW_H, 2, c_theme.line);
-        c_text(&win, x + 420 - 8 - c_text_width("1,234.00", C_FONT_NORMAL), y + 194 + (ROW_H - c_font_height(C_FONT_NORMAL)) / 2,
-               "1,234.00", C_FONT_NORMAL, C_RGB(30, 30, 30));
-        if (c_button(&win, &ui, x + 300, y + 244, 120, 32, "Add Rule", 1)) ok = 1;
-        /* the rules there are */
-        c_fill(&win, x + 22, y + 326, w - 44, 1, c_theme.line);
-        c_text(&win, x + 22, y + 336, "Rules in this sheet (the first one that fits wins)", of.font_small_bold, c_theme.text);
-        ly = y + 362;
-        if (!nrules) c_text(&win, x + 22, ly + 4, "None yet.", of.font_small, c_theme.text_dim);
-        for (int k = 0; k < nrules && k < 3; k++, ly += 30) {
-            rule_text(&rules[k], tx, sizeof(tx));
-            c_round_rect(&win, x + 22, ly + 3, 20, 20, 4, rules[k].fill);
-            c_text(&win, x + 52, ly + 5, tx, C_FONT_NORMAL, c_theme.text);
-            if (c_button(&win, &ui, x + w - 102, ly, 80, 26, "Delete", 0)) {
-                char *before = extra_text(S, EXTRA_RULES);
-                memmove(&rules[k], &rules[k + 1], (nrules - k - 1) * sizeof(Rule));
-                nrules--;
-                begin_group();
-                remember_extra(EXTRA_RULES, before);
-                modified = 1;
-                break;
-            }
-        }
-        if (nrules > 3) { snprintf(tx, sizeof(tx), "... and %d more", nrules - 3); c_text(&win, x + 52, ly + 4, tx, of.font_small, c_theme.text_dim); }
-        if (c_button(&win, &ui, x + w - 122, y + h - 48, 100, 32, "Done", 0)) dialog = 0;
-        if (ok) {
-            Rule u;
-            int pct, ok_b = 1;
-            char num[64];
-            int cur;
-            /* "1.000 €" is fine too */
-            if (money_parse(rule_a, num, &cur)) snprintf(rule_a, sizeof(rule_a), "%s", num);
-            if (money_parse(rule_b, num, &cur)) snprintf(rule_b, sizeof(rule_b), "%s", num);
-            memset(&u, 0, sizeof(u));
-            if (rule_op == RULE_BETWEEN) ok_b = parse_number(rule_b, &u.b, &pct);
-            if (!parse_number(rule_a, &u.a, &pct) || !ok_b) c_notify("CountBird: please type a number for the rule");
-            else if (nrules >= MAXRULES) c_notify("CountBird: there are too many rules already");
-            else {
-                u.c0 = rule_c0; u.r0 = rule_r0; u.c1 = rule_c1; u.r1 = rule_r1;
-                u.op = rule_op;
-                u.fill = rule_color;
-                {
-                    char *before = extra_text(S, EXTRA_RULES);
-                    rules[nrules++] = u;
-                    begin_group();
-                    remember_extra(EXTRA_RULES, before);
-                }
-                modified = 1;
-                rule_a[0] = rule_b[0] = 0;
-                ui.focus = 3;
-                say("Rule added");
-            }
-        }
-        return;
-    }
+    if (dialog == D_RULES) { draw_rules_dialog(); return; }
     if (dialog == D_HELP) {
         static const char *const lines[] = {
             "Typing", "Type in a cell, Enter = down, Tab = right, Esc = cancel, F2 = change the cell",
@@ -5095,7 +5541,7 @@ static void run_file_dialog(void) {
 /* what the picture depends on: buttons and dialogs act while drawing, so if
    this changes during draw() the picture is drawn once more right away */
 static unsigned picture_state(void) {
-    int v[] = {drag, fh_to, fh_down, dialog, of.popup, tab, start_screen, show_formulas, ncolors, nrules, rule_op, (int)rule_color, (int)(usd_eur * 1e6), cc, cr, ec, er, top_row, left_col, hist_n, hist_pos, modified, editing, ecur,
+    int v[] = {drag, fh_to, fh_down, dialog, of.popup, tab, start_screen, show_formulas, ncolors, nrules, rule_op, rule_cat, rule_edit, rule_top, (int)rule_look, (int)rule_color, (int)(usd_eur * 1e6), cc, cr, ec, er, top_row, left_col, hist_n, hist_pos, modified, editing, ecur,
                cmenu.open, (int)strlen(path), path[0] ? path[strlen(path) - 1] : 0, group_id, need_recalc,
                (int)(message_until & 0x7FFFFFFF), colw[cc], chart_sel, ncharts, nmerges, freeze_rows, freeze_cols, nsheets, cur,
                (int)layout_ver};

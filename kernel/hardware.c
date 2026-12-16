@@ -7,7 +7,7 @@
        A new driver = one line in hw_drivers[] below.
      - It knows every part and every USB device, what it is and how its
        driver is doing (Settings > Devices, "hardware" in the terminal).
-     - The sensors go through it: temperature now, battery and fans later.
+     - The sensors go through it: temperature and battery now, fans later.
        Programs ask c_sensors(), never the hardware.
      - It runs along in the background: USB devices coming and going, and a
        warning when the processor gets too hot. */
@@ -137,6 +137,7 @@ void hardware_start(void) {
             klog("Net: no driver yet for network card %04x:%04x", p->vendor, p->device);
     }
     klog("Devices: %d parts in the PC, %d drivers started", hw_pci_total, running);
+    brightness_find();
 }
 
 /* the network cards (for the setup to show): pairs (vendor | device << 16, class) */
@@ -278,8 +279,8 @@ int hardware_list(CHwDevice *out, int max) {
 
 /* --- Sensors --------------------------------------------------------------------
    Everyone asks here (c_sensors), never the hardware. Today: the processor's
-   temperature (AMD Ryzen from Zen 1 on, Intel Core from 2008 on). Battery and
-   fans come later through the same list. */
+   temperature (AMD Ryzen from Zen 1 on, Intel Core from 2008 on) and the battery
+   (power.c). Fans come later through the same list. */
 static int hw_cpu_kind;                 /* 0 = not checked yet, 1 = AMD Zen, 2 = Intel, -1 = no sensor */
 static int hw_intel_tjmax, hw_intel_pkg;
 static char hw_cpu_name[48];
@@ -361,6 +362,17 @@ int hardware_sensors(CHwSensor *out, int max) {
         format(out[n].device, sizeof(out[n].device), "%s", hw_cpu_name[0] ? hw_cpu_name : "processor");
         n++;
     }
+    {
+        CBattery b;
+        battery_get(&b);
+        if (n < max && b.percent >= 0 && b.state >= C_BATTERY_DISCHARGING && b.state <= C_BATTERY_IDLE) {     /* (there is one, and it answers) */
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].kind = C_SENSOR_BATTERY; out[n].value = b.percent;
+            format(out[n].name, sizeof(out[n].name), "Battery");
+            format(out[n].device, sizeof(out[n].device), "%s", b.name);
+            n++;
+        }
+    }
     return n;
 }
 
@@ -388,6 +400,8 @@ static u64 hw_next;
 void hardware_service(void) {
     u64 now = time_ms();
     char t[96];
+    power_service();
+    brightness_service();
     if (now < hw_next) return;
     hw_next = now + 700;
     hw_heat_check();

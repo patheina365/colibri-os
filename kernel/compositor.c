@@ -445,6 +445,8 @@ int setting_get(int nr) {
     if (nr == SET_SCALE) return gfx_scale;
     if (nr == SET_WALLPAPER) return cfg_wallpaper;
     if (nr == SET_POWER_SAVE) return cfg_power;
+    if (nr == SET_BRIGHTNESS) return brightness_get();
+    if (nr == SET_BRIGHTNESS_REAL) return brightness_real();
     return 0;
 }
 
@@ -458,6 +460,7 @@ static void broadcast_event(int type) {
 }
 
 void setting_set(int nr, int value) {
+    if (nr == SET_BRIGHTNESS) { brightness_set(value); return; }    /* (saved by itself, nobody has to draw again) */
     if (nr == SET_WALLPAPER) {                          /* unpack it, then everyone draws again */
         if (value == cfg_wallpaper || !wallpaper_unpack(value)) return;
         cfg_wallpaper = value;
@@ -514,6 +517,7 @@ static void notes_dirty(void) { mark_over(screen_w - NOTE_W - 60, BAR_H, NOTE_W 
 static void notify(const char *app, const char *title, const char *text) {
     int i;
     if (game_pid && strcmp(title, "Game mode")) { game_held++; return; }   /* playing: later */
+    if (setup_mode) { klog("Not shown during the setup: %s", text); return; }
     for (i = 0; i < NOTE_MAX; i++)
         if (notes[i].used && !strcmp(notes[i].text, text) && !strcmp(notes[i].title, title)) {
             notes[i].until = ticks + NOTE_LIFE;
@@ -1173,6 +1177,32 @@ static void draw_window(int id) { draw_animated(&windows[id], id == topmost()); 
 
 /* glass part of a window as drawn right now */
 static void include_window_glass(Window *w);
+
+/* --- The bar that shows the brightness after a key (brightness.c) --------------- */
+#define LIGHT_W 260
+#define LIGHT_H 52
+static int light_drawn = -1;                                    /* the percent on the screen, -1 = not there */
+static int light_x(void) { return (screen_w - LIGHT_W) / 2; }
+static int light_y(void) { return screen_h - DOCK_H - 40 - LIGHT_H; }
+static void light_step(void) {
+    int p = brightness_shown();
+    if (p == light_drawn) return;
+    light_drawn = p;
+    mark_over(light_x() - 10, light_y() - 10, LIGHT_W + 20, LIGHT_H + 30);
+}
+static void draw_light(void) {
+    int x = light_x(), y = light_y(), cx = x + 30, cy = y + LIGHT_H / 2, w = LIGHT_W - 76;
+    static const signed char ray[8][2] = {{10, 0}, {7, 7}, {0, 10}, {-7, 7}, {-10, 0}, {-7, -7}, {0, -10}, {7, -7}};
+    if (light_drawn < 0) return;
+    glass_panel(x, y, LIGHT_W, LIGHT_H, 18, 1);
+    if (cfg_glass) gfx_round_outline(x, y, LIGHT_W, LIGHT_H, 18, edge_color());
+    gfx_disc(cx * 256, cy * 256, 5 * 256, text_color());        /* a sun */
+    for (int i = 0; i < 8; i++)
+        gfx_line((cx * 256) + ray[i][0] * 256 * 8 / 10, (cy * 256) + ray[i][1] * 256 * 8 / 10,
+                 (cx * 256) + ray[i][0] * 256 * 11 / 10, (cy * 256) + ray[i][1] * 256 * 11 / 10, 400, text_color());
+    gfx_round_rect(x + 54, cy - 3, w, 6, 3, cfg_dark ? RGBA(255, 255, 255, 60) : RGBA(0, 0, 0, 40));
+    gfx_round_rect(x + 54, cy - 3, w * light_drawn / 100 < 6 ? 6 : w * light_drawn / 100, 6, 3, text_color());
+}
 
 
 
@@ -1928,6 +1958,7 @@ static void compose(void) {
     gfx_clip(dirty_x0, dirty_y0, dirty_x1 - dirty_x0, dirty_y1 - dirty_y0);
     if (locked) {                                               /* nothing of the apps shows */
         draw_lock();
+        draw_light();
         draw_trust();
         draw_no_keyboard();
         gfx_clip(0, 0, 0, 0);
@@ -1947,6 +1978,7 @@ static void compose(void) {
     }
     draw_dnd();                                                 /* something carried from one program to another */
     draw_notes();
+    draw_light();
     draw_trust();
     draw_no_keyboard();
     if (unlock_start && unlock_snap) {                          /* the lock screen slides up, faster and faster */
@@ -2519,6 +2551,7 @@ static int setup_check(void) {
         if (setup_pid > 0 && ++setup_fails >= 3) { klog("Setup keeps ending -- starting normally"); return 0; }
         setup_pid = process_start(setup_path);
     }
+    if (!setup_mode) memset(notes, 0, sizeof(notes));       /* (said before the setup came: not over it) */
     setup_mode = 1;
     return 1;
 }
@@ -2528,6 +2561,7 @@ static void shell_keep_alive(void) {
     if (ticks < shell_next_check) return;
     shell_next_check = ticks + 1000;
     if (setup_check()) return;
+    ssh_service();
     for (i = 0; i < sizeof(shell) / sizeof(shell[0]); i++) {
         if (shell[i].pid > 0 && process_path_is(shell[i].pid, shell[i].path)) continue;
         if (shell[i].fails < 0) continue;
@@ -2618,6 +2652,7 @@ void compositor_loop(void) {
             mark_dirty(0, 0, screen_w, screen_h);
         }
         notes_step();
+        light_step();
         power_check();
         windows_waiting_check();
         rtc_read(&t);

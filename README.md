@@ -22,6 +22,8 @@ drives; "Replace ..." erases what is named there.
 - **Updates** from a USB stick, without losing accounts, files or settings
 - **Network:** cable and Wi-Fi (Intel AX210)
 - **Linux programs:** some run unchanged, for example Java 21 (see [docs/SYSTEM-LAYER.md](docs/SYSTEM-LAYER.md))
+- **Remote login** over SSH, off from the start: only with a key, a new computer is added with a code from
+  Settings; the commands `ssh` and `ssh-keygen` for signing in elsewhere
 - **Emergency console** (F8) that can repair the system after a crash
 
 **Not there yet:** sound, graphics acceleration (the Nvidia driver can only start the
@@ -103,6 +105,8 @@ Parts made by others keep their own licences:
 |---|---|
 | DOOM (`apps/doom`), from doomgeneric | GPL 2, the shareware WAD by id Software |
 | BearSSL (`apps/browser/bearssl`) | MIT |
+| Monocypher (`crypto`) | BSD 2-clause or CC0 |
+| uACPI (`drivers/acpi/uacpi`) | MIT |
 | Fonts (`system/fonts`, `tools/fonts`) | see the licence file next to each font |
 | only in the download: QuickJS-ng, Nvidia's open GPU kernel modules | MIT |
 | only in the download: OpenBSD's Wi-Fi driver | ISC and BSD |

@@ -45,7 +45,7 @@ int is_dir(const char *p) { struct stat s; return stat(p, &s) == 0 && S_ISDIR(s.
 int exists(const char *p) { struct stat s; return stat(p, &s) == 0; }
 
 void fail_missing(const char *name) {
-    if (errno == EACCES) fail("%s: belongs to another user -- only with sudo", name);
+    if (errno == EACCES) fail("%s: not allowed -- it belongs to another user, or to Colibri alone", name);
     else fail("%s: does not exist", name);
 }
 
@@ -53,6 +53,7 @@ int is_system_path(const char *p) {
     return !strncmp(p, "/apps/", 6) || !strncmp(p, "/system/", 8) || !strcmp(p, "/apps") || !strcmp(p, "/system");
 }
 
+long now_s(void) { return (long)(c_millis() / 1000); }
 int have_sudo(void) { return c_sudo(0, 0) == 0; }
 
 int read_secret(const char *prompt, char *out, int max) {
@@ -77,8 +78,7 @@ const char *why(int err) {
     case -C_EBUSY: return "not the one who is signed in now";
     case -C_EINVAL: return "name: letters, digits, - _ and spaces, at most 24; password: at least 4 characters";
     case -C_ENOSPC: return "no room for more users (8 at most)";
-    case -C_EAGAIN: return "too many wrong passwords -- wait a few minutes";
-    case -C_EACCES: return "locked after 10 wrong passwords -- use the emergency console (hold F8)";
+    case -C_EAGAIN: case -C_EACCES: return c_sudo_text(err);
     default: return "did not work";
     }
 }

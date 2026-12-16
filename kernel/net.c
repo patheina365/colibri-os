@@ -606,11 +606,14 @@ static void dns_tick(void) {
 }
 
 /* --- TCP ---------------------------------------------------------------------- */
-#define TCP_MAX 16
+#define TCP_MAX 24
+#define TCP_HALF_MAX 6              /* connections others are still opening: never all places */
+#define TCP_HALF_PER_SRC 3
 #define TCP_BUF 65536
-enum { T_FREE, T_SYN_SENT, T_OPEN, T_CLOSED, T_RESET };
+enum { T_FREE, T_SYN_SENT, T_OPEN, T_CLOSED, T_RESET, T_SYN_RCVD };
 typedef struct {
     int state, pid, closing;           /* closing: the program is done, finish politely */
+    int listener;                      /* came in on a listening port: its number + 1, until accepted */
     u32 rip; u16 rport, lport;
     u32 iss, una, nxt, rcv_nxt;
     u32 peer_wnd; u16 mss;
@@ -667,6 +670,20 @@ static void tcp_free(Tcp *c) {
     memset(c, 0, sizeof(*c));
     c->sbuf = s; c->rbuf = r;                           /* buffers stay for the next one */
 }
+static u16 tcp_mss_of(const u8 *t, int hl) {            /* the MSS option of the other side's SYN */
+    u16 mss = 536;
+    for (int o = 20; o + 1 < hl; ) {
+        int k = t[o];
+        if (k == 0) break;
+        if (k == 1) { o++; continue; }
+        if (t[o + 1] < 2) break;
+        if (k == 2 && t[o + 1] == 4 && o + 4 <= hl) mss = get16(t + o + 2);
+        o += t[o + 1];
+    }
+    return mss > 1460 ? 1460 : mss < 64 ? 536 : mss;    /* (0 would make tcp_output loop for ever) */
+}
+static void tcp_knock(u32 src, const u8 *t, int hl, u16 sport, u16 dport, u32 seq);
+static int listen_queue(Tcp *c);
 static void tcp_in(u32 src, u8 *t, int len) {
     u16 sport, dport;
     u32 seq, ack;
@@ -679,24 +696,28 @@ static void tcp_in(u32 src, u8 *t, int len) {
     dlen = len - hl;
     for (int i = 0; i < TCP_MAX; i++)
         if (tcps[i].state && tcps[i].rip == src && tcps[i].rport == sport && tcps[i].lport == dport) c = &tcps[i];
-    if (!c) return;
+    if (!c) {                                           /* (anything else to nobody: no answer at all) */
+        if ((flags & 0x17) == 0x02) tcp_knock(src, t, hl, sport, dport, seq);
+        return;
+    }
     c->quiet_since = ticks;
-    if (flags & 0x04) { c->state = T_RESET; return; }  /* RST */
+    if (flags & 0x04) {                                 /* RST: only with the right numbers, a guessed one is ignored */
+        if (c->state == T_SYN_SENT ? ((flags & 0x10) && ack == c->nxt) : seq == c->rcv_nxt) c->state = T_RESET;
+        else if (c->state != T_SYN_SENT && seq - c->rcv_nxt < TCP_BUF) tcp_ack(c);      /* close: say where we are */
+        return;
+    }
+    if (c->state == T_SYN_RCVD) {                       /* someone connects to us: the third step */
+        if ((flags & 0x12) == 0x02) { tcp_seg(c, 0x12, c->iss, 0, 0); return; }         /* their SYN again: the answer again */
+        if (!(flags & 0x10) || ack != c->iss + 1) return;
+        c->una = ack; c->state = T_OPEN; c->tries = 0; c->rto = 1000; c->rto_at = 0;
+        if (!listen_queue(c)) { tcp_seg(c, 0x14, c->nxt, 0, 0); tcp_free(c); return; }
+    }
     if (c->state == T_SYN_SENT) {
         if ((flags & 0x12) != 0x12 || ack != c->iss + 1) return;
         c->una = c->nxt = ack;
         c->rcv_nxt = seq + 1;
         c->peer_wnd = get16(t + 14);
-        c->mss = 536;
-        for (int o = 20; o + 1 < hl; ) {                /* options: MSS */
-            int k = t[o];
-            if (k == 0) break;
-            if (k == 1) { o++; continue; }
-            if (t[o + 1] < 2) break;
-            if (k == 2 && t[o + 1] == 4) c->mss = get16(t + o + 2);
-            o += t[o + 1];
-        }
-        if (c->mss > 1460) c->mss = 1460;
+        c->mss = tcp_mss_of(t, hl);
         c->state = T_OPEN; c->tries = 0; c->rto = 1000; c->rto_at = 0;
         tcp_ack(c);
         tcp_output(c);
@@ -728,10 +749,22 @@ static void tcp_in(u32 src, u8 *t, int len) {
     }
     tcp_output(c);
 }
+static void tcp_drop_queued(Tcp *c);
 static void tcp_tick(void) {
     for (int i = 0; i < TCP_MAX; i++) {
         Tcp *c = &tcps[i];
         if (!c->state) continue;
+        if (c->state == T_SYN_RCVD) {                   /* half open: the answer again, give up after 4 */
+            if (ticks < c->rto_at) continue;
+            if (++c->tries > 4) { tcp_free(c); continue; }
+            tcp_seg(c, 0x12, c->iss, 0, 0);
+            c->rto_at = ticks + (1000u << c->tries);
+            continue;
+        }
+        if (c->listener) {                              /* waits to be accepted */
+            if (ticks - c->born > 30000 || c->state == T_RESET) { tcp_seg(c, 0x14, c->nxt, 0, 0); tcp_drop_queued(c); tcp_free(c); }
+            continue;
+        }
         if (!c->pid) {                                  /* program is gone: free when finished */
             if ((c->fin_acked && (c->fin_in || ticks - c->quiet_since > 2000)) || c->state == T_RESET ||
                 ticks - c->quiet_since > 15000) { tcp_free(c); continue; }
@@ -761,7 +794,7 @@ int net_tcp_open(int pid, u32 ip, int port) {
     c->state = T_SYN_SENT; c->pid = pid;
     c->rip = ip; c->rport = (u16)port; c->lport = next_port;
     next_port = next_port >= 65000 ? 49152 : next_port + 1;
-    c->iss = (u32)(ticks * 64000u) ^ ((u32)c->lport << 16) ^ get32(nic.mac + 2);
+    c->iss = (u32)random_u64();                         /* a start nobody can guess */
     c->una = c->iss; c->nxt = c->iss + 1;
     c->rto = 1000; c->rto_at = ticks + 1000; c->tries = 0;
     c->born = c->quiet_since = ticks;
@@ -818,7 +851,83 @@ void net_tcp_close(int pid, int h) {
     if (c->state == T_OPEN) { c->closing = 1; tcp_output(c); }
     else if (c->state != T_RESET) { c->state = T_RESET; }
 }
+/* --- Listening ports: other computers connect to this one ------------------------ */
+#define LISTEN_MAX 4
+#define LISTEN_QUEUE 4
+static struct { int pid; u16 port; int queue[LISTEN_QUEUE]; int n; } listens[LISTEN_MAX];
+
+static int listen_queue(Tcp *c) {
+    int l = c->listener - 1;
+    if (l < 0 || !listens[l].pid || listens[l].n >= LISTEN_QUEUE) return 0;
+    listens[l].queue[listens[l].n++] = (int)(c - tcps);
+    return 1;
+}
+static void tcp_drop_queued(Tcp *c) {                   /* it gave up before anyone accepted it */
+    int l = c->listener - 1, me = (int)(c - tcps), k = 0;
+    for (int i = 0; i < listens[l].n; i++) if (listens[l].queue[i] != me) listens[l].queue[k++] = listens[l].queue[i];
+    listens[l].n = k;
+}
+int net_tcp_listen(int pid, int port) {
+    int place = -1;
+    if (port <= 0 || port > 65535) return -C_EINVAL;
+    for (int i = 0; i < LISTEN_MAX; i++) {
+        if (listens[i].pid && listens[i].port == port) return -C_EBUSY;
+        if (!listens[i].pid && place < 0) place = i;
+    }
+    if (place < 0) return -C_EMFILE;
+    listens[place].pid = pid; listens[place].port = (u16)port; listens[place].n = 0;
+    klog("Net: program %d listens on TCP port %d", pid, port);
+    return place;
+}
+/* a connection handle, -C_EAGAIN = nobody yet */
+int net_tcp_accept(int pid, int l, u32 *ip, u32 *port) {
+    Tcp *c;
+    int h;
+    if (l < 0 || l >= LISTEN_MAX || listens[l].pid != pid) return -C_EBADF;
+    if (!listens[l].n) return -C_EAGAIN;
+    h = listens[l].queue[0];
+    c = &tcps[h];
+    tcp_drop_queued(c);
+    c->listener = 0; c->pid = pid; c->quiet_since = ticks;
+    *ip = c->rip; *port = c->rport;
+    return h;
+}
+void net_tcp_unlisten(int pid, int l) {
+    if (l < 0 || l >= LISTEN_MAX || listens[l].pid != pid) return;
+    for (int i = 0; i < TCP_MAX; i++)                   /* connections nobody took: hang up */
+        if (tcps[i].state && tcps[i].listener == l + 1) { tcp_seg(&tcps[i], 0x14, tcps[i].nxt, 0, 0); tcp_free(&tcps[i]); }
+    listens[l].pid = 0; listens[l].n = 0;
+}
+
+/* Someone knocks (a SYN without a connection). Nobody listens there: no answer, as if no PC were here. */
+static void tcp_knock(u32 src, const u8 *t, int hl, u16 sport, u16 dport, u32 seq) {
+    Tcp *c = 0, *oldest = 0;
+    int l = -1, half = 0, from_src = 0;
+    for (int i = 0; i < LISTEN_MAX; i++) if (listens[i].pid && listens[i].port == dport) l = i;
+    if (l < 0) return;
+    for (int i = 0; i < TCP_MAX; i++) {
+        if (tcps[i].state != T_SYN_RCVD) continue;
+        half++;
+        if (tcps[i].rip == src) from_src++;
+        if (!oldest || tcps[i].born < oldest->born) oldest = &tcps[i];
+    }
+    if (from_src >= TCP_HALF_PER_SRC) return;           /* one sender may not take all the places */
+    if (half >= TCP_HALF_MAX) { tcp_free(oldest); c = oldest; }
+    else for (int i = 0; i < TCP_MAX && !c; i++) if (!tcps[i].state) c = &tcps[i];
+    if (!c) return;
+    if (!c->sbuf) { c->sbuf = kmalloc(TCP_BUF); c->rbuf = kmalloc(TCP_BUF); }
+    c->state = T_SYN_RCVD; c->listener = l + 1;
+    c->rip = src; c->rport = sport; c->lport = dport;
+    c->iss = (u32)random_u64();
+    c->una = c->iss; c->nxt = c->iss + 1; c->rcv_nxt = seq + 1;
+    c->peer_wnd = get16(t + 14); c->mss = tcp_mss_of(t, hl);
+    c->rto = 1000; c->rto_at = ticks + 1000;
+    c->born = c->quiet_since = ticks;
+    tcp_seg(c, 0x12, c->iss, 0, 0);                     /* SYN + ACK */
+}
+
 void net_process_gone(int pid) {
+    for (int l = 0; l < LISTEN_MAX; l++) if (listens[l].pid == pid) net_tcp_unlisten(pid, l);
     for (int i = 0; i < TCP_MAX; i++)
         if (tcps[i].state && tcps[i].pid == pid) {
             Tcp *c = &tcps[i];
