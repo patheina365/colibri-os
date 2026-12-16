@@ -1,0 +1,23 @@
+#pragma once
+extern int errno;
+#define ENOENT 2
+#define EBADF 9
+#define ENOMEM 12
+#define EFAULT 14
+#define EBUSY 16
+#define EEXIST 17
+#define ENOTDIR 20
+#define EISDIR 21
+#define EINVAL 22
+#define EMFILE 24
+#define ERANGE 34
+#define E2BIG 7
+#define ECHILD 10
+#define EAGAIN 11
+#define EPERM 1
+#define EACCES 13
+#define ENOTTY 25
+#define ENOSPC 28
+#define EPIPE 32
+#define ENOTEMPTY 39
+#define ENOSYS 38

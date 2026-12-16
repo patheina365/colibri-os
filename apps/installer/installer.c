@@ -1,0 +1,419 @@
+/* Installer -- puts a program from a .colibri package into /apps,
+   or a runtime (Java, the Linux base ...) into /system/runtimes.
+   A runtime is not an app: it is not in the app list, other programs use
+   it. A package can need runtimes (its file needs.txt): then they must be
+   installed first, and a runtime that an app needs cannot be removed.
+
+   Opened with a package (double-click on a .colibri file, or
+   "start installer /desktop/powerbird.colibri"). Like the macOS installer it
+   walks through a few steps:
+
+     Introduction  what it is, version, size -- or "already installed"
+     Password      new programs need the sudo password (the kernel only lets
+                   programs change /apps with it)
+     Install       checks every file (checksum) and writes it, with progress
+     Summary       done -- open it right away
+
+   It can also remove an installed program again (Uninstall).
+   The package format is described in build.py (make_package). */
+#include <colibri.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define W 620
+#define H 460
+#define SIDE 180
+
+/* --- The package ------------------------------------------------------------ */
+typedef struct {
+    char magic[8];
+    uint32_t format, files, crc, kind;      /* kind (format 2): 0 app, 1 runtime */
+    char id[32], name[48], version[16], author[48], description[256];
+    uint64_t size;
+    char free_[16];
+} PkgHeader;
+
+typedef struct {
+    char path[104];
+    uint64_t offset, size;
+    uint32_t crc, zero;
+} PkgFile;
+
+static unsigned char *pkg;
+static long pkg_size;
+static PkgHeader *head;
+static PkgFile *files;
+static char pkg_path[300], app_dir[160], problem[160];
+static uint32_t *icon;
+static char installed_version[32];
+static int installed;
+static int runtime;                                 /* the package is a runtime */
+static char missing[160];                           /* runtimes it needs that are not there */
+static char needed_by[160];                         /* (a runtime) installed programs that need it */
+
+static int safe_path(const char *p);
+/* The receipt: an app's version is a setting of the installer; a runtime's is
+   the file "version" in its folder (c_runtime_version, also for the Terminal) */
+static void pref_key(char *key, int max) { snprintf(key, max, "%s_version", head->id); }
+
+static int runtime_there(const char *id) {
+    char p[160];
+    struct stat st;
+    snprintf(p, sizeof(p), "/system/runtimes/%s", id);
+    return stat(p, &st) == 0;
+}
+
+static void add_name(char *list, int max, const char *name) {
+    int n = strlen(list);
+    if (n) snprintf(list + n, max - n, ", ");
+    n = strlen(list);
+    snprintf(list + n, max - n, "%c%s", name[0] >= 'a' && name[0] <= 'z' ? name[0] - 32 : name[0], name + 1);
+}
+
+/* Does the needs list (one id per line) contain id? */
+static int needs_has(const char *text, long len, const char *id) {
+    int n = strlen(id);
+    for (long i = 0; i < len; ) {
+        long e = i;
+        while (e < len && text[e] != '\n' && text[e] != '\r') e++;
+        if (e - i == n && !memcmp(text + i, id, n)) return 1;
+        i = e + 1;
+    }
+    return 0;
+}
+
+/* Which runtimes does the package need that are missing? */
+static void check_needs(void) {
+    for (uint32_t i = 0; i < head->files; i++) {
+        const char *t = (const char *)pkg + files[i].offset;
+        long len = files[i].size;
+        if (strcmp(files[i].path, "needs.txt")) continue;
+        for (long a = 0; a < len; ) {
+            char id[40];
+            long e = a;
+            int k = 0;
+            while (e < len && t[e] != '\n' && t[e] != '\r') e++;
+            for (long j = a; j < e && k < 39; j++) if (t[j] != ' ') id[k++] = t[j];
+            id[k] = 0;
+            if (k && safe_path(id) && !strchr(id, '/') && !runtime_there(id)) add_name(missing, sizeof(missing), id);
+            a = e + 1;
+        }
+    }
+}
+
+/* A runtime: which installed apps and runtimes need it? */
+static void check_needed_by(void) {
+    static const char *const places[] = {"/apps", "/system/runtimes"};
+    for (int k = 0; k < 2; k++) {
+        DIR *d = opendir(places[k]);
+        struct dirent *e;
+        if (!d) continue;
+        while ((e = readdir(d))) {
+            char p[300], text[512];
+            FILE *f;
+            long n;
+            if (e->d_name[0] == '.' || !strcmp(e->d_name, head->id)) continue;
+            snprintf(p, sizeof(p), "%s/%s/needs.txt", places[k], e->d_name);
+            if (!(f = fopen(p, "r"))) continue;
+            n = fread(text, 1, sizeof(text), f);
+            fclose(f);
+            if (n > 0 && needs_has(text, n, head->id)) add_name(needed_by, sizeof(needed_by), e->d_name);
+        }
+        closedir(d);
+    }
+}
+
+
+static int safe_path(const char *p) {           /* no "..", no absolute paths: stays inside the app folder */
+    if (!p[0] || p[0] == '/') return 0;
+    for (const char *s = p; *s; s++)
+        if (s[0] == '.' && s[1] == '.' && (s == p || s[-1] == '/')) return 0;
+    for (const char *s = p; *s; s++) if (*s != '/' && *s != '.' && *s != '-' && *s != '_' && !(*s >= '0' && *s <= '9') && !(*s >= 'a' && *s <= 'z') && !(*s >= 'A' && *s <= 'Z')) return 0;
+    return 1;
+}
+
+static int load_package(const char *path) {
+    FILE *f = fopen(path, "r");
+    struct stat st;
+    snprintf(pkg_path, sizeof(pkg_path), "%s", path);
+    if (!f) { snprintf(problem, sizeof(problem), "The package could not be opened."); return -1; }
+    fseek(f, 0, SEEK_END);
+    pkg_size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    pkg = malloc(pkg_size > 0 ? pkg_size : 1);
+    if (!pkg || fread(pkg, 1, pkg_size, f) != (size_t)pkg_size) { fclose(f); snprintf(problem, sizeof(problem), "The package could not be read."); return -1; }
+    fclose(f);
+    head = (PkgHeader *)pkg;
+    if (pkg_size < (long)sizeof(PkgHeader) || memcmp(head->magic, "COLIBPKG", 8) || head->format < 1 || head->format > 2) {
+        snprintf(problem, sizeof(problem), "This is not a Colibri package.");
+        return -1;
+    }
+    if (head->format == 1) head->kind = 0;
+    if (head->kind > 1) { snprintf(problem, sizeof(problem), "This package needs a newer Colibri."); return -1; }
+    runtime = head->kind == 1;
+    if ((uint64_t)pkg_size < sizeof(PkgHeader) + (uint64_t)head->files * sizeof(PkgFile) ||
+        c_crc32(pkg + sizeof(PkgHeader), pkg_size - sizeof(PkgHeader)) != head->crc) {
+        snprintf(problem, sizeof(problem), "The package is damaged (checksum wrong). Download it again.");
+        return -1;
+    }
+    head->id[31] = head->name[47] = head->version[15] = head->author[47] = head->description[255] = 0;
+    files = (PkgFile *)(pkg + sizeof(PkgHeader));
+    for (uint32_t i = 0; i < head->files; i++) {
+        files[i].path[103] = 0;
+        if (!safe_path(files[i].path) || files[i].offset + files[i].size > (uint64_t)pkg_size) {
+            snprintf(problem, sizeof(problem), "The package contains a file it must not: %s", files[i].path);
+            return -1;
+        }
+        if (!strcmp(files[i].path, "icon.rgba") && files[i].size == C_ICON_SIZE * C_ICON_SIZE * 4)
+            icon = c_icon_scaled((const uint32_t *)(pkg + files[i].offset), 80);
+    }
+    for (const char *s = head->id; *s; s++) if (*s >= 'A' && *s <= 'Z') head->id[0] = 0;   /* folder names: small letters */
+    if (!safe_path(head->id) || strchr(head->id, '/')) { snprintf(problem, sizeof(problem), "The package has a bad name."); return -1; }
+    snprintf(app_dir, sizeof(app_dir), runtime ? "/system/runtimes/%s" : "/apps/%s", head->id);
+    installed = stat(app_dir, &st) == 0;
+    {
+        char key[64];
+        pref_key(key, sizeof(key));
+        if (runtime ? c_runtime_version(head->id, installed_version, sizeof(installed_version)) < 0
+                    : c_pref_text(key, installed_version, sizeof(installed_version)) < 0) installed_version[0] = 0;
+    }
+    check_needs();
+    if (runtime && installed) check_needed_by();
+    return 0;
+}
+
+/* --- Steps ---------------------------------------------------------------------- */
+enum { S_INTRO, S_PASSWORD, S_WORK, S_DONE, S_PROBLEM };
+static int step, uninstalling, file_index, need_new_pw;
+static char pw[64], pw2[64], pw_msg[120], current[120];
+static CWindow win;
+static CUi ui;
+
+
+static int make_dirs_for(const char *path) {     /* the folders before the last part */
+    char p[300];
+    snprintf(p, sizeof(p), "%s", path);
+    for (char *s = p + 1; *s; s++)
+        if (*s == '/') { *s = 0; mkdir(p, 0755); *s = '/'; }
+    return 0;
+}
+
+/* one piece of work per frame, so the progress bar moves */
+static void work(void) {
+    if (uninstalling) {
+        char key[64];
+        snprintf(current, sizeof(current), "Removing %s ...", app_dir);
+        if (c_remove_all(app_dir) < 0) { snprintf(problem, sizeof(problem), "%s could not be removed.", head->name); step = S_PROBLEM; return; }
+        pref_key(key, sizeof(key));
+        if (!runtime) c_pref_delete(key);
+        step = S_DONE;
+        return;
+    }
+    if (file_index == 0 && installed) c_remove_all(app_dir);         /* the old version goes first */
+    if (file_index == 0) mkdir(app_dir, 0755);
+    if (file_index < (int)head->files) {
+        PkgFile *f = &files[file_index];
+        char p[300];
+        FILE *o;
+        const unsigned char *data = pkg + f->offset;
+        snprintf(current, sizeof(current), "%s", f->path);
+        if (c_crc32(data, f->size) != f->crc) { snprintf(problem, sizeof(problem), "%s is damaged in the package.", f->path); step = S_PROBLEM; c_remove_all(app_dir); return; }
+        snprintf(p, sizeof(p), "%s/%s", app_dir, f->path);
+        make_dirs_for(p);
+        o = fopen(p, "w");
+        if (!o || fwrite(data, 1, f->size, o) != f->size) {
+            if (o) fclose(o);
+            snprintf(problem, sizeof(problem), "Could not write %s (stick full or not allowed).", f->path);
+            c_remove_all(app_dir);
+            step = S_PROBLEM;
+            return;
+        }
+        fclose(o);
+        file_index++;
+        return;
+    }
+    {
+        char key[64], p[200];
+        FILE *o;
+        pref_key(key, sizeof(key));
+        if (!runtime) c_pref_set_text(key, head->version);           /* a receipt, like macOS keeps one */
+        else if ((o = fopen((snprintf(p, sizeof(p), "%s/version", app_dir), p), "w"))) {   /* (an older package has none) */
+            fprintf(o, "%s\n", head->version);
+            fclose(o);
+        }
+    }
+    step = S_DONE;
+}
+
+static void try_password(void) {
+    int r;
+    if (need_new_pw) {
+        if (strlen(pw) < 4) { snprintf(pw_msg, sizeof(pw_msg), "At least 4 characters, please."); return; }
+        if (strcmp(pw, pw2)) { snprintf(pw_msg, sizeof(pw_msg), "The two passwords are not the same."); pw2[0] = 0; return; }
+        r = c_sudo(0, pw);
+        if (r == 0) r = c_sudo(pw, 0);
+    } else r = c_sudo(pw, 0);
+    memset(pw, 0, sizeof(pw));
+    memset(pw2, 0, sizeof(pw2));
+    if (r == 0) { step = S_WORK; file_index = 0; pw_msg[0] = 0; return; }
+    if (r == -C_EAGAIN) snprintf(pw_msg, sizeof(pw_msg), "Too fast -- wait 2 seconds and try again.");
+    else snprintf(pw_msg, sizeof(pw_msg), "Wrong password.");
+    ui.focus = 1;
+}
+
+static void go_password(int remove) {
+    uninstalling = remove;
+    if (c_sudo(0, 0) == 0) { step = S_WORK; file_index = 0; return; }      /* still allowed from before */
+    need_new_pw = c_sudo(0, 0) == 1;
+    step = S_PASSWORD;
+    ui.focus = 1;
+}
+
+/* --- Drawing ----------------------------------------------------------------------- */
+static void draw_steps(void) {
+    const char *names[] = {"Introduction", "Password", uninstalling ? "Remove" : "Install", "Summary"};
+    int at = step == S_PROBLEM ? 3 : step == S_DONE ? 3 : step;
+    c_fill(&win, 0, 0, SIDE, H, c_sidebar_color());
+    c_fill(&win, SIDE - 1, 0, 1, H, c_theme.line);
+    c_text(&win, 24, 26, uninstalling ? "Uninstall" : "Install", C_FONT_BOLD, c_theme.text_dim);
+    for (int i = 0; i < 4; i++) {
+        int y = 66 + i * 38, done = i < at, now = i == at;
+        CColor dot = now || done ? c_theme.accent : (c_theme.dark ? C_RGBA(255, 255, 255, 50) : C_RGBA(0, 0, 0, 45));
+        c_circle(&win, 32, y + 9, 6, dot);
+        if (done) c_circle(&win, 32, y + 9, 3, C_RGB(255, 255, 255));
+        c_text(&win, 50, y, names[i], now ? C_FONT_BOLD : C_FONT_NORMAL, now ? c_theme.text : c_theme.text_dim);
+    }
+    if (icon) c_image(&win, (SIDE - 80) / 2, H - 120, 80, 80, icon);
+}
+
+static void draw_intro(int x, int w) {
+    char size[32], line[200];
+    int y = 34;
+    c_text(&win, x, y, head->name, C_FONT_LARGE, c_theme.text);
+    y += 40;
+    snprintf(line, sizeof(line), "Version %s  ·  by %s", head->version, head->author[0] ? head->author : "unknown");
+    c_text(&win, x, y, line, C_FONT_NORMAL, c_theme.text_dim);
+    y += 34;
+    y += c_text_wrap(&win, x, y, w, head->description, C_FONT_NORMAL, c_theme.text) + 22;
+    c_size_text(size, sizeof(size), head->size);
+    y = c_group(&win, x, y, w, 0, 4);
+    c_group_row(&win, x, y, w, 0, "Kind", runtime ? "Runtime (for other programs)" : "App");
+    c_group_row(&win, x, y + C_ROW_H, w, 1, "Size", size);
+    c_group_row(&win, x, y + 2 * C_ROW_H, w, 2, "Goes to", app_dir);
+    snprintf(line, sizeof(line), "%u", head->files);
+    c_group_row(&win, x, y + 3 * C_ROW_H, w, 3, "Files", line);
+    y += 4 * C_ROW_H + 18;
+    if (missing[0]) {
+        snprintf(line, sizeof(line), "Needs first: %s. Install that runtime, then this package.", missing);
+        y += c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, C_RGB(230, 70, 70)) + 8;
+    }
+    if (needed_by[0]) {         /* one short note: the buttons are close below */
+        snprintf(line, sizeof(line), "Installed. %s needs it, so it cannot be removed.", needed_by);
+        c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, c_theme.accent);
+    } else if (installed) {
+        if (installed_version[0]) snprintf(line, sizeof(line), "Version %s is installed already -- it will be replaced.", installed_version);
+        else snprintf(line, sizeof(line), "%s is installed already -- it will be replaced.", head->name);
+        c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, c_theme.accent);
+    }
+    if (installed && !needed_by[0] && c_button(&win, &ui, x, H - 56, 120, 34, "Uninstall", 0)) go_password(1);
+    if (c_button(&win, &ui, W - 24 - 120 - 12 - 100, H - 56, 100, 34, "Cancel", 0)) exit(0);
+    if (!missing[0] && (c_button(&win, &ui, W - 24 - 120, H - 56, 120, 34, installed ? "Reinstall" : "Install", 1) || ui.key == K_ENTER)) {
+        ui.key = 0;
+        go_password(0);
+    }
+}
+
+static void draw_password(int x, int w) {
+    int y = 34;
+    c_text(&win, x, y, need_new_pw ? "Choose a password" : "Your password, please", C_FONT_LARGE, c_theme.text);
+    y += 44;
+    y += c_text_wrap(&win, x, y, w, need_new_pw ?
+        "Colibri only lets programs be installed with the sudo password. There is none yet -- choose one now (you will need it for sudo in the Terminal, too)." :
+        uninstalling ? "Removing a program needs the sudo password." : "Installing a new program needs the sudo password.",
+        C_FONT_NORMAL, c_theme.text_dim) + 20;
+    if (c_password_field(&win, &ui, 1, x, y, w, pw, sizeof(pw), "Password")) {
+        if (need_new_pw) ui.focus = 2; else try_password();
+    }
+    y += 50;
+    if (need_new_pw && c_password_field(&win, &ui, 2, x, y, w, pw2, sizeof(pw2), "Repeat the password")) try_password();
+    if (need_new_pw) y += 50;
+    if (pw_msg[0]) c_text(&win, x, y, pw_msg, C_FONT_NORMAL, C_RGB(230, 70, 70));
+    if (c_button(&win, &ui, W - 24 - 120 - 12 - 100, H - 56, 100, 34, "Back", 0)) { step = S_INTRO; pw[0] = pw2[0] = pw_msg[0] = 0; }
+    if (c_button(&win, &ui, W - 24 - 120, H - 56, 120, 34, uninstalling ? "Remove" : "Install", 1)) try_password();
+}
+
+static void draw_work(int x, int w) {
+    int total = uninstalling ? 1 : (int)head->files + 1, done = uninstalling ? 0 : file_index;
+    c_text(&win, x, 34, uninstalling ? "Removing ..." : "Installing ...", C_FONT_LARGE, c_theme.text);
+    c_text(&win, x, 90, current, C_FONT_NORMAL, c_theme.text_dim);
+    c_round_rect(&win, x, 124, w, 10, 5, c_theme.dark ? C_RGBA(255, 255, 255, 40) : C_RGBA(0, 0, 0, 30));
+    c_round_rect(&win, x, 124, 10 + (w - 10) * done / total, 10, 5, c_theme.accent);
+}
+
+static void draw_done(int x, int w) {
+    char line[200];
+    int cx = x + 30, cy = 64;
+    c_circle(&win, cx, cy, 26, C_RGB(52, 199, 89));
+    for (int t = -2; t <= 2; t++) {                 /* a thick tick */
+        c_line(&win, cx - 12, cy + t, cx - 4, cy + 8 + t, C_RGB(255, 255, 255));
+        c_line(&win, cx - 4, cy + 8 + t, cx + 12, cy - 8 + t, C_RGB(255, 255, 255));
+    }
+    c_text(&win, x, 112, uninstalling ? "Removed" : "Installed", C_FONT_LARGE, c_theme.text);
+    if (uninstalling) snprintf(line, sizeof(line), "%s was removed from this PC.", head->name);
+    else if (runtime) snprintf(line, sizeof(line), "%s %s is ready. Programs that need it can use it now (it is not an app, so it is not in the app list).", head->name, head->version);
+    else snprintf(line, sizeof(line), "%s %s is ready. You find it in All Apps (the dots at the left of the dock); drag it to the dock to keep it there.", head->name, head->version);
+    c_text_wrap(&win, x, 156, w, line, C_FONT_NORMAL, c_theme.text_dim);
+    if (!uninstalling && !runtime && c_button(&win, &ui, W - 24 - 150 - 12 - 100, H - 56, 150, 34, "Open now", 0)) {
+        char p[320];
+        if (c_app_program(app_dir, p, sizeof(p))) c_spawn(p);
+        exit(0);
+    }
+    if (c_button(&win, &ui, W - 24 - 100, H - 56, 100, 34, "Close", 1) || ui.key == K_ENTER) exit(0);
+}
+
+static void draw_problem(int x, int w) {
+    c_circle(&win, x + 30, 64, 26, C_RGB(255, 69, 58));
+    c_round_rect(&win, x + 27, 46, 6, 24, 3, C_RGB(255, 255, 255));
+    c_circle(&win, x + 30, 78, 3, C_RGB(255, 255, 255));
+    c_text(&win, x, 112, "That did not work", C_FONT_LARGE, c_theme.text);
+    c_text_wrap(&win, x, 156, w, problem, C_FONT_NORMAL, c_theme.text_dim);
+    if (c_button(&win, &ui, W - 24 - 100, H - 56, 100, 34, "Close", 1)) exit(0);
+}
+
+static void draw(void) {
+    int x = SIDE + 32, w = W - SIDE - 56;
+    c_fill(&win, 0, 0, W, H, c_theme.background);
+    if (step == S_PROBLEM && !head) { draw_problem(32, W - 64); return; }
+    draw_steps();
+    if (step == S_INTRO) draw_intro(x, w);
+    else if (step == S_PASSWORD) draw_password(x, w);
+    else if (step == S_WORK) draw_work(x, w);
+    else if (step == S_DONE) draw_done(x, w);
+    else draw_problem(x, w);
+}
+
+int main(int argc, char **argv) {
+    CEvent e;
+    char title[80];
+    if (argc < 2) snprintf(problem, sizeof(problem), "Open a .colibri package to install it (double-click it in Files or on the desktop).");
+    if (argc < 2 || load_package(argv[1]) < 0) { step = S_PROBLEM; head = 0; }   /* a broken package: only the problem */
+    if (head) snprintf(title, sizeof(title), "Install %s", head->name);
+    else snprintf(title, sizeof(title), "Installer");
+    if (c_window_open(&win, W, H, title, WINDOW_TRANSPARENT) < 0) return 1;
+    for (;;) {
+        int wait = step == S_WORK ? 0 : -1;
+        if (c_event(&e, wait)) {
+            if (e.type == EV_CLOSE) return 0;
+            c_ui_event(&ui, &e);
+            if (e.type == EV_KEY && e.key == K_ESC && step != S_WORK) return 0;
+        }
+        if (step == S_WORK) work();
+        draw();
+        c_ui_end(&ui);
+        c_present(&win);
+    }
+}

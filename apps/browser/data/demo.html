@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Browser Demo Page</title>
+<style>
+  body { font-family: Inter, sans-serif; margin: 0; color: #202124; background: #f6f8fb; }
+  header { background: linear-gradient(#1aa39a, #0c7f95); background: #128f98; color: white; padding: 28px 40px; }
+  header h1 { margin: 0; font-size: 32px; }
+  header p { margin: 6px 0 0; opacity: .9; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 40px 60px; }
+  .card { background: white; border: 1px solid #dfe3e8; border-radius: 12px; padding: 18px 22px; margin: 18px 0; }
+  .row { display: flex; gap: 16px; }
+  .row .card { flex: 1; margin: 0; }
+  h2 { font-size: 20px; margin: 0 0 10px; }
+  .float { float: right; margin: 0 0 10px 16px; border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #dfe3e8; padding: 6px 10px; text-align: left; }
+  th { background: #eef3f7; }
+  code, pre { font-family: monospace; background: #f1f3f4; border-radius: 4px; }
+  code { padding: 1px 5px; }
+  pre { padding: 10px 14px; }
+  .tag { display: inline-block; background: #e6f4f1; color: #0c7f95; border-radius: 10px; padding: 2px 10px; font-size: 13px; margin-right: 6px; }
+  blockquote { margin: 0; padding: 4px 16px; border-left: 4px solid #128f98; color: #555; font-family: serif; font-size: 18px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hello from the Colibri Browser</h1>
+  <p>This page is on your own computer, so it works even without internet.</p>
+</header>
+<main>
+  <div class="card">
+    <img class="float" src="picture.jpg" width="240" height="150" alt="A small landscape">
+    <h2>Text and pictures</h2>
+    <p>Text wraps around the <b>picture</b> on the right, like in a newspaper. You can make words <i>italic</i>,
+       <u>underlined</u>, <s>crossed out</s> or <mark>marked</mark>, and use <code>code</code> too.
+       Umlauts work: Grüße aus Zürich, Straße, Käse.</p>
+    <p><span class="tag">HTML</span><span class="tag">CSS</span><span class="tag">no JavaScript</span></p>
+  </div>
+
+  <div class="row">
+    <div class="card">
+      <h2>A list</h2>
+      <ul><li>Tabs like in Chrome</li><li>Back and forward</li><li>Bookmarks bar</li></ul>
+    </div>
+    <div class="card">
+      <h2>Numbered</h2>
+      <ol><li>Type an address</li><li>Press Enter</li><li>Read the page</li></ol>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>A table</h2>
+    <table>
+      <tr><th>Planet</th><th>Moons</th><th>Distance to the sun</th></tr>
+      <tr><td>Earth</td><td>1</td><td>150 million km</td></tr>
+      <tr><td>Mars</td><td>2</td><td>228 million km</td></tr>
+      <tr><td>Jupiter</td><td>95</td><td>778 million km</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Links</h2>
+    <p><a href="#form">Jump to the form below</a> &middot; <a href="about:browser">About this browser</a> &middot;
+       <a href="http://info.cern.ch/hypertext/WWW/TheProject.html">The first website ever (1991)</a> &middot;
+       <a href="https://en.wikipedia.org/wiki/Hummingbird" target="_blank">Wikipedia in a new tab</a></p>
+    <blockquote>"The web is for everyone." &ndash; Tim Berners-Lee</blockquote>
+  </div>
+
+  <div class="card" id="form">
+    <h2>Search form</h2>
+    <form action="https://html.duckduckgo.com/html/" method="get">
+      <input type="text" name="q" placeholder="Search for something" size="30">
+      <input type="submit" value="Search">
+    </form>
+    <p><label><input type="checkbox" checked> A checkbox</label> &nbsp;
+       <label><input type="radio" name="r" checked> One</label>
+       <label><input type="radio" name="r"> Two</label> &nbsp;
+       <select><option>First choice</option><option selected>Second choice</option></select></p>
+    <p>Upload a picture: <input type="file" name="picture" accept="image/*"></p>
+    <pre>int main(void) {
+    printf("Hello, Colibri!\n");
+}</pre>
+  </div>
+</main>
+</body>
+</html>

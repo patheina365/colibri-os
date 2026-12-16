@@ -1,0 +1,8 @@
+DejaVu Sans, DejaVu Sans Bold, DejaVu Sans Mono
+https://dejavu-fonts.github.io/
+
+Freie Lizenz (Bitstream-Vera-Lizenz mit DejaVu-Ergänzungen): Die Schriften dürfen
+benutzt, verändert und weitergegeben werden. Verkauft werden dürfen die Schriftdateien
+nicht allein. Veränderte Fassungen dürfen nicht "Bitstream Vera" oder "DejaVu" heißen.
+Colibri OS gibt die Schriften nur als umgewandelte Bilddaten weiter (kern/schrift_daten.h).
+Der vollständige Lizenztext steht unter https://dejavu-fonts.github.io/License.html

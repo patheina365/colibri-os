@@ -1,0 +1,322 @@
+# Was ist neu
+
+Jede Version, die auf den Stick kommt, bekommt hier einen Eintrag.
+Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
+(und auf dem Mac in `releases.nosync/`).
+
+**Die Versionsnummer hat vier Zahlen: A.B.C.D**
+
+- **D** – kleine Änderung. Bei der zehnten springt stattdessen C eins hoch.
+- **C** – mittlere Änderung
+- **B** – große Änderung
+- **A** – geht erst bei der ersten echten Version auf 1
+
+Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
+im Terminal (`version`) und in der Notfall-Konsole.
+
+## 0.4.5.1 — 16.12.2026
+
+Kleine Änderung: Colibri ist öffentlich.
+
+- Die Lizenzen aller fremden Teile (WLAN-Treiber, Intels WLAN-Firmware,
+  Nvidias offener Treiber, QuickJS, BearSSL) liegen jetzt im System:
+  `/system/licenses.txt`.
+- Der WLAN-Treiber nennt in seinen Meldungen keine Ordner vom Bau-Computer mehr.
+- Neue Anleitung auf der Startseite: was Colibri kann, wie man es auf einen
+  Stick bringt und selbst baut.
+
+## 0.4.5.0 — 16.12.2026
+
+Mittlere Änderung: Colibri kann sich jetzt selbst vom USB-Stick updaten.
+
+- Stick mit einer neueren Version einstecken: Colibri merkt es und sagt
+  Bescheid. Einstellungen → General → „Update Colibri...“, Passwort, fertig.
+  Im Terminal: `update` und `sudo update`. Konto, Dateien, Apps und
+  Einstellungen bleiben.
+- Startet man vom Stick und auf der SSD liegt ein älteres Colibri, bietet die
+  Einrichtung „Update Colibri on ...“ an. Das geht auch mit 0.4.4.x.
+- Erst wird jede neue Datei vom Stick gelesen und geprüft, dann geschrieben,
+  der Kernel ganz am Schluss. Nach einem Stromausfall startet das alte Colibri,
+  und das Update läuft beim nächsten Mal zu Ende.
+- Auch normales Speichern ist jetzt sicher gegen Stromausfall: Die alte Fassung
+  einer Datei geht erst weg, wenn die neue ganz geschrieben ist.
+- Die SSD heißt jetzt „Crucial T500“ statt „CT2000T500SSD8“.
+- Ein Stick, der abgezogen und wieder eingesteckt wird, wird wiedererkannt.
+- Nvidias Firmware ist aus Lizenzgründen nicht im Download. Beim Update bleibt
+  die vorhandene erhalten.
+
+## 0.4.4.1 — 15.12.2026
+
+Kleine Änderung.
+
+- Aufgeräumt: Die Teile-Liste eines Laufwerks (GPT) liest Colibri jetzt an
+  einer einzigen Stelle, mit Prüfsummen-Kontrolle. Die Formate von GPT, MBR
+  und FAT32 haben feste Namen statt Zahlen-Abständen. Das ist wichtig, weil
+  Colibri jetzt direkt neben Windows schreibt.
+- Eine beschädigte Teile-Liste zeigt `disks` als beschädigt an, statt sie
+  falsch zu lesen.
+- Einrichten: Fehler und Warnungen nutzen die gemeinsamen Farben.
+
+## 0.4.4.0 — 15.12.2026
+
+Mittlere Änderung.
+
+- **Colibri auf die SSD:** Wenn Colibri vom Stick startet, fragt das
+  Einrichten jetzt „Where should Colibri live?“. Zur Wahl stehen: auf dem
+  Stick bleiben, Linux ersetzen, Windows ersetzen, freien Platz nehmen
+  (mit Schieberegler in GB) oder ein leeres Laufwerk nehmen. Ist kein Platz
+  frei, zeigt es, wie man in Windows Platz macht.
+- Dreimal bestätigen (Continue, „Erase and install“, „Yes, erase it“),
+  danach 10 Sekunden, in denen „Cancel“ alles stoppt.
+- Beim Installieren darf Colibri nur die Teile-Liste und seinen eigenen
+  neuen Teil beschreiben. Alles andere auf der SSD ist gesperrt.
+- Nach dem Neustart trägt sich Colibri ins Startmenü des PCs ein
+  („Colibri“) und startet von der SSD. Dort speichert es auch.
+- SSD und SATA-Festplatten können jetzt schreiben, aber nur in Colibris
+  eigenem Teil.
+- **Behoben:** „Reset This PC“ hat bei vielen Dateien vergessen, einige
+  Dateien auch auf dem Stick zu löschen. Dadurch blieb das alte Konto da.
+- **Behoben:** Ein Text, der nicht ganz in seinen Platz passte, konnte den
+  Kernel hängen lassen.
+
+## 0.4.3.1 — 14.12.2026
+
+Kleine Änderung.
+
+- Größen zeigt Colibri jetzt überall gleich an (`disks`, `df`, Dateien,
+  Startbildschirm). Bei großen Laufwerken steht in `disks` zusätzlich die
+  Größe, wie sie auf der Packung steht.
+- Aufgeräumt: USB, Startbildschirm und Laufwerke benutzen gemeinsame
+  Bausteine statt eigener Kopien.
+
+## 0.4.3.0 — 14.12.2026
+
+Mittlere Änderung.
+
+- **SSDs und Festplatten:** Colibri erkennt jetzt NVMe-SSDs (M.2) und
+  SATA-Laufwerke (Festplatten und SATA-SSDs). Beide Treiber **lesen nur**:
+  Sie schicken nie einen Schreib-, Lösch- oder Formatier-Befehl.
+- Neue Befehle im Terminal:
+  - `disks`: alle Laufwerke (SSD, Festplatte, USB-Stick) mit ihren Teilen
+    (GPT oder MBR), was darin ist (NTFS, FAT32, BitLocker …) und wie viel
+    Platz frei ist.
+  - `disk 0`: ein Laufwerk genau, bei NVMe auch Zustand, Temperatur,
+    Abnutzung und Betriebsstunden.
+  - `sudo disk 0 dump 0`: einen Block als Hex ansehen (nur mit Passwort).
+- Der Geräte-Manager zeigt die SSD/SATA-Treiber als laufend.
+- Gemeinsame Laufwerks-Liste im Kernel: Stick, SSD und Festplatte werden
+  gleich gelesen. Darauf baut später die Installation auf die SSD auf.
+
+## 0.4.2.1 — 14.12.2026
+
+Kleine Änderung.
+
+- **Grafikkarte:** `sudo gpu nvidia screens` stürzte am PC in Nvidias
+  Bildschirm-Teil ab (Colibri hat den Absturz abgefangen). Grund: Colibri gab
+  dem Treiber große Speicherstücke, ohne sie vorher zu leeren. Jetzt sind sie
+  leer, wie es die Schnittstelle verspricht.
+
+## 0.4.2.0 — 14.12.2026
+
+Mittlere Änderung.
+
+- **Grafikkarte, Stufe 3a:** Nvidias Bildschirm-Teil (NVKMS, Open Source, MIT)
+  ist jetzt im Treiber. `sudo gpu nvidia screens` startet die Karte und liest
+  dann aus, welche Buchsen sie hat, welcher Bildschirm dranhängt (Name aus dem
+  EDID), ob er G-Sync/FreeSync kann und welche Auflösungen und Hz er schafft.
+  Es wird nur gelesen: Das Bild bleibt wie bisher.
+- Der Bericht steht wie immer auch in `\COLIBRI\SYSTEM\nvidia-report.txt`.
+
+## 0.4.1.4 — 14.12.2026
+
+Kleine Änderung.
+
+- **Geräte können klingeln (MSI):** Ein Gerät meldet sich jetzt selbst beim Prozessor,
+  statt dass Colibri ständig nachfragt. Kann ein Gerät das nicht oder kommt das
+  Klingeln nicht an, fragt Colibri von selbst nach. Die Grafikkarte benutzt das
+  zuerst (ihr Treiber prüft beim Start, ob das Klingeln ankommt).
+- Aufgeräumt: ein PCI-Baustein im Kern statt vier Kopien der Geräte-Suche.
+
+## 0.4.1.3 — 14.12.2026
+
+Kleine Änderung.
+
+- **Grafikkarte (Stufe 2):** Der Nvidia-Kern bekommt jetzt das echte Datum statt
+  der Zeit seit dem Start. Und die Karte darf selbst aus dem Arbeitsspeicher
+  lesen (dort liegt ihr Start-Code); das wird vorher eingeschaltet, wie bei Linux.
+- „PC zurücksetzen“ löscht jetzt auch das Start-Protokoll und den Nvidia-Bericht.
+- Aufgeräumt: feste Zahlen für die Prozessorkerne haben Namen.
+
+## 0.4.1.2 — 14.12.2026
+
+Kleine Änderung.
+
+- **Langsamer Start:** Die anderen Prozessorkerne liefen beim Start noch in einer
+  Schleife der Firmware, in Speicher, den Colibri schon neu benutzte. Jetzt schlafen
+  sie ab dem ersten Moment, bis Colibri sie weckt.
+- **Start-Protokoll:** `\COLIBRI\SYSTEM\boot-log.txt` hält die ersten 20 Sekunden fest.
+- Aufgeräumt: eine Funktion schreibt im Kern ganze Dateien (statt 9 Kopien).
+
+## 0.4.1.1 — 14.12.2026
+
+Kleine Änderung.
+
+- **DOOM fehlte auf dem Desktop:** Nach einem Update blieben neue Pakete im
+  gemeinsamen Ordner hängen, sobald eins davon schon auf deinem Desktop lag. Jetzt
+  kommen alle an; ein neueres Paket ersetzt das alte, deine eigenen Dateien
+  werden nie überschrieben. Das Update entfernt alte Pakete (z. B. ABSTURZ).
+- **Nvidia-Test:** Der ganze Bericht von `sudo gpu nvidia start` steht zusätzlich in
+  `\COLIBRI\SYSTEM\nvidia-report.txt` auf dem Stick.
+- Aufgeräumt: eine Stelle schreibt das Protokoll, der Ein-Kern-Notschalter ist erklärt.
+
+## 0.4.1.0 — 14.12.2026
+
+Mittlere Änderung.
+
+- **Neustart-Schleife behoben:** Auf echten AMD-PCs startete Colibri direkt nach
+  „Starting the desktop“ immer wieder neu. Schuld war das Wecken der anderen
+  Prozessorkerne. Vorher wird jetzt das Protokoll auf den Stick geschrieben. Liegt
+  `/system/onecore.txt` auf dem Stick, startet Colibri nur mit einem Kern.
+- **Spielmenü PlayBird (Win+G):** Leiste oben, verschiebbare Bausteine für
+  Spielmodus, Leistung (Kerne, Speicher, FPS, Temperatur) und Overlays.
+  Mit der Nadel bleibt ein Wert als Overlay über dem Spiel.
+- **Spielmodus:** Das Spiel bekommt alle Kerne außer einem, Glas und Stromsparen
+  gehen aus, Nachrichten warten. Im Terminal: `gamemode`.
+- Die Windows-Taste allein öffnet das Startmenü beim Loslassen.
+- Linux-Programme mit glibc laufen (Linux Base 1.1).
+- PowerBird speichert sicher; „absturz“ heißt jetzt „crashtest“; viele Teile
+  nutzen jetzt gemeinsame SDK-Bausteine statt eigener Kopien.
+
+## 0.4.0.0 — 14.12.2026
+
+Große Änderung.
+
+- **Mehrere Kerne:** Programme laufen auf allen Kernen des Prozessors.
+  System-Programme bleiben auf Kern 1, schwere Programme bekommen eigene Kerne.
+  Im Stromsparmodus arbeiten nur 2 Kerne. `cores` zeigt, wer wo läuft
+  (`sudo cores off` schaltet es ab, falls etwas hakt)
+- **Birdwatcher** (Task-Manager): Programme sehen und beenden, Leistung pro Kern,
+  Sensoren, Verlauf
+- **Grafikkarte, Stufe 2:** Der Steuer-Prozessor (GSP) von Nvidia-Karten
+  ab Turing (RTX 20xx und neuer) wird gestartet – das ist der erste echte Test am PC
+- **Dock:** Nur Apps, die du selbst hineinziehst; Rechtsklick → Entfernen
+- **Ziehen und Ablegen** zwischen Files, Schreibtisch und Dock
+- **Schreibtisch:** Symbole verschieben, auf Ordner ablegen,
+  Rechtsklick Neu / Umbenennen / Löschen
+- **Zurücksetzen:** neues Fenster mit Katzen-Animation und Lösch-Balken;
+  im Terminal `sudo reset-pc`
+- **DOOM** als Spiel
+- **Java 21** und eine Linux-Grundlage als „Runtimes“ (`runtimes` im Terminal)
+- **Terminal:** `traceroute`, `cores`, `runtimes`, `reset-pc`
+- **PowerBird:** nur markierten Text formatieren, flachere Leiste, Notizen ein/aus
+- Tastatur: Programme merken, wenn eine Taste losgelassen wird (für Spiele)
+- Programme können den Mauszeiger kurz ausblenden
+- Aufgeräumt: viele doppelte Hilfsfunktionen gibt es jetzt nur noch einmal im SDK
+- `tools/flash.py`: Colibri vom Mac oder Linux aus auf einen Stick spielen
+
+## 0.3.0.2 — 12.12.2026
+
+Kleine Änderung.
+
+- Dateien, die lose im Dokumente-Ordner des Sticks liegen (z. B. die Office-Apps),
+  sind gleich nach der Einrichtung in den Dokumenten des ersten Benutzers,
+  nicht erst nach dem nächsten Start
+
+## 0.3.0.1 — 12.12.2026
+
+Kleine Änderung.
+
+- Einrichtung, „Where Are You?“: Die Städteliste lässt sich frei scrollen
+  (sie springt nicht mehr zur gewählten Stadt zurück), mit Scrollbalken
+- Gewählte Stadt: ganz farbig mit Haken; Stadt unter der Maus: nur ein heller Rahmen
+
+## 0.3.0.0 — 12.12.2026
+
+Große Änderung: mehrere Benutzer und Befehle als eigene Programme.
+
+**Mehrere Benutzer**
+- Jeder hat eigene Ordner (Dokumente, Schreibtisch, Downloads in `/users/<Name>`),
+  fremde Ordner nur mit sudo
+- Rechte pro Benutzer: sudo (Administrator) und Anmelden (aus = Konto abgeschaltet)
+- Sperrbildschirm: alle Personen in einer Reihe, Klick oder Pfeiltasten
+- Einstellungen → Users: anlegen, Rechte, Passwort, löschen
+- Terminal: `users`, `whoami`, `useradd`, `usermod`, `userdel`, `passwd`
+- Notfall-Konsole: `users`; `check`, `ps` und der Absturzbericht zeigen,
+  welcher Benutzer das Programm gestartet hat
+- Ältere Sticks: Passwort und Dateien werden automatisch der erste Benutzer
+
+**Befehle als eigene Programme**
+- 27 Befehle liegen in `/system/bin` (ls, cat, rm, cp, mv, grep, sort, tree, sudo …)
+- Echte Pipes zwischen Programmen, `>` in Dateien, `&&` prüft richtig
+- Strg+C bricht ab, Strg+D beendet die Eingabe
+- sudo ist ein eigenes Programm: das Recht bekommt nur der eine Befehl,
+  das Passwort gilt 5 Minuten pro Terminal-Fenster, `sudo -k` vergisst es
+
+**PC zurücksetzen**
+- Einstellungen → General → „Reset This PC…“ und `reset everything`
+  in der Notfall-Konsole: alles Persönliche weg, Colibri bleibt
+
+## 0.2.0.0 — 12.12.2026
+
+Große Änderung. Im Stick-Download ist nur noch das System; PowerBird,
+PageBird und CountBird liegen als eigene Dateien beim Release.
+
+**Einrichtung neu**
+- Passwortfelder mit Auge, Stärke-Balken statt „zu einfach“-Warnung
+- Ohne Passwort weiter nur nach Rückfrage auf dem Knopf
+- Nur die Stadt wählen; Zeitzone und Sommerzeit rechnet Colibri aus
+- Uhrzeit aus dem Internet (ohne Internet: Tag/Stunde/Minute einstellen)
+- Tastatur und Maus: klarere Seiten, nur Back / Skip / Continue
+- Abschluss-Animation mit fliegendem Kolibri
+
+**Sicherheit**
+- Falsche Passwörter: ab dem 3. Wartezeit (1, 5, 10, 20, 60 Minuten …),
+  nach 10 gesperrt, dann nur noch 3 Versuche in der Notfall-Konsole
+- Sperrbildschirm mit Countdown und Aus-Knopf (Ausschalten / Neustart)
+- Notfall-Konsole fragt nach dem Passwort und kann mehr
+
+**Crash-Schutz**
+- Genauer Absturzbericht auf dem Stick (Programm, Stelle, Protokoll)
+- Bunter toter Vogel bei Hardware-Fehlern, grauer bei Software-Fehlern
+- Aufpasser-Uhr: hängt Colibri, startet der PC neu
+- Selbsttests für Speicher, Grafik und Prozessor, Fehler-Simulator
+
+**System**
+- Geräte-Manager startet jetzt die Treiber selbst
+- Prozessor-Temperatur (Einstellungen → Devices, Terminal `sensors`),
+  Warnung, wenn er zu heiß wird
+- Hintergrundbild füllt den ganzen Bildschirm
+- Echtes Vollbild (grüner Knopf oder F11)
+- Glatte Fensterknöpfe, Stromsparmodus (Einstellungen → Battery & Power)
+- Terminal: viel mehr Befehle, `|`, `>`, Verlauf, Tab-Ergänzung, `version`
+
+**Apps**
+- PageBird: weiches Scrollen, Menüs blenden ein, Wortzähler
+- CountBird: Ausfüllkästchen wie in Excel
+- Fehler behoben: schräge Linien konnten Programme einfrieren
+
+## 0.1.0.0 — 12.12.2026
+
+(Damals noch als „v0.1.0“, mit drei Zahlen.)
+
+Erste Version in der Versionsverwaltung. Alles, was bis heute gebaut wurde:
+
+- eigener 64-Bit-Kernel, startet per UEFI vom USB-Stick
+- Fenster mit Glas-Look, Dock, Menüleiste oben, Mitteilungen oben rechts
+- Einrichtung mit Look-Auswahl, WLAN und Tastatur-/Maus-Prüfung
+- Sperrbildschirm mit Entsperr-Animation
+- Terminal mit sudo, `kill` per Name, `hardware`, `ping`, `curl`, `wifi`
+- Kabel-Netzwerk und WLAN (Intel AX210, aus OpenBSD übernommen)
+- Browser mit HTML, CSS und ersten JavaScript-Teilen
+- Geräte-Manager (Einstellungen → Devices)
+- Mini-OS für Abstürze (F8 / `repair`)
+- Nvidia-Treiber Stufe 1 (Karte wird erkannt)
+- Office-Apps PowerBird, PageBird, CountBird zum Herunterladen
+
+## Ältere Stände (vor 0.1.0)
+
+Bevor es die Versionsverwaltung gab, wurde jeder Build überschrieben.
+Gerettet wurden die Testbuilds aus der Testmaschine (11.12. 17:43 bis
+12.12. 03:50) und die Vorgänger-Systeme TB-32, TBOS 0.1 und TOOBAD-OS PC.
+Sie liegen nur im privaten Archiv. Bildschirmfotos aus der Entwicklung:
+`docs/bilder/`.

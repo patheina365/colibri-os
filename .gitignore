@@ -1,0 +1,19 @@
+# Git data, kept apart so that a synced folder leaves it alone
+.git.nosync/
+
+# Built output (versions are kept as ZIPs under Releases instead)
+build.nosync/
+output/
+releases.nosync/
+webseite/
+Colibri-SDK.zip
+*.ppm
+
+# Foreign source code (Nvidia, OpenBSD, QuickJS ...), downloaded again when needed
+extern.nosync/
+
+# Mac and editor clutter
+.DS_Store
+._*
+__pycache__/
+*.pyc

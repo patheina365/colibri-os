@@ -1,0 +1,331 @@
+/* Colibri OS -- printf and files (stdio) */
+#include <stdint.h>
+#include <stdarg.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <ctype.h>
+#include <errno.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include "colibri.h"
+
+struct CFile { int fd, error, eof, unget; int rpos, rlen; char rbuf[512]; };   /* rbuf: read ahead (one read for many fgetc) */
+static FILE std_in = {0, 0, 0, -1}, std_out = {1, 0, 0, -1}, std_err = {2, 0, 0, -1};
+FILE *stdin = &std_in, *stdout = &std_out, *stderr = &std_err;
+
+/* stdout is collected and written in one piece: per line on a screen (the
+   Terminal, the system log), in 4 KB pieces into a pipe or a file -- a
+   command printing 1000 lines then needs a few calls, not 1000. */
+static char so_buf[4096];
+static int so_n, so_mode = -1;          /* -1 = not looked yet, 0 = in pieces, 1 = per line */
+static void so_flush(void) {
+    if (so_n) write(1, so_buf, so_n);
+    so_n = 0;
+}
+static ssize_t put_bytes(FILE *d, const void *p, size_t n) {
+    if (d != stdout) return write(d->fd, p, n);
+    if (so_mode < 0) {
+        struct stat s;
+        so_mode = !(fstat(1, &s) == 0 && (S_ISFIFO(s.st_mode) || S_ISREG(s.st_mode)));
+    }
+    if (so_n + n > sizeof(so_buf)) so_flush();
+    if (n > sizeof(so_buf)) return write(1, p, n);
+    memcpy(so_buf + so_n, p, n);
+    so_n += n;
+    if (so_mode == 1 && memchr(p, '\n', n)) so_flush();
+    return n;
+}
+
+/* --- Formatting ---------------------------------------------------------- */
+typedef struct { char *dst; size_t max, n; FILE *f; char buf[256]; int bn; } Out;
+
+static void put(Out *o, char c) {
+    if (o->f) {
+        o->buf[o->bn++] = c;
+        if (o->bn == sizeof(o->buf)) { put_bytes(o->f, o->buf, o->bn); o->bn = 0; }
+    } else if (o->n + 1 < o->max) o->dst[o->n] = c;
+    o->n++;
+}
+
+static void put_int(Out *o, unsigned long long w, int base, int upper, int neg, int width, int prec,
+                    int left, int zero, int plus) {
+    char t[32];
+    int n = 0, i, len;
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    if (w == 0 && prec != 0) t[n++] = '0';
+    while (w) { t[n++] = digits[w % base]; w /= base; }
+    while (n < prec) t[n++] = '0';
+    len = n + (neg || plus);
+    if (!left && !zero) for (i = len; i < width; i++) put(o, ' ');
+    if (neg) put(o, '-');
+    else if (plus) put(o, '+');
+    if (!left && zero) for (i = len; i < width; i++) put(o, '0');
+    while (n) put(o, t[--n]);
+    if (left) for (i = len; i < width; i++) put(o, ' ');
+}
+
+static void put_float(Out *o, double w, int prec, int width, int left, int plus, int compact) {
+    char t[64];
+    int n = 0, i, neg = 0;
+    unsigned long long whole;
+    double frac;
+    if (prec < 0) prec = 6;
+    if (prec > 17) prec = 17;
+    if (w != w) { const char *s = "nan"; while (*s) put(o, *s++); return; }
+    if (w < 0) { neg = 1; w = -w; }
+    if (w > 1e18) { const char *s = neg ? "-big" : "big"; while (*s) put(o, *s++); return; }
+    {
+        double r = 0.5;
+        for (i = 0; i < prec; i++) r /= 10;
+        w += r;
+    }
+    whole = (unsigned long long)w;
+    frac = w - (double)whole;
+    do { t[n++] = '0' + whole % 10; whole /= 10; } while (whole);
+    {
+        char frac_digits[20];
+        int k = 0;
+        for (i = 0; i < prec; i++) { frac *= 10; int d = (int)frac; frac_digits[k++] = '0' + d; frac -= d; }
+        if (compact) while (k > 0 && frac_digits[k - 1] == '0') k--;
+        {
+            int len = n + (k ? k + 1 : 0) + (neg || plus);
+            if (!left) for (i = len; i < width; i++) put(o, ' ');
+            if (neg) put(o, '-');
+            else if (plus) put(o, '+');
+            while (n) put(o, t[--n]);
+            if (k) { put(o, '.'); for (i = 0; i < k; i++) put(o, frac_digits[i]); }
+            if (left) for (i = len; i < width; i++) put(o, ' ');
+        }
+    }
+}
+
+static int format(Out *o, const char *f, va_list va) {
+    for (; *f; f++) {
+        int left = 0, zero = 0, plus = 0, width = 0, prec = -1, longs = 0;
+        if (*f != '%') { put(o, *f); continue; }
+        f++;
+        for (;; f++) {
+            if (*f == '-') left = 1;
+            else if (*f == '0') zero = 1;
+            else if (*f == '+') plus = 1;
+            else if (*f == ' ' || *f == '#') ;
+            else break;
+        }
+        if (*f == '*') { width = va_arg(va, int); f++; if (width < 0) { left = 1; width = -width; } }
+        else while (isdigit((unsigned char)*f)) width = width * 10 + (*f++ - '0');
+        if (*f == '.') {
+            f++;
+            prec = 0;
+            if (*f == '*') { prec = va_arg(va, int); f++; }
+            else while (isdigit((unsigned char)*f)) prec = prec * 10 + (*f++ - '0');
+        }
+        while (*f == 'l' || *f == 'h' || *f == 'z' || *f == 'j' || *f == 't' || *f == 'L') { if (*f == 'l' || *f == 'z' || *f == 'j' || *f == 't') longs++; f++; }
+        switch (*f) {
+        case 'd': case 'i': {
+            long long v = longs ? va_arg(va, long long) : va_arg(va, int);
+            put_int(o, v < 0 ? -(unsigned long long)v : (unsigned long long)v, 10, 0, v < 0, width, prec, left, zero, plus);
+            break;
+        }
+        case 'u': case 'x': case 'X': case 'o': {
+            unsigned long long v = longs ? va_arg(va, unsigned long long) : va_arg(va, unsigned);
+            put_int(o, v, *f == 'u' ? 10 : *f == 'o' ? 8 : 16, *f == 'X', 0, width, prec, left, zero, 0);
+            break;
+        }
+        case 'p':
+            put(o, '0'); put(o, 'x');
+            put_int(o, (uintptr_t)va_arg(va, void *), 16, 0, 0, 0, -1, 0, 0, 0);
+            break;
+        case 'c': put(o, (char)va_arg(va, int)); break;
+        case 's': {
+            const char *s = va_arg(va, const char *);
+            int n, i;
+            if (!s) s = "(null)";
+            n = (int)strlen(s);
+            if (prec >= 0 && n > prec) n = prec;
+            if (!left) for (i = n; i < width; i++) put(o, ' ');
+            for (i = 0; i < n; i++) put(o, s[i]);
+            if (left) for (i = n; i < width; i++) put(o, ' ');
+            break;
+        }
+        case 'f': case 'F': put_float(o, va_arg(va, double), prec, width, left, plus, 0); break;
+        case 'g': case 'G': case 'e': put_float(o, va_arg(va, double), prec < 0 ? 6 : prec, width, left, plus, 1); break;
+        case '%': put(o, '%'); break;
+        case 0: f--; break;
+        default: put(o, '%'); put(o, *f); break;
+        }
+    }
+    return (int)o->n;
+}
+
+int vsnprintf(char *s, size_t max, const char *f, va_list va) {
+    Out o;
+    memset(&o, 0, sizeof(o));
+    o.dst = s;
+    o.max = max;
+    format(&o, f, va);
+    if (max) s[o.n < max ? o.n : max - 1] = 0;
+    return (int)o.n;
+}
+int vsprintf(char *s, const char *f, va_list va) { return vsnprintf(s, (size_t)-1 / 2, f, va); }
+int snprintf(char *s, size_t m, const char *f, ...) {
+    va_list va; int n;
+    va_start(va, f); n = vsnprintf(s, m, f, va); va_end(va);
+    return n;
+}
+int sprintf(char *s, const char *f, ...) {
+    va_list va; int n;
+    va_start(va, f); n = vsprintf(s, f, va); va_end(va);
+    return n;
+}
+int vfprintf(FILE *d, const char *f, va_list va) {
+    Out o;
+    memset(&o, 0, sizeof(o));
+    o.f = d;
+    format(&o, f, va);
+    if (o.bn) put_bytes(d, o.buf, o.bn);
+    return (int)o.n;
+}
+int fprintf(FILE *d, const char *f, ...) {
+    va_list va; int n;
+    va_start(va, f); n = vfprintf(d, f, va); va_end(va);
+    return n;
+}
+int vprintf(const char *f, va_list va) { return vfprintf(stdout, f, va); }
+int printf(const char *f, ...) {
+    va_list va; int n;
+    va_start(va, f); n = vfprintf(stdout, f, va); va_end(va);
+    return n;
+}
+
+/* sscanf: %d %u %x %f %lf %s %c -- enough for numbers and words */
+int sscanf(const char *s, const char *f, ...) {
+    va_list va;
+    int n = 0;
+    va_start(va, f);
+    for (; *f; f++) {
+        int longs = 0;
+        if (isspace((unsigned char)*f)) { while (isspace((unsigned char)*s)) s++; continue; }
+        if (*f != '%') { if (*s != *f) break; s++; continue; }
+        f++;
+        while (*f == 'l') { longs++; f++; }
+        if (*f != 'c') while (isspace((unsigned char)*s)) s++;
+        if (!*s) break;
+        if (*f == 'd' || *f == 'u' || *f == 'x' || *f == 'i') {
+            char *e;
+            long long v = strtoll(s, &e, *f == 'x' ? 16 : 10);
+            if (e == s) break;
+            if (longs) *va_arg(va, long long *) = v;
+            else *va_arg(va, int *) = (int)v;
+            s = e; n++;
+        } else if (*f == 'f' || *f == 'g' || *f == 'e') {
+            char *e;
+            double v = strtod(s, &e);
+            if (e == s) break;
+            if (longs) *va_arg(va, double *) = v;
+            else *va_arg(va, float *) = (float)v;
+            s = e; n++;
+        } else if (*f == 's') {
+            char *dst = va_arg(va, char *);
+            while (*s && !isspace((unsigned char)*s)) *dst++ = *s++;
+            *dst = 0; n++;
+        } else if (*f == 'c') {
+            *va_arg(va, char *) = *s++; n++;
+        } else break;
+    }
+    va_end(va);
+    return n;
+}
+
+/* --- Files --------------------------------------------------------------- */
+FILE *fopen(const char *p, const char *m) {
+    int flags = O_RDONLY, fd;
+    FILE *d;
+    if (m[0] == 'w') flags = O_WRONLY | O_CREAT | O_TRUNC;
+    else if (m[0] == 'a') flags = O_WRONLY | O_CREAT | O_APPEND;
+    if (strchr(m, '+')) flags = (flags & ~3) | O_RDWR;
+    fd = open(p, flags);
+    if (fd < 0) return 0;
+    d = calloc(1, sizeof(FILE));
+    if (!d) { close(fd); return 0; }
+    d->fd = fd;
+    d->unget = -1;
+    return d;
+}
+int fclose(FILE *d) {
+    if (!d || d->fd < 3) return 0;
+    close(d->fd);
+    free(d);
+    return 0;
+}
+size_t fread(void *p, size_t size, size_t n, FILE *d) {
+    size_t total = size * n, got = 0;
+    if (!total) return 0;
+    if (d->unget >= 0) { *(char *)p = (char)d->unget; d->unget = -1; got = 1; }
+    while (got < total && d->rpos < d->rlen) {             /* first what was read ahead */
+        size_t k = d->rlen - d->rpos;
+        if (k > total - got) k = total - got;
+        memcpy((char *)p + got, d->rbuf + d->rpos, k);
+        d->rpos += k;
+        got += k;
+    }
+    while (got < total && total - got < sizeof(d->rbuf)) {  /* small reads: fill the read-ahead */
+        ssize_t r = read(d->fd, d->rbuf, sizeof(d->rbuf));
+        size_t k;
+        if (r < 0) { d->error = 1; return got / size; }
+        if (r == 0) { d->eof = 1; return got / size; }
+        d->rpos = 0;
+        d->rlen = (int)r;
+        k = (size_t)r < total - got ? (size_t)r : total - got;
+        memcpy((char *)p + got, d->rbuf, k);
+        d->rpos = (int)k;
+        got += k;
+        if (d->fd == 0) break;                              /* stdin: give what came (a typed line), do not wait for more */
+    }
+    while (got < total) {
+        ssize_t r = read(d->fd, (char *)p + got, total - got);
+        if (r < 0) { d->error = 1; break; }
+        if (r == 0) { d->eof = 1; break; }
+        got += r;
+    }
+    return got / size;
+}
+size_t fwrite(const void *p, size_t size, size_t n, FILE *d) {
+    ssize_t r = put_bytes(d, p, size * n);
+    if (r < 0) { d->error = 1; return 0; }
+    return size ? (size_t)r / size : 0;
+}
+int fgetc(FILE *d) {
+    unsigned char c;
+    return fread(&c, 1, 1, d) == 1 ? c : EOF;
+}
+int getc(FILE *d) { return fgetc(d); }
+int getchar(void) { return fgetc(stdin); }
+int ungetc(int c, FILE *d) { d->unget = c; d->eof = 0; return c; }
+char *fgets(char *s, int n, FILE *d) {
+    int i = 0, c = 0;
+    while (i < n - 1 && (c = fgetc(d)) != EOF) {
+        s[i++] = (char)c;
+        if (c == '\n') break;
+    }
+    if (i == 0 && c == EOF) return 0;
+    s[i] = 0;
+    return s;
+}
+int fputc(int c, FILE *d) { char b = (char)c; return fwrite(&b, 1, 1, d) == 1 ? c : EOF; }
+int putc(int c, FILE *d) { return fputc(c, d); }
+int putchar(int c) { return fputc(c, stdout); }
+int fputs(const char *s, FILE *d) { return fwrite(s, 1, strlen(s), d) ? 0 : EOF; }
+int puts(const char *s) { fputs(s, stdout); return fputc('\n', stdout); }
+int fseek(FILE *d, long o, int w) {
+    if (w == SEEK_CUR) o -= d->rlen - d->rpos;             /* the read-ahead is not read yet */
+    d->eof = 0; d->unget = -1; d->rpos = d->rlen = 0;
+    return lseek(d->fd, o, w) < 0 ? -1 : 0;
+}
+long ftell(FILE *d) { return lseek(d->fd, 0, SEEK_CUR) - (d->rlen - d->rpos); }
+void rewind(FILE *d) { fseek(d, 0, SEEK_SET); }
+int feof(FILE *d) { return d->eof; }
+int ferror(FILE *d) { return d->error; }
+int fflush(FILE *d) { if (!d || d == stdout) so_flush(); return 0; }
+void perror(const char *s) { fprintf(stderr, "%s: %s\n", s ? s : "", strerror(errno)); }

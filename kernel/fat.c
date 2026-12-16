@@ -1,0 +1,1011 @@
+/* Colibri OS -- saving to the stick (FAT32).
+
+   At start all files are copied from \COLIBRI on the stick into memory
+   (boot.c, files.c). Programs change them there. This file writes every
+   change back to the stick, a moment later, through our own USB driver:
+
+     - only a stick that has a COLIBRI folder at the top is ever written to
+     - only things inside that COLIBRI folder are touched
+     - long file names (like Windows and macOS write them) are understood
+
+   A FAT32 stick in short: the disk is cut into "clusters" (a few KB each).
+   A big table (the FAT) says for every cluster which cluster comes next in
+   the same file. Folders are files full of 32-byte entries: name, first
+   cluster, size. */
+#include "kernel.h"
+
+/* An open FAT32 part. Normally the one Colibri saves to ("home"); the installer and the
+   updater open a second one for a while: vol_use() puts one aside and takes the other. */
+typedef struct {
+    int disk;                          /* the drive (disk.c list), -1 = none */
+    u64 part, blocks;                  /* where the part begins (block), how big it is */
+    u32 bps, spc, cluster_bytes;       /* bytes per sector, sectors per cluster */
+    u32 fat_start, fat_size, nfats, data_start, clusters, root_cluster, fsinfo;
+    u32 base;                          /* first cluster of the folder all paths start in (\COLIBRI) */
+    u32 free_hint;
+    u32 free_count;                    /* free clusters as FSInfo says (0xFFFFFFFF = unknown) */
+    int free_changed;
+} Volume;
+static Volume vol = {.disk = -1, .free_hint = 2, .free_count = 0xFFFFFFFF};
+static u8 *sector_buf;                 /* one page for small jobs */
+
+/* --- Blocks ----------------------------------------------------------------- */
+static int rd(u64 sector, u32 count, void *buf) { return drive_read(vol.disk, vol.part + sector, count, buf); }
+static int wr(u64 sector, u32 count, const void *buf) { return drive_write(vol.disk, vol.part + sector, count, buf); }
+static u64 cluster_sector(u32 c) { return vol.data_start + (u64)(c - 2) * vol.spc; }
+
+/* --- The table (FAT), with a 32 KB window kept in memory ------------------------ */
+#define WIN_SECTORS 64
+static u8 *win;
+static u32 win_first = 0xFFFFFFFF;
+static int win_dirty;
+
+static int win_flush(void) {
+    if (!win_dirty) return 0;
+    for (u32 f = 0; f < vol.nfats; f++) {               /* every copy of the table */
+        u32 n = WIN_SECTORS;
+        if (win_first + n > vol.fat_size) n = vol.fat_size - win_first;
+        if (wr(vol.fat_start + f * vol.fat_size + win_first, n, win) < 0) return -1;
+    }
+    win_dirty = 0;
+    return 0;
+}
+
+static u32 *fat_entry(u32 c) {
+    u32 sector = c * 4 / vol.bps, first = sector - sector % WIN_SECTORS;
+    if (first != win_first) {
+        u32 n = WIN_SECTORS;
+        if (win_flush() < 0) return 0;
+        if (first + n > vol.fat_size) n = vol.fat_size - first;
+        if (rd(vol.fat_start + first, n, win) < 0) { win_first = 0xFFFFFFFF; return 0; }
+        win_first = first;
+    }
+    return (u32 *)(win + (u64)(sector - first) * vol.bps + (c * 4) % vol.bps);
+}
+
+static u32 fat_get(u32 c) {
+    u32 *e = c >= 2 && c < vol.clusters + 2 ? fat_entry(c) : 0;
+    return e ? *e & 0x0FFFFFFF : 0x0FFFFFFF;
+}
+
+static void fat_set(u32 c, u32 v) {
+    u32 *e = c >= 2 && c < vol.clusters + 2 ? fat_entry(c) : 0;
+    if (!e) return;
+    *e = (*e & 0xF0000000) | (v & 0x0FFFFFFF);
+    win_dirty = 1;
+}
+
+static int is_end(u32 c) { return c < 2 || c >= 0x0FFFFFF8; }
+
+static void chain_free(u32 c) {
+    for (int guard = 0; !is_end(c) && guard < 4000000; guard++) {
+        u32 next = fat_get(c);
+        fat_set(c, 0);
+        if (c < vol.free_hint) vol.free_hint = c;
+        if (vol.free_count != 0xFFFFFFFF) { vol.free_count++; vol.free_changed = 1; }
+        c = next;
+    }
+}
+
+/* keep the free-space note in the FSInfo sector right (other systems trust it) */
+static int fsinfo_ok(void) {
+    const FsInfo *fi = (const FsInfo *)sector_buf;
+    return vol.fsinfo && vol.fsinfo < 0xFFFF && rd(vol.fsinfo, 1, sector_buf) == 0 && !memcmp(fi->lead, "RRaA", 4) &&
+           !memcmp(fi->sig, "rrAa", 4);
+}
+static void fsinfo_save(void) {
+    if (!vol.free_changed || !fsinfo_ok()) return;
+    ((FsInfo *)sector_buf)->free_count = vol.free_count;
+    ((FsInfo *)sector_buf)->next_free = vol.free_hint;
+    if (wr(vol.fsinfo, 1, sector_buf) == 0) vol.free_changed = 0;
+}
+
+static u32 cluster_alloc(u32 after) {
+    for (u32 i = 0; i < vol.clusters; i++) {
+        u32 c = vol.free_hint + i;
+        if (c >= vol.clusters + 2) c -= vol.clusters;
+        if (fat_get(c) == 0) {
+            fat_set(c, 0x0FFFFFFF);
+            if (after) fat_set(after, c);
+            vol.free_hint = c + 1 >= vol.clusters + 2 ? 2 : c + 1;
+            if (vol.free_count != 0xFFFFFFFF && vol.free_count) { vol.free_count--; vol.free_changed = 1; }
+            return c;
+        }
+    }
+    klog("Stick: full");
+    return 0;
+}
+
+/* --- Folders --------------------------------------------------------------------- */
+typedef struct {
+    u32 first;                         /* first cluster */
+    u32 list[512];                     /* its clusters */
+    int count;
+    u8 *buf;                           /* all entries */
+    u64 bytes;
+} Dir;
+
+static void dir_free(Dir *d) { if (d->buf) pages_free((u64)d->buf, (d->bytes + PAGE_SIZE - 1) / PAGE_SIZE); d->buf = 0; }
+
+static int dir_load(Dir *d, u32 first) {
+    u32 c = first;
+    memset(d, 0, sizeof(*d));
+    d->first = first;
+    while (!is_end(c) && d->count < 512) { d->list[d->count++] = c; c = fat_get(c); }
+    d->bytes = (u64)d->count * vol.cluster_bytes;
+    d->buf = (u8 *)pages_alloc((d->bytes + PAGE_SIZE - 1) / PAGE_SIZE);
+    if (!d->buf) return -1;
+    for (int i = 0; i < d->count; i++)
+        if (rd(cluster_sector(d->list[i]), vol.spc, d->buf + (u64)i * vol.cluster_bytes) < 0) { dir_free(d); return -1; }
+    return 0;
+}
+
+static int dir_save_at(Dir *d, int entry) {          /* write the cluster holding this entry */
+    int i = (int)((u64)entry * 32 / vol.cluster_bytes);
+    return wr(cluster_sector(d->list[i]), vol.spc, d->buf + (u64)i * vol.cluster_bytes);
+}
+
+/* the folder needs more room: one more cluster, empty */
+static int dir_grow(Dir *d) {
+    u32 c;
+    u8 *nb;
+    if (d->count >= 512) return -1;
+    c = cluster_alloc(d->list[d->count - 1]);
+    if (!c) return -1;
+    nb = (u8 *)pages_alloc((d->bytes + vol.cluster_bytes + PAGE_SIZE - 1) / PAGE_SIZE);
+    if (!nb) return -1;
+    memcpy(nb, d->buf, d->bytes);
+    memset(nb + d->bytes, 0, vol.cluster_bytes);
+    dir_free(d);
+    d->buf = nb;
+    d->list[d->count++] = c;
+    d->bytes += vol.cluster_bytes;
+    return wr(cluster_sector(c), vol.spc, d->buf + d->bytes - vol.cluster_bytes);
+}
+
+/* name compare, case does not matter (like on the stick) */
+static int same_name(const char *a, const char *b) {
+    for (;; a++, b++) {
+        char x = *a, y = *b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+
+/* long name piece (UCS-2) -> UTF-8, the same way boot.c reads names */
+static int put_char(char *out, int n, u16 c) {
+    if (n > 250) return n;
+    if (c < 0x80) out[n++] = (char)c;
+    else if (c < 0x800) { out[n++] = (char)(0xC0 | (c >> 6)); out[n++] = (char)(0x80 | (c & 63)); }
+    else out[n++] = '_';
+    return n;
+}
+
+static u8 short_sum(const u8 *n) {
+    u8 s = 0;
+    for (int i = 0; i < 11; i++) s = (u8)(((s & 1) << 7) + (s >> 1) + n[i]);
+    return s;
+}
+
+typedef struct { int entry, first_slot; u32 cluster, size; int is_dir; } Found;
+
+/* look for a name in a loaded folder */
+static int dir_find(Dir *d, const char *name, Found *f) {
+    u16 lfn[260];
+    int lfn_ok = 0, lfn_start = -1;
+    u8 lfn_sum = 0;
+    int n = (int)(d->bytes / 32);
+    for (int i = 0; i < n; i++) {
+        u8 *e = d->buf + i * 32;
+        char got[256];
+        int k = 0;
+        if (e[0] == 0) break;
+        if (e[0] == 0xE5) { lfn_ok = 0; continue; }
+        if (e[11] == 0x0F) {                          /* a piece of a long name */
+            int ord = e[0] & 0x1F;
+            static const int pos[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+            if (e[0] & 0x40) { memset(lfn, 0, sizeof(lfn)); lfn_ok = 1; lfn_start = i; lfn_sum = e[13]; }
+            if (!lfn_ok || ord < 1 || ord > 20 || e[13] != lfn_sum) { lfn_ok = 0; continue; }
+            for (int j = 0; j < 13; j++) lfn[(ord - 1) * 13 + j] = (u16)(e[pos[j]] | e[pos[j] + 1] << 8);
+            continue;
+        }
+        if (e[11] & 0x08) { lfn_ok = 0; continue; }   /* the stick's name */
+        if (lfn_ok && short_sum(e) == lfn_sum) {
+            for (int j = 0; j < 259 && lfn[j] && lfn[j] != 0xFFFF; j++) k = put_char(got, k, lfn[j]);
+        } else {
+            for (int j = 0; j < 8 && e[j] != ' '; j++) got[k++] = (char)e[j];
+            if (e[8] != ' ') { got[k++] = '.'; for (int j = 8; j < 11 && e[j] != ' '; j++) got[k++] = (char)e[j]; }
+            lfn_start = i;
+        }
+        got[k] = 0;
+        if (!lfn_ok || short_sum(e) != lfn_sum) lfn_start = i;
+        lfn_ok = 0;
+        if (same_name(got, name)) {
+            f->entry = i;
+            f->first_slot = lfn_start;
+            f->cluster = (u32)(e[20] | e[21] << 8) << 16 | (u32)(e[26] | e[27] << 8);
+            f->size = *(u32 *)(e + 28);
+            f->is_dir = (e[11] & 0x10) != 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void fat_time(u16 *date, u16 *time) {
+    Time t;
+    clock_read(&t);
+    *date = (u16)(((t.year - 1980) << 9) | (t.month << 5) | t.day);
+    *time = (u16)((t.hour << 11) | (t.minute << 5) | (t.second / 2));
+}
+
+/* a short 8.3 name nobody in this folder uses yet, like NOTES~1.TXT */
+static void make_short(Dir *d, const char *name, u8 *out) {
+    const char *dot = 0;
+    char base[8];
+    int bn = 0;
+    for (const char *p = name; *p; p++) if (*p == '.') dot = p;
+    if (dot == name) dot = 0;
+    for (const char *p = name; *p && p != dot && bn < 6; p++) {
+        char c = *p;
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') base[bn++] = c;
+    }
+    if (!bn) base[bn++] = 'F';
+    for (int num = 1; num < 1000000; num++) {
+        char digits[8];
+        int dn = 0, len, taken = 0;
+        for (int v = num; v; v /= 10) digits[dn++] = (char)('0' + v % 10);
+        memset(out, ' ', 11);
+        len = bn;
+        if (len + 1 + dn > 8) len = 8 - 1 - dn;
+        memcpy(out, base, len);
+        out[len] = '~';
+        for (int j = 0; j < dn; j++) out[len + 1 + j] = (u8)digits[dn - 1 - j];
+        if (dot) {
+            int en = 0;
+            for (const char *p = dot + 1; *p && en < 3; p++) {
+                char c = *p;
+                if (c >= 'a' && c <= 'z') c -= 32;
+                if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out[8 + en++] = (u8)c;
+            }
+        }
+        for (int i = 0; i < (int)(d->bytes / 32); i++) {
+            u8 *e = d->buf + i * 32;
+            if (e[0] == 0) break;
+            if (e[0] != 0xE5 && e[11] != 0x0F && !memcmp(e, out, 11)) { taken = 1; break; }
+        }
+        if (!taken) return;
+    }
+}
+
+/* UTF-8 -> UCS-2 for long names */
+static int to_ucs2(const char *s, u16 *out, int max) {
+    int n = 0;
+    const u8 *p = (const u8 *)s;
+    while (*p && n < max) {
+        if (*p < 0x80) out[n++] = *p++;
+        else if ((*p & 0xE0) == 0xC0 && p[1]) { out[n++] = (u16)((*p & 31) << 6 | (p[1] & 63)); p += 2; }
+        else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) { out[n++] = (u16)((*p & 15) << 12 | (p[1] & 63) << 6 | (p[2] & 63)); p += 3; }
+        else { out[n++] = '_'; p++; while ((*p & 0xC0) == 0x80) p++; }
+    }
+    return n;
+}
+
+/* add a new entry (long name + short name); returns the short entry's index */
+static int dir_add(Dir *d, const char *name, u8 attr, u32 cluster, u32 size) {
+    u16 u[256];
+    u8 sn[11];
+    int len = to_ucs2(name, u, 255), parts = (len + 12) / 13, need = parts + 1, run = 0, at = -1;
+    u16 date, time;
+    if (len == 0) return -1;
+    make_short(d, name, sn);
+    for (;;) {
+        int n = (int)(d->bytes / 32);
+        run = 0;
+        for (int i = 0; i < n; i++) {
+            u8 c = d->buf[i * 32];
+            if (c == 0 || c == 0xE5) { if (++run == need) { at = i - need + 1; break; } }
+            else run = 0;
+        }
+        if (at >= 0) break;
+        if (dir_grow(d) < 0) return -1;
+    }
+    for (int k = 0; k < parts; k++) {                 /* long name, last piece first */
+        static const int pos[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+        int ord = parts - k;
+        u8 *e = d->buf + (at + k) * 32;
+        memset(e, 0, 32);
+        e[0] = (u8)(ord | (k == 0 ? 0x40 : 0));
+        e[11] = 0x0F;
+        e[13] = short_sum(sn);
+        for (int j = 0; j < 13; j++) {
+            int ci = (ord - 1) * 13 + j;
+            u16 c = ci < len ? u[ci] : ci == len ? 0 : 0xFFFF;
+            e[pos[j]] = (u8)c;
+            e[pos[j] + 1] = (u8)(c >> 8);
+        }
+    }
+    {
+        u8 *e = d->buf + (at + parts) * 32;
+        memset(e, 0, 32);
+        memcpy(e, sn, 11);
+        e[11] = attr;
+        fat_time(&date, &time);
+        *(u16 *)(e + 14) = time; *(u16 *)(e + 16) = date; *(u16 *)(e + 18) = date;
+        *(u16 *)(e + 22) = time; *(u16 *)(e + 24) = date;
+        *(u16 *)(e + 20) = (u16)(cluster >> 16);
+        *(u16 *)(e + 26) = (u16)cluster;
+        *(u32 *)(e + 28) = size;
+    }
+    for (int k = 0; k <= parts; k++) {                /* the clusters these entries are in */
+        int ci = (int)((u64)(at + k) * 32 / vol.cluster_bytes);
+        if (k == 0 || ci != (int)((u64)(at + k - 1) * 32 / vol.cluster_bytes))
+            if (dir_save_at(d, at + k) < 0) return -1;
+    }
+    return at + parts;
+}
+
+/* walk a path inside \COLIBRI; create missing folders if asked */
+static u32 dir_for(const char *path, int create, const char **last) {
+    u32 cur = vol.base;
+    char part_name[256];
+    for (;;) {
+        int n = 0;
+        Dir d;
+        Found f;
+        while (*path == '/') path++;
+        while (path[n] && path[n] != '/') n++;
+        if (!path[n]) { *last = path; return cur; }     /* the last piece is the file */
+        if (n > 255) return 0;
+        memcpy(part_name, path, n);
+        part_name[n] = 0;
+        path += n;
+        if (dir_load(&d, cur) < 0) return 0;
+        if (dir_find(&d, part_name, &f)) {
+            dir_free(&d);
+            if (!f.is_dir) return 0;
+            cur = f.cluster;
+            continue;
+        }
+        if (!create) { dir_free(&d); return 0; }
+        {   /* new folder: one empty cluster with "." and ".." */
+            u32 c = cluster_alloc(0);
+            u8 *z = sector_buf;
+            u16 date, time;
+            if (!c) { dir_free(&d); return 0; }
+            memset(z, 0, PAGE_SIZE);
+            for (u32 s = 1; s < vol.spc; s++) wr(cluster_sector(c) + s, 1, z);
+            fat_time(&date, &time);
+            memset(z, ' ', 11); z[0] = '.';
+            z[11] = 0x10;
+            *(u16 *)(z + 20) = (u16)(c >> 16); *(u16 *)(z + 26) = (u16)c;
+            *(u16 *)(z + 22) = time; *(u16 *)(z + 24) = date;
+            memset(z + 32, ' ', 11); z[32] = '.'; z[33] = '.';
+            z[43] = 0x10;
+            {
+                u32 up = cur == vol.root_cluster ? 0 : cur;
+                *(u16 *)(z + 52) = (u16)(up >> 16); *(u16 *)(z + 58) = (u16)up;
+            }
+            *(u16 *)(z + 54) = time; *(u16 *)(z + 56) = date;
+            if (wr(cluster_sector(c), 1, z) < 0 || dir_add(&d, part_name, 0x10, c, 0) < 0) { dir_free(&d); return 0; }
+            dir_free(&d);
+            cur = c;
+        }
+    }
+}
+
+/* --- Writing one file ---------------------------------------------------------------
+   Safe against a power cut: the new content goes into free clusters first. Only when it
+   is completely on the drive, the file's entry is switched over to it, and only then the
+   old clusters are given back. At any moment the file is either the old or the new one. */
+
+/* data into a new chain of clusters, written in runs of neighbours.
+   0 = ok (*first: where it begins), -1 = writing failed, -2 = no room */
+static int chain_write(const u8 *data, u64 size, u32 *first) {
+    u32 count = (u32)((size + vol.cluster_bytes - 1) / vol.cluster_bytes), *list, list_pages;
+    int r = -1;
+    *first = 0;
+    if (!count) return 0;
+    list_pages = (count * 4 + PAGE_SIZE - 1) / PAGE_SIZE;
+    list = (u32 *)pages_alloc(list_pages);
+    if (!list) return -1;
+    for (u32 i = 0; i < count; i++) {
+        list[i] = cluster_alloc(i ? list[i - 1] : 0);
+        if (!list[i]) { count = i; r = -2; goto fail; }
+    }
+    for (u32 i = 0, run; i < count; i += run) {
+        u64 off = (u64)i * vol.cluster_bytes, bytes;
+        guard_pet();                                  /* big files take long: that is not a freeze */
+        for (run = 1; i + run < count && list[i + run] == list[i] + run && run < 8; ) run++;
+        bytes = (u64)run * vol.cluster_bytes;
+        if (off + bytes <= size) {
+            if (wr(cluster_sector(list[i]), run * vol.spc, data + off) < 0) goto fail;
+        } else {                                      /* the last piece: fill up with zeros */
+            u64 have = size - off, pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+            u8 *tmp = (u8 *)pages_alloc(pages);
+            int bad;
+            if (!tmp) goto fail;
+            memset(tmp, 0, bytes);
+            memcpy(tmp, data + off, have);
+            bad = wr(cluster_sector(list[i]), run * vol.spc, tmp) < 0;
+            pages_free((u64)tmp, pages);
+            if (bad) goto fail;
+        }
+    }
+    *first = list[0];
+    pages_free((u64)list, list_pages);
+    return 0;
+fail:
+    if (count) chain_free(list[0]);
+    pages_free((u64)list, list_pages);
+    return r;
+}
+
+static void entry_set(u8 *e, u32 first, u32 size) {
+    u16 date, time;
+    fat_time(&date, &time);
+    *(u16 *)(e + 20) = (u16)(first >> 16);
+    *(u16 *)(e + 26) = (u16)first;
+    *(u32 *)(e + 28) = size;
+    *(u16 *)(e + 22) = time; *(u16 *)(e + 24) = date; *(u16 *)(e + 18) = date;
+    e[11] |= 0x20;                                    /* "changed" (archive) */
+}
+
+static int write_file(const char *path, const u8 *data, u64 size) {
+    const char *name;
+    u32 dirc, first = 0;
+    Dir d;
+    Found f;
+    int r = -1, there, w;
+    if (size > 0xFFFFFFFFull) return -1;
+    dirc = dir_for(path, 1, &name);
+    if (!dirc || !*name) return -1;
+    if (dir_load(&d, dirc) < 0) return -1;
+    there = dir_find(&d, name, &f);
+    if (there && f.is_dir) goto out;
+    w = chain_write(data, size, &first);
+    if (w == -2 && there && f.cluster) {              /* no room for old and new at once: the old one has to go first */
+        entry_set(d.buf + f.entry * 32, 0, 0);
+        if (dir_save_at(&d, f.entry) < 0) goto out;
+        chain_free(f.cluster);
+        f.cluster = 0;
+        w = chain_write(data, size, &first);
+    }
+    if (w < 0) goto out;
+    if (win_flush() < 0 || drive_flush(vol.disk) < 0) goto undo;    /* the new content is safe ... */
+    if (there) {
+        entry_set(d.buf + f.entry * 32, first, (u32)size);          /* ... now the entry points to it */
+        if (dir_save_at(&d, f.entry) < 0) goto undo;
+    } else if (dir_add(&d, name, 0x20, first, (u32)size) < 0) goto undo;
+    r = win_flush();
+    if (there && f.cluster) {
+        if (drive_flush(vol.disk) < 0) r = -1;
+        else chain_free(f.cluster);                   /* the old content goes */
+        if (win_flush() < 0) r = -1;
+    }
+    goto out;
+undo:
+    if (first) chain_free(first);
+out:
+    dir_free(&d);
+    return r;
+}
+
+/* --- Reading one file (the updater; everything else has its files in memory) ----------- */
+
+/* a whole file into fresh pages (file_pages(size) of them); 0 = not there or not readable */
+static u64 file_pages(u64 size) { return size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1; }
+static int find_path(const char *path, Found *f) {
+    const char *name;
+    u32 dirc = dir_for(path, 0, &name);
+    Dir d;
+    int there;
+    if (!dirc || !*name || dir_load(&d, dirc) < 0) return 0;
+    there = dir_find(&d, name, f);
+    dir_free(&d);
+    return there;
+}
+static u8 *read_file(const char *path, u64 *size) {
+    Found f;
+    u8 *data;
+    u32 c, count, i = 0;
+    if (!find_path(path, &f) || f.is_dir) return 0;
+    count = (u32)(((u64)f.size + vol.cluster_bytes - 1) / vol.cluster_bytes);
+    data = (u8 *)pages_alloc(file_pages((u64)count * vol.cluster_bytes));   /* whole clusters are read */
+    if (!data) return 0;
+    for (c = f.cluster; i < count && !is_end(c); ) {
+        u32 run = 1, next;
+        guard_pet();
+        while ((next = fat_get(c + run - 1)) == c + run && run < 8 && i + run < count) run++;
+        if (rd(cluster_sector(c), run * vol.spc, data + (u64)i * vol.cluster_bytes) < 0) break;
+        i += run;
+        c = next;
+    }
+    if (i < count) { pages_free((u64)data, file_pages((u64)count * vol.cluster_bytes)); return 0; }
+    {   /* give back the pages behind the end of the file */
+        u64 have = file_pages((u64)count * vol.cluster_bytes), need = file_pages(f.size);
+        if (have > need) pages_free((u64)data + need * PAGE_SIZE, have - need);
+    }
+    *size = f.size;
+    return data;
+}
+
+/* is there room for this many more clusters? (counted in the table itself, not the note about it) */
+static int vol_has_room(u64 need) {
+    for (u32 c = 2; c < vol.clusters + 2 && need; c++) {
+        if (!(c & 0xFFFF)) guard_pet();
+        if (fat_get(c) == 0) need--;
+    }
+    return !need;
+}
+
+static void free_tree(u32 c, int depth) {            /* a folder and everything in it */
+    Dir d;
+    if (depth < 8 && dir_load(&d, c) == 0) {
+        for (int i = 0; i < (int)(d.bytes / 32); i++) {
+            u8 *e = d.buf + i * 32;
+            u32 k = (u32)(e[20] | e[21] << 8) << 16 | (u32)(e[26] | e[27] << 8);
+            if (e[0] == 0) break;
+            if (e[0] == 0xE5 || e[0] == '.' || e[11] == 0x0F || (e[11] & 0x08)) continue;
+            if (e[11] & 0x10) free_tree(k, depth + 1); else chain_free(k);
+        }
+        dir_free(&d);
+    }
+    chain_free(c);
+}
+
+static int delete_path(const char *path) {
+    const char *name;
+    u32 dirc = dir_for(path, 0, &name);
+    Dir d;
+    Found f;
+    int r = 0;
+    if (!dirc || !*name) return 0;                    /* was never on the stick */
+    if (dir_load(&d, dirc) < 0) return -1;
+    if (dir_find(&d, name, &f)) {
+        for (int i = f.first_slot; i <= f.entry; i++) d.buf[i * 32] = 0xE5;
+        for (int i = f.first_slot; i <= f.entry; i++)
+            if (i == f.first_slot || (u64)i * 32 / vol.cluster_bytes != (u64)(i - 1) * 32 / vol.cluster_bytes) r |= dir_save_at(&d, i);
+        if (f.is_dir) free_tree(f.cluster, 0); else chain_free(f.cluster);
+        r |= win_flush();
+    }
+    dir_free(&d);
+    return r;
+}
+
+/* --- Finding our stick ----------------------------------------------------------------- */
+static int fat_looked;                 /* tell why only on the first look */
+#define why(...) do { if (!fat_looked) klog(__VA_ARGS__); } while (0)
+static int vol_open(u64 start) {       /* read the FAT32 numbers of the part at start */
+    const Fat32Boot *f = (const Fat32Boot *)sector_buf;
+    vol.part = start;
+    if (rd(0, 1, sector_buf) < 0) { why("Stick: sector %lu can not be read", start); return 0; }
+    if (sector_buf[510] != 0x55 || sector_buf[511] != 0xAA) return 0;
+    if (f->fat_size16 != 0 || f->root_entries != 0) return 0;      /* not FAT32 */
+    vol.bps = f->bytes_per_block;
+    vol.spc = f->blocks_per_cluster;
+    if (vol.bps != drive_get(vol.disk)->block || !vol.spc || (vol.spc & (vol.spc - 1))) { if (start) why("Stick: odd sizes (%u / %u)", vol.bps, vol.spc); return 0; }
+    vol.fat_start = f->reserved_blocks;
+    vol.nfats = f->fats;
+    vol.fat_size = f->fat_size;
+    vol.root_cluster = f->root_cluster;
+    vol.fsinfo = f->fsinfo_block;
+    vol.data_start = vol.fat_start + vol.nfats * vol.fat_size;
+    vol.clusters = (f->blocks - vol.data_start) / vol.spc;
+    vol.cluster_bytes = vol.bps * vol.spc;
+    if (!vol.nfats || !vol.fat_size || vol.cluster_bytes > 64 * 1024 || vol.clusters < 65525 / 16) { why("Stick: odd FAT32 numbers"); return 0; }
+    vol.blocks = f->blocks;
+    win_first = 0xFFFFFFFF;
+    win_dirty = 0;
+    vol.free_hint = 2;
+    vol.free_count = 0xFFFFFFFF;
+    vol.free_changed = 0;
+    if (fsinfo_ok()) {
+        const FsInfo *fi = (const FsInfo *)sector_buf;
+        if (fi->free_count <= vol.clusters) vol.free_count = fi->free_count;
+        if (fi->next_free >= 2 && fi->next_free < vol.clusters + 2) vol.free_hint = fi->next_free;
+    }
+    return 1;
+}
+
+static int try_volume(u64 start) {
+    Dir d;
+    Found f;
+    if (!vol_open(start)) return 0;
+    if (dir_load(&d, vol.root_cluster) < 0) { why("Stick: top folder can not be read"); return 0; }
+    if (!dir_find(&d, "colibri", &f) || !f.is_dir) { why("Stick: no COLIBRI folder at sector %lu", start); dir_free(&d); return 0; }
+    dir_free(&d);
+    vol.base = f.cluster;
+    return 1;
+}
+
+/* Only the part Colibri was started from (its first block, and on GPT its id): with
+   Colibri on the SSD and a stick plugged in, each saves to its own place */
+static u64 want_start;
+static const u8 *want_guid;
+static int wanted(u64 first, const u8 *guid) {
+    static const u8 zero[16];
+    if (!want_start) return 1;
+    if (first != want_start) return 0;
+    return !guid || !want_guid || !memcmp(want_guid, zero, 16) || !memcmp(guid, want_guid, 16);
+}
+
+/* the Colibri part on drive vol.disk; 1 = open */
+static int find_volume(void) {
+    u8 *b = sector_buf;
+    vol.part = 0;
+    vol.bps = drive_get(vol.disk)->block;            /* reading the part table needs it before any part is open */
+    if (!want_start && try_volume(0)) return 1;       /* no partition table */
+    vol.part = 0;
+    if (rd(0, 1, b) < 0 || b[510] != 0x55 || b[511] != 0xAA) return 0;
+    MbrPart mbr[4];
+    memcpy(mbr, b + MBR_PARTS, sizeof(mbr));
+    if (mbr[0].type == 0xEE) {                        /* GPT: read by disk.c's gpt_load */
+        static GptEntry *table;
+        Gpt g;
+        if (!table) table = (GptEntry *)pages_alloc(GPT_TABLE_MAX * sizeof(GptEntry) / PAGE_SIZE);
+        if (!gpt_load(vol.disk, &g, table)) { why("Stick: its GPT part table is damaged"); return 0; }
+        for (u32 i = 0; i < g.head.count; i++)
+            if (gpt_used(&g, i) && wanted(g.ents[i].first, g.ents[i].id) && try_volume(g.ents[i].first)) return 1;
+        return 0;
+    }
+    for (int i = 0; i < 4; i++) if (mbr[i].first && wanted(mbr[i].first, 0) && try_volume(mbr[i].first)) return 1;
+    return 0;
+}
+
+/* --- What has to be saved --------------------------------------------------------------- */
+#define MAX_GONE 64
+static char gone[MAX_GONE][160];
+static int gone_count;
+static volatile int changes;
+static u64 last_change;
+int fat_on;
+
+static int node_path(Node *n, char *out, int max) {
+    int len;
+    if (!n->parent) { out[0] = 0; return 0; }
+    len = node_path(n->parent, out, max);
+    return len + format(out + len, max - len, "/%s", n->name);
+}
+
+void fat_changed(Node *n) {
+    if (!fat_on) return;
+    n->dirty = 1;
+    changes = 1;
+    last_change = time_ms();
+}
+
+/* Something was deleted: remember it until the next save. Deleting a folder on the
+   stick takes all inside it along, so what is inside need not be remembered too. When
+   the list is full (a reset deletes hundreds of files), it is saved at once -- nothing
+   may be forgotten: a forgotten users.key brought the old account back after a reset. */
+int fat_flush(void);
+void fat_deleted(Node *n) {
+    char p[160];
+    u64 f;
+    int len;
+    if (!fat_on) return;
+    node_path(n, p, sizeof(p));
+    len = (int)strlen(p);
+    f = irq_save();
+    for (int i = 0; i < gone_count; i++)                   /* inside this folder: covered */
+        if (!memcmp(gone[i], p, len) && gone[i][len] == '/') {
+            memmove(gone[i], gone[i + 1], (u64)(gone_count - i - 1) * sizeof(gone[0]));
+            gone_count--;
+            i--;
+        }
+    if (gone_count >= MAX_GONE) {
+        irq_restore(f);
+        fat_flush();
+        f = irq_save();
+    }
+    if (gone_count < MAX_GONE) {
+        memcpy(gone[gone_count++], p, sizeof(p));
+        changes = 1;
+        last_change = time_ms();
+    } else klog("Stick: could not remember that %s was deleted", p);
+    irq_restore(f);
+}
+
+/* Who wants to see how far saving is (the "Reset This PC" bar): done of total steps */
+static void (*fat_progress)(int done, int total);
+static int fp_done, fp_total;
+static void fp_step(void) { if (fat_progress) fat_progress(++fp_done, fp_total); }
+static int count_dirty(Node *n) {
+    int c = 0;
+    for (Node *k = n->child; k; k = k->next) c += (k->dirty != 0) + (k->is_dir ? count_dirty(k) : 0);
+    return c;
+}
+
+static int flush_node(Node *n) {
+    int r = 0;
+    for (Node *k = n->child; k; k = k->next) {
+        if (k->dirty) {
+            char path[256];
+            guard_pet();
+            fp_step();
+            u8 *copy = 0;
+            u64 size, pages = 0, f = irq_save();      /* a snapshot: programs may go on changing it */
+            k->dirty = 0;
+            node_path(k, path, sizeof(path));
+            size = k->size;
+            if (!k->is_dir && size) {
+                pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+                copy = (u8 *)pages_alloc(pages);
+                if (copy) memcpy(copy, k->data, size);
+            }
+            irq_restore(f);
+            if (k->is_dir) {
+                char p2[260];
+                const char *last;
+                format(p2, sizeof(p2), "%s/x", path);
+                if (!dir_for(p2, 1, &last)) { r = -1; k->dirty = 1; }
+            } else if (size && !copy) { r = -1; k->dirty = 1; }
+            else if (write_file(path, copy, size) < 0) { r = -1; k->dirty = 1; klog("Stick: could not save %s", path); }
+            if (copy) pages_free((u64)copy, pages);
+        }
+        if (k->is_dir && flush_node(k) < 0) r = -1;
+    }
+    return r;
+}
+
+/* write everything that changed; 0 = all saved */
+static int fat_taken;                  /* someone works on the drives right now: saving waits */
+static int fat_take(void) {
+    u64 f = irq_save();
+    int ok = !fat_taken;
+    fat_taken = 1;
+    irq_restore(f);
+    return ok;
+}
+int fat_flush(void) {
+    int r = 0;
+    u64 t0 = time_ms();
+    if (!fat_on || !changes || !fat_take()) return 0;
+    changes = 0;
+    if (fat_progress) { fp_done = 0; fp_total = gone_count + count_dirty(node_root()); }
+    for (;;) {
+        char path[160];
+        u64 f = irq_save();
+        if (!gone_count) { irq_restore(f); break; }
+        memcpy(path, gone[0], sizeof(path));
+        memmove(gone[0], gone[1], (u64)(gone_count - 1) * sizeof(gone[0]));
+        gone_count--;
+        irq_restore(f);
+        fp_step();
+        if (delete_path(path) < 0) r = -1;
+    }
+    if (flush_node(node_root()) < 0) r = -1;
+    if (win_flush() < 0) r = -1;
+    fsinfo_save();
+    fat_taken = 0;
+    klog("Stick: saved (%lu ms)", time_ms() - t0);
+    if (r < 0) { changes = 1; klog("Stick: saving failed, will try again"); }
+    return r;
+}
+
+/* The log as LOG_FILE on the stick: when something goes wrong on a real PC,
+   plug the stick into another computer and read it there */
+static void write_log(const char *file) {
+    static char text[16384];
+    int len = klog_read(text, sizeof(text));
+    node_put(file, text, (u64)len);
+}
+
+/* right now, saved at once (before a risky step, e.g. waking the cores) */
+void fat_save_log(void) {
+    if (!fat_on) return;
+    write_log(LOG_FILE);
+    fat_flush();
+}
+
+/* from the kernel loop: after 20 seconds, then at most once a minute when it grew
+   (the normal saving takes it to the stick a second later). The first one is also
+   kept as the start's log: the newest 16 KB soon no longer reach back to it. */
+static void log_to_stick(void) {
+    static u64 next = 20000, saved;
+    if (time_ms() < next || klog_size() == saved) return;
+    if (!saved) write_log(BOOT_LOG_FILE);
+    next = time_ms() + 60000;
+    saved = klog_size();
+    write_log(LOG_FILE);
+}
+
+void fat_service(void) {
+    static u64 last_try, next_look = 2000;
+    if (!fat_on && vol.disk < 0 && time_ms() > next_look && time_ms() < 30000) {   /* stick showed up late? */
+        next_look = time_ms() + 2000;
+        fat_init();
+    }
+    log_to_stick();
+    if (!fat_on || !changes) return;
+    if (time_ms() - last_change < 1000 || time_ms() - last_try < 3000) return;
+    last_try = time_ms();
+    fat_flush();
+}
+
+static int fat_mount(void) {
+    for (int i = 0; i < drive_count(); i++) {
+        if (!drive_get(i)) continue;
+        vol.disk = i;
+        if (!want_start && !drive_get(i)->write_all) continue;   /* without knowing the part: sticks only, as before */
+        if (find_volume()) return 1;
+    }
+    return 0;
+}
+
+void fat_init(void) {
+    if (!sector_buf) sector_buf = (u8 *)pages_alloc(1);
+    if (!win) win = (u8 *)pages_alloc(WIN_SECTORS * 4096 / PAGE_SIZE);
+    if (!sector_buf || !win) return;
+    for (int nth = 0; nth < 4 && usb_disk_find(nth) >= 0; nth++) ;   /* sticks join the drive list */
+    want_start = start_info->boot_start;
+    want_guid = start_info->boot_guid;
+    {
+        int found = fat_mount();
+        if (!found && want_start) {                   /* the part we came from is not there: try any stick */
+            want_start = 0;
+            found = fat_mount();
+        }
+        if (found) {
+            fat_on = 1;
+            fat_looked = 1;
+            if (!drive_get(vol.disk)->write_all) {        /* an SSD: writing only inside this part */
+                drive_allow_reset(vol.disk);
+                drive_allow(vol.disk, vol.part, vol.part + vol.blocks - 1);
+            }
+            klog("%s: saving on (FAT32, %u byte clusters)", drive_get(vol.disk)->write_all ? "Stick" : drive_get(vol.disk)->kind, vol.cluster_bytes);
+            return;
+        }
+    }
+    vol.disk = -1;
+    if (!fat_looked++) klog("Stick: no FAT32 stick with a COLIBRI folder -- changes stay in memory only");
+}
+
+/* --- A second volume beside the one Colibri saves to ------------------------------------
+   Only between fat_take() and fat_taken = 0. */
+static Volume vol_use(Volume next) {              /* open this one; returns the one open so far */
+    Volume old = vol;
+    if (win_flush() < 0) klog("Drive %d: the file table could not be saved", vol.disk);
+    win_first = 0xFFFFFFFF;
+    win_dirty = 0;
+    vol = next;
+    return old;
+}
+
+/* the Colibri part on drive d (paths then start at its top folder, not in \COLIBRI); 0 = none */
+static int vol_find(int d, Volume *out) {
+    Volume keep = vol_use((Volume){.disk = d});
+    int ok;
+    want_start = 0;
+    ok = find_volume();
+    vol.base = vol.root_cluster;
+    *out = vol;
+    vol_use(keep);
+    return ok;
+}
+
+/* --- Installing on an SSD (install.c) ---------------------------------------------------
+   A new FAT32 part, laid out like the stick: \EFI\BOOT (start program + rescue copy) and
+   \COLIBRI with everything Colibri itself is made of. The open stick is put aside for that
+   time and comes back afterwards; nothing is saved to it meanwhile (fat_flush waits). */
+
+/* zeros over blocks [first, first + count) of the open drive, relative to part */
+static int zero_blocks(u64 first, u64 count) {
+    static u8 *z;
+    u32 per = 65536 / vol.bps;
+    if (!z && !(z = (u8 *)pages_alloc(16))) return -1;
+    memset(z, 0, 65536);
+    while (count) {
+        u32 n = count < per ? (u32)count : per;
+        guard_pet();
+        if (wr(first, n, z) < 0) return -1;
+        first += n; count -= n;
+    }
+    return 0;
+}
+
+/* A fresh FAT32 file system on blocks [first, first + blocks) of drive d */
+int fat_format(int d, u64 first, u64 blocks) {
+    const Drive *dr = drive_get(d);
+    u8 *b = sector_buf;
+    if (!dr || !b) return -1;
+    u32 bs = dr->block, reserved = 32, n_fats = 2;
+    if (blocks > 0xFFFFFFFFull) blocks = 0xFFFFFFFFull;              /* FAT32 counts blocks in 32 bits */
+    u64 bytes = blocks * bs;
+    u32 cb = bytes >= (64ull << 30) ? 32768 : bytes >= (16ull << 30) ? 16384 : bytes >= (8ull << 30) ? 8192 : 4096;
+    if (cb < bs) cb = bs;
+    u32 sp = cb / bs;
+    u64 per_fat_sector = (u64)(bs / 4) * sp + n_fats;
+    u32 fsz = (u32)((blocks - reserved + per_fat_sector - 1) / per_fat_sector);
+    u32 ncl = (u32)((blocks - reserved - (u64)n_fats * fsz) / sp);
+    if (ncl < 65525) { klog("Install: the part is too small for FAT32"); return -1; }
+
+    if (!fat_take()) return -1;
+    Volume keep = vol_use((Volume){.disk = d, .part = first, .bps = bs});
+    int r = -1;
+    klog("Install: FAT32 on drive %d at block %lu, %lu blocks, %u-byte clusters", d, first, blocks, cb);
+    if (zero_blocks(0, reserved) < 0 || zero_blocks(reserved, (u64)n_fats * fsz) < 0 || zero_blocks(reserved + (u64)n_fats * fsz, sp) < 0) goto out;
+
+    memset(b, 0, PAGE_SIZE);                                          /* the boot block */
+    Fat32Boot *f = (Fat32Boot *)b;
+    f->jump[0] = 0xEB; f->jump[1] = 0x58; f->jump[2] = 0x90;
+    memcpy(f->oem, "COLIBRI ", 8);
+    f->bytes_per_block = (u16)bs; f->blocks_per_cluster = (u8)sp; f->reserved_blocks = (u16)reserved; f->fats = (u8)n_fats;
+    f->media = 0xF8; f->blocks_per_track = 63; f->heads = 255;
+    f->hidden_blocks = (u32)first; f->blocks = (u32)blocks;
+    f->fat_size = fsz; f->root_cluster = 2; f->fsinfo_block = 1; f->backup_block = 6;
+    f->drive = 0x80; f->ext_sig = 0x29;
+    random_bytes(&f->serial, 4);
+    memcpy(f->label, "COLIBRI    ", 11);
+    memcpy(f->fs_type, "FAT32   ", 8);
+    b[510] = 0x55; b[511] = 0xAA;
+    if (wr(0, 1, b) < 0 || wr(6, 1, b) < 0) goto out;
+    memset(b, 0, PAGE_SIZE);                                          /* FSInfo: the free-space note */
+    FsInfo *fi = (FsInfo *)b;
+    memcpy(fi->lead, "RRaA", 4); memcpy(fi->sig, "rrAa", 4);
+    fi->free_count = ncl - 1; fi->next_free = 3;
+    fi->trail = 0xAA550000;
+    if (wr(1, 1, b) < 0 || wr(7, 1, b) < 0) goto out;
+    memset(b, 0, PAGE_SIZE);                                          /* the table: 0, 1 and the top folder taken */
+    *(u32 *)b = 0x0FFFFFF8; *(u32 *)(b + 4) = 0x0FFFFFFF; *(u32 *)(b + 8) = 0x0FFFFFFF;
+    for (u32 f = 0; f < n_fats; f++) if (wr(reserved + (u64)f * fsz, 1, b) < 0) goto out;
+    r = drive_flush(d);
+out:
+    vol_use(keep);
+    fat_taken = 0;
+    return r;
+}
+
+/* every file of the tree n (path so far in path) to the open volume */
+static int copy_tree(Node *n, char *path, int len, int (*skip)(const char *path), int *done) {
+    for (Node *k = n->child; k; k = k->next) {
+        int l = len + format(path + len, 256 - len, "/%s", k->name);
+        if (l >= 250 || skip(path)) { path[len] = 0; continue; }
+        if (k->is_dir) {
+            char p2[260];
+            const char *last;
+            format(p2, sizeof(p2), "%s/x", path);
+            if (!dir_for(p2, 1, &last) || copy_tree(k, path, l, skip, done) < 0) return -1;
+        } else if (write_file(path, k->data, k->size) < 0) {
+            klog("Install: could not copy %s", path);
+            return -1;
+        }
+        (*done)++;
+        path[len] = 0;
+    }
+    return 0;
+}
+
+/* Colibri itself onto the fresh part [first ...] of drive d; skip = personal files that stay behind */
+int fat_install_copy(int d, u64 first, int (*skip)(const char *path)) {
+    int r = -1, files = 0;
+    const char *last;
+    static char path[256];
+    if (!fat_take()) return -1;
+    Volume keep = vol_use((Volume){.disk = d});                      /* the stick, put aside */
+    if (!vol_open(first)) { klog("Install: the new part does not open"); goto back; }
+    vol.base = vol.root_cluster;                                     /* first the top level: \EFI\BOOT */
+    if (!start_info->loader || write_file("EFI/BOOT/BOOTX64.EFI", start_info->loader, start_info->loader_size) < 0) {
+        klog("Install: the start program could not be written");
+        goto back;
+    }
+    if (start_info->rescue && write_file("EFI/BOOT/RESCUE.PAK", start_info->rescue, start_info->rescue_size) < 0) goto back;
+    vol.base = dir_for("COLIBRI/x", 1, &last);                       /* then \COLIBRI and everything in it */
+    if (!vol.base) goto back;
+    path[0] = 0;
+    if (copy_tree(node_root(), path, 0, skip, &files) < 0) goto back;
+    if (win_flush() < 0) goto back;
+    vol.free_changed = 1;
+    fsinfo_save();
+    if (drive_flush(d) < 0) goto back;
+    klog("Install: %d files and folders copied", files);
+    r = files;
+back:
+    vol_use(keep);
+    fat_taken = 0;
+    return r;
+}

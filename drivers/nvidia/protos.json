@@ -1,0 +1,3537 @@
+{
+"nv_acpi_d3cold_dsm_for_upstream_port": [
+"NV_STATUS (nv_state_t *, NvU8 *, NvU32, NvU32, NvU32 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU8 *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_acpi_ddc_method": [
+"NV_STATUS (nv_state_t *, void *, NvU32 *, NvBool)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvBool"
+]
+]
+],
+"nv_acpi_dod_method": [
+"NV_STATUS (nv_state_t *, NvU32 *, NvU32 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_acpi_dsm_method": [
+"NV_STATUS (nv_state_t *, NvU8 *, NvU32, NvBool, NvU32, void *, NvU16, NvU32 *, void *, NvU16 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU8 *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"NvU16"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"NvU16 *"
+]
+]
+],
+"nv_acpi_get_powersource": [
+"NV_STATUS (NvU32 *)",
+[
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_acpi_is_battery_present": [
+"NvBool (void)",
+[]
+],
+"nv_acpi_methods_init": [
+"void (NvU32 *)",
+[
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_acpi_methods_uninit": [
+"void (void)",
+[]
+],
+"nv_acpi_mux_method": [
+"NV_STATUS (nv_state_t *, NvU32 *, NvU32, const char *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"const char *"
+]
+]
+],
+"nv_acpi_rom_method": [
+"NV_STATUS (nv_state_t *, NvU32 *, NvU32 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_acquire_fabric_mgmt_cap": [
+"NV_STATUS (int, int *)",
+[
+[
+"",
+"int"
+],
+[
+"",
+"int *"
+]
+]
+],
+"nv_acquire_file_va": [
+"nv_alloc_mapping_list_node_t **(nv_file_private_t *, NvBool)",
+[
+[
+"",
+"nv_file_private_t *"
+],
+[
+"",
+"NvBool"
+]
+]
+],
+"nv_acquire_mmap_lock": [
+"void (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_alias_pages": [
+"NV_STATUS (nv_state_t *, NvU32, NvU64, NvU32, NvU32, NvU64, NvU64 *, NvBool, void **)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"void **"
+]
+]
+],
+"nv_alloc_kernel_mapping": [
+"void *(nv_state_t *, void *, NvU64, NvU32, NvU64, void **)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"void **"
+]
+]
+],
+"nv_alloc_pages": [
+"NV_STATUS (nv_state_t *, NvU32, NvU64, NvBool, NvU32, NvBool, NvBool, NvS32, NvU64 *, void **)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"NvS32"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"void **"
+]
+]
+],
+"nv_alloc_user_mapping": [
+"NV_STATUS (nv_state_t *, void *, NvU64, NvU32, NvU64, NvU32, NvU64 *, void **)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"void **"
+]
+]
+],
+"nv_allow_runtime_suspend": [
+"void (nv_state_t *)",
+[
+[
+"nv",
+"nv_state_t *"
+]
+]
+],
+"nv_audio_dynamic_power": [
+"void (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_cancel_nano_timer": [
+"void (nv_state_t *, nv_nano_timer_t *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"nv_nano_timer_t *"
+]
+]
+],
+"nv_control_soc_irqs": [
+"void (nv_state_t *, NvBool)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"bEnable",
+"NvBool"
+]
+]
+],
+"nv_create_nano_timer": [
+"void (nv_state_t *, void *, nv_nano_timer_t **)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"pTmrEvent",
+"void *"
+],
+[
+"",
+"nv_nano_timer_t **"
+]
+]
+],
+"nv_dec_alloc_refcount": [
+"void (nv_state_t *, void *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"void *"
+]
+]
+],
+"nv_destroy_nano_timer": [
+"void (nv_state_t *, nv_nano_timer_t *)",
+[
+[
+"nv",
+"nv_state_t *"
+],
+[
+"",
+"nv_nano_timer_t *"
+]
+]
+],
+"nv_dev_vprintf": [
+"int (struct nv_state_t *, NV_LOG_LEVEL, const char *, struct __va_list_tag *)",
+[
+[
+"",
+"struct nv_state_t *"
+],
+[
+"",
+"NV_LOG_LEVEL"
+],
+[
+"",
+"const char *"
+],
+[
+"",
+"struct __va_list_tag *"
+]
+]
+],
+"nv_disable_clk": [
+"void (nv_state_t *, TEGRASOC_WHICH_CLK)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"TEGRASOC_WHICH_CLK"
+]
+]
+],
+"nv_disallow_runtime_suspend": [
+"void (nv_state_t *)",
+[
+[
+"nv",
+"nv_state_t *"
+]
+]
+],
+"nv_dma_cache_invalidate": [
+"void (nv_dma_device_t *, void *)",
+[
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"void *"
+]
+]
+],
+"nv_dma_destroy_sysmem_window_for_fabric_access": [
+"void (nv_state_t *, NvU64, NvU64)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64"
+]
+]
+],
+"nv_dma_get_dev_pagemap": [
+"void *(NvU64)",
+[
+[
+"",
+"NvU64"
+]
+]
+],
+"nv_dma_import_dma_buf": [
+"NV_STATUS (nv_dma_device_t *, struct dma_buf *, NvBool, NvU32 *, struct sg_table **, nv_dma_buf_t **)",
+[
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"struct dma_buf *"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"struct sg_table **"
+],
+[
+"",
+"nv_dma_buf_t **"
+]
+]
+],
+"nv_dma_import_from_fd": [
+"NV_STATUS (nv_dma_device_t *, NvS32, NvBool, NvU32 *, struct sg_table **, nv_dma_buf_t **)",
+[
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"NvS32"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"struct sg_table **"
+],
+[
+"",
+"nv_dma_buf_t **"
+]
+]
+],
+"nv_dma_import_sgt": [
+"NV_STATUS (nv_dma_device_t *, struct sg_table *, struct drm_gem_object *)",
+[
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"struct sg_table *"
+],
+[
+"",
+"struct drm_gem_object *"
+]
+]
+],
+"nv_dma_init_sysmem_window_for_fabric_access": [
+"NV_STATUS (nv_state_t *, NvU64, NvU64 *, NvU64 *, NvBool *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvBool *"
+]
+]
+],
+"nv_dma_is_map_resource_usable": [
+"NvBool (nv_dma_device_t *)",
+[
+[
+"",
+"nv_dma_device_t *"
+]
+]
+],
+"nv_dma_map_alloc": [
+"NV_STATUS (nv_dma_device_t *, NvU64, NvU64 *, NvBool, NvBool, void **)",
+[
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"void **"
+]
+]
+],
+"nv_dma_map_mmio": [
+"NV_STATUS (nv_dma_device_t *, NvU64, NvU64 *)",
+[
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64 *"
+]
+]
+],
+"nv_dma_map_peer": [
+"NV_STATUS (nv_dma_device_t *, nv_dma_device_t *, NvU8, NvU64, NvU64 *)",
+[
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"NvU8"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64 *"
+]
+]
+],
+"nv_dma_put_dev_pagemap": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"nv_dma_release_dma_buf": [
+"void (nv_dma_buf_t *)",
+[
+[
+"",
+"nv_dma_buf_t *"
+]
+]
+],
+"nv_dma_release_sgt": [
+"void (struct sg_table *, struct drm_gem_object *)",
+[
+[
+"",
+"struct sg_table *"
+],
+[
+"",
+"struct drm_gem_object *"
+]
+]
+],
+"nv_dma_unmap_alloc": [
+"NV_STATUS (nv_dma_device_t *, NvU64, NvU64 *, void **)",
+[
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"void **"
+]
+]
+],
+"nv_dma_unmap_mmio": [
+"void (nv_dma_device_t *, NvU64, NvU64)",
+[
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64"
+]
+]
+],
+"nv_dma_unmap_peer": [
+"void (nv_dma_device_t *, NvU64, NvU64)",
+[
+[
+"",
+"nv_dma_device_t *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64"
+]
+]
+],
+"nv_dynamic_power_available": [
+"NvBool (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_emit_tracepoint_gpu_op_event": [
+"NV_STATUS (nv_state_t *, const nv_gpu_op_event_t *)",
+[
+[
+"nv",
+"nv_state_t *"
+],
+[
+"op_event",
+"const nv_gpu_op_event_t *"
+]
+]
+],
+"nv_enable_clk": [
+"NV_STATUS (nv_state_t *, TEGRASOC_WHICH_CLK)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"TEGRASOC_WHICH_CLK"
+]
+]
+],
+"nv_flush_coherent_cpu_cache_range": [
+"void (nv_state_t *, NvU64, NvU64)",
+[
+[
+"nv",
+"nv_state_t *"
+],
+[
+"cpu_virtual",
+"NvU64"
+],
+[
+"size",
+"NvU64"
+]
+]
+],
+"nv_free_kernel_mapping": [
+"void (nv_state_t *, void *, void *, void *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"void *"
+]
+]
+],
+"nv_free_pages": [
+"NV_STATUS (nv_state_t *, NvU32, NvBool, NvU32, void *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"void *"
+]
+]
+],
+"nv_free_user_mapping": [
+"void (nv_state_t *, void *, NvU64, void *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"void *"
+]
+]
+],
+"nv_get_adapter_state": [
+"nv_state_t *(NvU32, NvU8, NvU8)",
+[
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU8"
+],
+[
+"",
+"NvU8"
+]
+]
+],
+"nv_get_all_mappings_revoked_locked": [
+"NvBool (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_get_carveout_info": [
+"NV_STATUS (NvU64 *, NvU64 *)",
+[
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64 *"
+]
+]
+],
+"nv_get_ctl_state": [
+"nv_state_t *(void)",
+[]
+],
+"nv_get_current_irq_type": [
+"nv_soc_irq_type_t (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_get_dev_minor": [
+"NvU32 (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_get_device_memory_config": [
+"NV_STATUS (nv_state_t *, NvU64 *, NvU64 *, NvU64 *, NvU64 *, NvU32 *, NvS32 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvS32 *"
+]
+]
+],
+"nv_get_disp_smmu_stream_ids": [
+"void (nv_state_t *, NvU32 *, NvU32 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_get_egm_info": [
+"NV_STATUS (nv_state_t *, NvU64 *, NvU64 *, NvS32 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvS32 *"
+]
+]
+],
+"nv_get_event": [
+"NvS32 (nv_file_private_t *, nv_event_t *, NvU32 *)",
+[
+[
+"",
+"nv_file_private_t *"
+],
+[
+"",
+"nv_event_t *"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_get_file_private": [
+"nv_file_private_t *(NvS32, void **)",
+[
+[
+"",
+"NvS32"
+],
+[
+"",
+"void **"
+]
+]
+],
+"nv_get_firmware": [
+"const void *(nv_state_t *, nv_firmware_type_t, nv_firmware_chip_family_t, const void **, NvU32 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"nv_firmware_type_t"
+],
+[
+"",
+"nv_firmware_chip_family_t"
+],
+[
+"",
+"const void **"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_get_max_freq": [
+"NV_STATUS (nv_state_t *, TEGRASOC_WHICH_CLK, NvU32 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"TEGRASOC_WHICH_CLK"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_get_num_phys_pages": [
+"NV_STATUS (void *, NvU32 *)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_get_phys_pages": [
+"NV_STATUS (void *, void *, NvU32 *)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_get_screen_info": [
+"void (nv_state_t *, NvU64 *, NvU32 *, NvU32 *, NvU32 *, NvU32 *, NvU64 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvU64 *"
+]
+]
+],
+"nv_get_state_ptr_from_nvfp": [
+"nv_state_t *(nv_file_private_t *)",
+[
+[
+"nvfp",
+"nv_file_private_t *"
+]
+]
+],
+"nv_get_syncpoint_aperture": [
+"NV_STATUS (NvU32, NvU64 *, NvU64 *, NvU32 *)",
+[
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_get_updated_emu_seg": [
+"void (NvU32 *, NvU32 *)",
+[
+[
+"start",
+"NvU32 *"
+],
+[
+"end",
+"NvU32 *"
+]
+]
+],
+"nv_grdma_pci_topology_supported": [
+"NvBool (nv_state_t *, nv_dma_device_t *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"nv_dma_device_t *"
+]
+]
+],
+"nv_i2c_add_adapter": [
+"void *(nv_state_t *, NvU32)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"nv_i2c_del_adapter": [
+"void (nv_state_t *, void *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"void *"
+]
+]
+],
+"nv_idle_holdoff": [
+"void (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_imp_get_import_data": [
+"NV_STATUS (TEGRA_IMP_IMPORT_DATA *)",
+[
+[
+"",
+"TEGRA_IMP_IMPORT_DATA *"
+]
+]
+],
+"nv_imp_get_uefi_data": [
+"NV_STATUS (nv_state_t *, NvU32 *, NvU32 *)",
+[
+[
+"nv",
+"nv_state_t *"
+],
+[
+"iso_bw_kbps",
+"NvU32 *"
+],
+[
+"floor_bw_kbps",
+"NvU32 *"
+]
+]
+],
+"nv_imp_icc_set_bw": [
+"NV_STATUS (nv_state_t *, NvU32, NvU32)",
+[
+[
+"nv",
+"nv_state_t *"
+],
+[
+"avg_bw_kbps",
+"NvU32"
+],
+[
+"floor_bw_kbps",
+"NvU32"
+]
+]
+],
+"nv_inc_alloc_refcount": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"nv_indicate_idle": [
+"NV_STATUS (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_indicate_not_idle": [
+"NV_STATUS (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_is_chassis_notebook": [
+"NvBool (void)",
+[]
+],
+"nv_is_gpu_accessible": [
+"NvBool (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_log_error": [
+"NV_STATUS (nv_state_t *, NvU32, const char *, struct __va_list_tag *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"const char *"
+],
+[
+"",
+"struct __va_list_tag *"
+]
+]
+],
+"nv_match_gpu_os_info": [
+"NvBool (nv_state_t *, void *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"void *"
+]
+]
+],
+"nv_pci_cxl_set_caching": [
+"void (nv_state_t *, NvBool)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvBool"
+]
+]
+],
+"nv_pci_read_gpu_pdi_from_dvsec": [
+"NV_STATUS (nv_state_t *, NvU64 *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64 *"
+]
+]
+],
+"nv_pci_tegra_pm_deinit": [
+"void (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_pci_tegra_pm_init": [
+"NvBool (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_platform_supports_s0ix": [
+"NvBool (void)",
+[]
+],
+"nv_post_event": [
+"void (nv_event_t *, NvHandle, NvU32, NvU32, NvU16, NvBool)",
+[
+[
+"",
+"nv_event_t *"
+],
+[
+"",
+"NvHandle"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU16"
+],
+[
+"",
+"NvBool"
+]
+]
+],
+"nv_printf": [
+"int (NvU32, const char *, ...)",
+[
+[
+"debuglevel",
+"NvU32"
+],
+[
+"format",
+"const char *"
+]
+]
+],
+"nv_put_file_private": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"nv_put_firmware": [
+"void (const void *)",
+[
+[
+"",
+"const void *"
+]
+]
+],
+"nv_register_peer_io_mem": [
+"NV_STATUS (nv_state_t *, NvU64 *, NvU64, void **)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"void **"
+]
+]
+],
+"nv_register_phys_pages": [
+"NV_STATUS (nv_state_t *, NvU64 *, NvU64, NvU32, void **)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"void **"
+]
+]
+],
+"nv_register_sgt": [
+"NV_STATUS (nv_state_t *, NvU64 *, NvU64, NvU32, void **, struct sg_table *, void *, NvBool)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"void **"
+],
+[
+"",
+"struct sg_table *"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"NvBool"
+]
+]
+],
+"nv_register_user_pages": [
+"NV_STATUS (nv_state_t *, NvU64, NvU64 *, void *, void **, NvBool)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"void **"
+],
+[
+"",
+"NvBool"
+]
+]
+],
+"nv_release_file_va": [
+"void (nv_file_private_t *, NvBool)",
+[
+[
+"",
+"nv_file_private_t *"
+],
+[
+"",
+"NvBool"
+]
+]
+],
+"nv_release_mmap_lock": [
+"void (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_requires_dma_remap": [
+"NvBool (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_revoke_gpu_mappings": [
+"NV_STATUS (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_s2idle_pm_configured": [
+"NvBool (void)",
+[]
+],
+"nv_schedule_uvm_drain_p2p": [
+"NV_STATUS (NvU8 *)",
+[
+[
+"",
+"NvU8 *"
+]
+]
+],
+"nv_schedule_uvm_isr": [
+"void (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_schedule_uvm_resume_p2p": [
+"void (NvU8 *)",
+[
+[
+"",
+"NvU8 *"
+]
+]
+],
+"nv_set_dma_address_size": [
+"void (nv_state_t *, NvU32)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"nv_set_freq": [
+"NV_STATUS (nv_state_t *, TEGRASOC_WHICH_CLK, NvU32)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"TEGRASOC_WHICH_CLK"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"nv_set_safe_to_mmap_locked": [
+"void (nv_state_t *, NvBool)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvBool"
+]
+]
+],
+"nv_start_nano_timer": [
+"void (nv_state_t *, nv_nano_timer_t *, NvU64)",
+[
+[
+"nv",
+"nv_state_t *"
+],
+[
+"",
+"nv_nano_timer_t *"
+],
+[
+"timens",
+"NvU64"
+]
+]
+],
+"nv_start_rc_timer": [
+"NvS32 (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_stop_rc_timer": [
+"NvS32 (nv_state_t *)",
+[
+[
+"",
+"nv_state_t *"
+]
+]
+],
+"nv_tegra_dce_client_ipc_send_recv": [
+"NV_STATUS (NvU32, void *, NvU32)",
+[
+[
+"",
+"NvU32"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"nv_tegra_dce_register_ipc_client": [
+"NV_STATUS (NvU32, void *, nvTegraDceClientIpcCallback, NvU32 *)",
+[
+[
+"",
+"NvU32"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"nvTegraDceClientIpcCallback"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"nv_tegra_dce_unregister_ipc_client": [
+"NV_STATUS (NvU32)",
+[
+[
+"",
+"NvU32"
+]
+]
+],
+"nv_tegra_get_rm_interface_type": [
+"NvU32 (NvU32)",
+[
+[
+"",
+"NvU32"
+]
+]
+],
+"nv_unregister_peer_io_mem": [
+"void (nv_state_t *, void *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"void *"
+]
+]
+],
+"nv_unregister_phys_pages": [
+"void (nv_state_t *, void *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"void *"
+]
+]
+],
+"nv_unregister_sgt": [
+"void (nv_state_t *, struct sg_table **, void **, void *)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"struct sg_table **"
+],
+[
+"",
+"void **"
+],
+[
+"",
+"void *"
+]
+]
+],
+"nv_unregister_user_pages": [
+"void (nv_state_t *, NvU64, void **, void **)",
+[
+[
+"",
+"nv_state_t *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"void **"
+],
+[
+"",
+"void **"
+]
+]
+],
+"nvidia_caps_root": [
+"VAR nv_cap_t *",
+[]
+],
+"os_acquire_mutex": [
+"NV_STATUS (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_acquire_rwlock_read": [
+"NV_STATUS (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_acquire_rwlock_write": [
+"NV_STATUS (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_acquire_semaphore": [
+"NV_STATUS (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_acquire_spinlock": [
+"NvU64 (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_add_record_for_crashLog": [
+"void (void *, NvU32)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_alloc_mem": [
+"NV_STATUS (void **, NvU64)",
+[
+[
+"",
+"void **"
+],
+[
+"",
+"NvU64"
+]
+]
+],
+"os_alloc_mutex": [
+"NV_STATUS (void **)",
+[
+[
+"",
+"void **"
+]
+]
+],
+"os_alloc_pages_node": [
+"NV_STATUS (NvS32, NvU32, NvU32, NvU64 *)",
+[
+[
+"",
+"NvS32"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU64 *"
+]
+]
+],
+"os_alloc_rwlock": [
+"void *(void)",
+[]
+],
+"os_alloc_semaphore": [
+"void *(NvU32)",
+[
+[
+"",
+"NvU32"
+]
+]
+],
+"os_alloc_spinlock": [
+"NV_STATUS (void **)",
+[
+[
+"",
+"void **"
+]
+]
+],
+"os_alloc_wait_queue": [
+"NV_STATUS (os_wait_queue **)",
+[
+[
+"",
+"os_wait_queue **"
+]
+]
+],
+"os_allocate_temporary_file": [
+"NV_STATUS (void **, NvU64)",
+[
+[
+"",
+"void **"
+],
+[
+"",
+"NvU64"
+]
+]
+],
+"os_bug_check": [
+"void (NvU32, const char *)",
+[
+[
+"",
+"NvU32"
+],
+[
+"",
+"const char *"
+]
+]
+],
+"os_call_vgpu_vfio": [
+"NV_STATUS (void *, NvU32)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_cc_enabled": [
+"VAR NvBool",
+[]
+],
+"os_cc_sev_snp_enabled": [
+"VAR NvBool",
+[]
+],
+"os_cc_sme_enabled": [
+"VAR NvBool",
+[]
+],
+"os_cc_snp_vtom_enabled": [
+"VAR NvBool",
+[]
+],
+"os_cc_tdx_enabled": [
+"VAR NvBool",
+[]
+],
+"os_cgroup_for_pid": [
+"void *(int, void *, int)",
+[
+[
+"pid",
+"int"
+],
+[
+"pidInfo",
+"void *"
+],
+[
+"impl",
+"int"
+]
+]
+],
+"os_cgroup_get": [
+"void (void *)",
+[
+[
+"cgroup",
+"void *"
+]
+]
+],
+"os_cgroup_get_from_fd": [
+"void *(NvU32)",
+[
+[
+"fd",
+"NvU32"
+]
+]
+],
+"os_cgroup_implementation": [
+"NvU32 (void)",
+[]
+],
+"os_cgroup_parent": [
+"void *(void *)",
+[
+[
+"cgroup",
+"void *"
+]
+]
+],
+"os_cgroup_put": [
+"void (void *)",
+[
+[
+"cgroup",
+"void *"
+]
+]
+],
+"os_check_access": [
+"NvBool (RsAccessRight)",
+[
+[
+"accessRight",
+"RsAccessRight"
+]
+]
+],
+"os_close_file": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_cond_acquire_rwlock_read": [
+"NV_STATUS (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_cond_acquire_rwlock_write": [
+"NV_STATUS (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_count_tail_pages": [
+"NvU32 (NvU64)",
+[
+[
+"address",
+"NvU64"
+]
+]
+],
+"os_dbg_breakpoint": [
+"void (void)",
+[]
+],
+"os_dbg_init": [
+"void (void)",
+[]
+],
+"os_dbg_set_level": [
+"void (NvU32)",
+[
+[
+"",
+"NvU32"
+]
+]
+],
+"os_delay": [
+"NV_STATUS (NvU32)",
+[
+[
+"",
+"NvU32"
+]
+]
+],
+"os_delay_us": [
+"NV_STATUS (NvU32)",
+[
+[
+"",
+"NvU32"
+]
+]
+],
+"os_delete_record_for_crashLog": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_device_vm_present": [
+"NV_STATUS (void)",
+[]
+],
+"os_disable_console_access": [
+"void (void)",
+[]
+],
+"os_dma_buf_enabled": [
+"VAR NvBool",
+[]
+],
+"os_dmem_cgroup_register_region": [
+"void *(const char *, NvU64, NvU64, void **)",
+[
+[
+"name",
+"const char *"
+],
+[
+"size",
+"NvU64"
+],
+[
+"precharge",
+"NvU64"
+],
+[
+"prechargePool",
+"void **"
+]
+]
+],
+"os_dmem_cgroup_state_evict_valuable": [
+"NvBool (void *, void *, NvBool, NvBool *)",
+[
+[
+"limit_pool",
+"void *"
+],
+[
+"test_pool",
+"void *"
+],
+[
+"ignore_low",
+"NvBool"
+],
+[
+"ret_hit_low",
+"NvBool *"
+]
+]
+],
+"os_dmem_cgroup_try_charge": [
+"NV_STATUS (void *, NvU64, void **, void **)",
+[
+[
+"region",
+"void *"
+],
+[
+"size",
+"NvU64"
+],
+[
+"ret_pool",
+"void **"
+],
+[
+"ret_limit_pool",
+"void **"
+]
+]
+],
+"os_dmem_cgroup_uncharge": [
+"void (void *, NvU64)",
+[
+[
+"pool",
+"void *"
+],
+[
+"size",
+"NvU64"
+]
+]
+],
+"os_dmem_cgroup_unregister_region": [
+"void (void *, void *, NvU64)",
+[
+[
+"region",
+"void *"
+],
+[
+"prechargePool",
+"void *"
+],
+[
+"precharge",
+"NvU64"
+]
+]
+],
+"os_dump_stack": [
+"void (void)",
+[]
+],
+"os_enable_console_access": [
+"void (void)",
+[]
+],
+"os_enable_pci_req_atomics": [
+"NV_STATUS (void *, enum os_pci_req_atomics_type)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"enum os_pci_req_atomics_type"
+]
+]
+],
+"os_find_ns_pid": [
+"NV_STATUS (void *, NvU32 *)",
+[
+[
+"pid_info",
+"void *"
+],
+[
+"ns_pid",
+"NvU32 *"
+]
+]
+],
+"os_flush_cpu_cache_all": [
+"NV_STATUS (void)",
+[]
+],
+"os_flush_cpu_write_combine_buffer": [
+"void (void)",
+[]
+],
+"os_flush_user_cache": [
+"NV_STATUS (void)",
+[]
+],
+"os_flush_work_queue": [
+"NV_STATUS (struct os_work_queue *, NvBool)",
+[
+[
+"",
+"struct os_work_queue *"
+],
+[
+"",
+"NvBool"
+]
+]
+],
+"os_free_mem": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_free_mutex": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_free_rwlock": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_free_semaphore": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_free_spinlock": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_free_wait_queue": [
+"void (os_wait_queue *)",
+[
+[
+"",
+"os_wait_queue *"
+]
+]
+],
+"os_get_acpi_rsdp_from_uefi": [
+"NV_STATUS (NvU32 *)",
+[
+[
+"",
+"NvU32 *"
+]
+]
+],
+"os_get_cpu_count": [
+"NvU32 (void)",
+[]
+],
+"os_get_cpu_frequency": [
+"NvU64 (void)",
+[]
+],
+"os_get_cpu_number": [
+"NvU32 (void)",
+[]
+],
+"os_get_current_process": [
+"NvU32 (void)",
+[]
+],
+"os_get_current_process_flags": [
+"NvU32 (void)",
+[]
+],
+"os_get_current_process_name": [
+"void (char *, NvU32)",
+[
+[
+"",
+"char *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_get_current_thread": [
+"NV_STATUS (NvU64 *)",
+[
+[
+"",
+"NvU64 *"
+]
+]
+],
+"os_get_euid": [
+"NV_STATUS (NvU32 *)",
+[
+[
+"",
+"NvU32 *"
+]
+]
+],
+"os_get_grid_csp_support": [
+"NvU32 (void)",
+[]
+],
+"os_get_max_user_va": [
+"NvU64 (void)",
+[]
+],
+"os_get_monotonic_tick_resolution_ns": [
+"NvU64 (void)",
+[]
+],
+"os_get_monotonic_time_ns": [
+"NvU64 (void)",
+[]
+],
+"os_get_monotonic_time_ns_hr": [
+"NvU64 (void)",
+[]
+],
+"os_get_numa_node_memory_usage": [
+"NV_STATUS (NvS32, NvU64 *, NvU64 *)",
+[
+[
+"",
+"NvS32"
+],
+[
+"",
+"NvU64 *"
+],
+[
+"",
+"NvU64 *"
+]
+]
+],
+"os_get_page": [
+"NV_STATUS (NvU64)",
+[
+[
+"address",
+"NvU64"
+]
+]
+],
+"os_get_page_refcount": [
+"NvU32 (NvU64)",
+[
+[
+"address",
+"NvU64"
+]
+]
+],
+"os_get_pid_info": [
+"void *(void)",
+[]
+],
+"os_get_random_bytes": [
+"NV_STATUS (NvU8 *, NvU16)",
+[
+[
+"",
+"NvU8 *"
+],
+[
+"",
+"NvU16"
+]
+]
+],
+"os_get_reclaimable_memory_usage": [
+"NvU64 (void)",
+[]
+],
+"os_get_system_time": [
+"NV_STATUS (NvU32 *, NvU32 *)",
+[
+[
+"",
+"NvU32 *"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"os_get_version_info": [
+"NV_STATUS (os_version_info *)",
+[
+[
+"",
+"os_version_info *"
+]
+]
+],
+"os_imex_channel_count": [
+"NvS32 (void)",
+[]
+],
+"os_imex_channel_get": [
+"NvS32 (NvU64)",
+[
+[
+"",
+"NvU64"
+]
+]
+],
+"os_imex_channel_is_supported": [
+"VAR NvBool",
+[]
+],
+"os_inject_vgx_msi": [
+"NV_STATUS (NvU16, NvU64, NvU32)",
+[
+[
+"",
+"NvU16"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_io_read_byte": [
+"NvU8 (NvU32)",
+[
+[
+"",
+"NvU32"
+]
+]
+],
+"os_io_read_dword": [
+"NvU32 (NvU32)",
+[
+[
+"",
+"NvU32"
+]
+]
+],
+"os_io_read_word": [
+"NvU16 (NvU32)",
+[
+[
+"",
+"NvU32"
+]
+]
+],
+"os_io_write_byte": [
+"void (NvU32, NvU8)",
+[
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU8"
+]
+]
+],
+"os_io_write_dword": [
+"void (NvU32, NvU32)",
+[
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_io_write_word": [
+"void (NvU32, NvU16)",
+[
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU16"
+]
+]
+],
+"os_iommu_sva_bind": [
+"NV_STATUS (void *, void **, NvU32 *)",
+[
+[
+"arg",
+"void *"
+],
+[
+"handle",
+"void **"
+],
+[
+"pasid",
+"NvU32 *"
+]
+]
+],
+"os_iommu_sva_unbind": [
+"void (void *)",
+[
+[
+"handle",
+"void *"
+]
+]
+],
+"os_is_administrator": [
+"NvBool (void)",
+[]
+],
+"os_is_bif_reset_supported": [
+"NvBool (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_is_efi_enabled": [
+"NvBool (void)",
+[]
+],
+"os_is_grid_supported": [
+"NvBool (void)",
+[]
+],
+"os_is_init_ns": [
+"NvBool (void)",
+[]
+],
+"os_is_isr": [
+"NvBool (void)",
+[]
+],
+"os_is_nvswitch_present": [
+"NvBool (void)",
+[]
+],
+"os_is_queue_flush_ongoing": [
+"NvBool (struct os_work_queue *)",
+[
+[
+"",
+"struct os_work_queue *"
+]
+]
+],
+"os_is_tdisp_tdi_run_state": [
+"NvBool (void *)",
+[
+[
+"nv_state",
+"void *"
+]
+]
+],
+"os_is_vgx_hyper": [
+"NvBool (void)",
+[]
+],
+"os_lock_user_pages": [
+"NV_STATUS (void *, NvU64, void **, NvU32)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"void **"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_lookup_user_io_memory": [
+"NV_STATUS (void *, NvU64, NvU64 **)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64 **"
+]
+]
+],
+"os_map_device_paddr_range_protected": [
+"void *(NvU64, NvU64)",
+[
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64"
+]
+]
+],
+"os_map_kernel_space": [
+"void *(NvU64, NvU64, NvU32)",
+[
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_max_page_size": [
+"VAR NvU64",
+[]
+],
+"os_mem_cmp": [
+"NvS32 (const NvU8 *, const NvU8 *, NvU32)",
+[
+[
+"",
+"const NvU8 *"
+],
+[
+"",
+"const NvU8 *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_mem_copy": [
+"void *(void *, const void *, NvU32)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"const void *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_mem_set": [
+"void *(void *, NvU8, NvU32)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU8"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_memcpy_from_user": [
+"NV_STATUS (void *, const void *, NvU32)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"const void *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_memcpy_to_user": [
+"NV_STATUS (void *, const void *, NvU32)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"const void *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_numa_add_gpu_memory": [
+"NV_STATUS (void *, NvU64, NvU64, NvU32 *)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"os_numa_memblock_size": [
+"NV_STATUS (NvU64 *)",
+[
+[
+"",
+"NvU64 *"
+]
+]
+],
+"os_numa_remove_gpu_memory": [
+"NV_STATUS (void *, NvU64, NvU64, NvU32)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_nv_cap_close_fd": [
+"void (int)",
+[
+[
+"",
+"int"
+]
+]
+],
+"os_nv_cap_create_dir_entry": [
+"nv_cap_t *(nv_cap_t *, const char *, int)",
+[
+[
+"",
+"nv_cap_t *"
+],
+[
+"",
+"const char *"
+],
+[
+"",
+"int"
+]
+]
+],
+"os_nv_cap_create_file_entry": [
+"nv_cap_t *(nv_cap_t *, const char *, int)",
+[
+[
+"",
+"nv_cap_t *"
+],
+[
+"",
+"const char *"
+],
+[
+"",
+"int"
+]
+]
+],
+"os_nv_cap_destroy_entry": [
+"void (nv_cap_t *)",
+[
+[
+"",
+"nv_cap_t *"
+]
+]
+],
+"os_nv_cap_validate_and_dup_fd": [
+"int (const nv_cap_t *, int)",
+[
+[
+"",
+"const nv_cap_t *"
+],
+[
+"",
+"int"
+]
+]
+],
+"os_offline_page_at_address": [
+"NV_STATUS (NvU64)",
+[
+[
+"address",
+"NvU64"
+]
+]
+],
+"os_page_mask": [
+"VAR NvU64",
+[]
+],
+"os_page_shift": [
+"VAR NvU8",
+[]
+],
+"os_page_size": [
+"VAR NvU64",
+[]
+],
+"os_pci_init_handle": [
+"void *(NvU32, NvU8, NvU8, NvU8, NvU16 *, NvU16 *)",
+[
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU8"
+],
+[
+"",
+"NvU8"
+],
+[
+"",
+"NvU8"
+],
+[
+"",
+"NvU16 *"
+],
+[
+"",
+"NvU16 *"
+]
+]
+],
+"os_pci_read_byte": [
+"NV_STATUS (void *, NvU32, NvU8 *)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU8 *"
+]
+]
+],
+"os_pci_read_dword": [
+"NV_STATUS (void *, NvU32, NvU32 *)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU32 *"
+]
+]
+],
+"os_pci_read_word": [
+"NV_STATUS (void *, NvU32, NvU16 *)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU16 *"
+]
+]
+],
+"os_pci_remove": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_pci_remove_supported": [
+"NvBool (void)",
+[]
+],
+"os_pci_write_dword": [
+"NV_STATUS (void *, NvU32, NvU32)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_pci_write_word": [
+"NV_STATUS (void *, NvU32, NvU16)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"NvU16"
+]
+]
+],
+"os_put_page": [
+"NV_STATUS (NvU64)",
+[
+[
+"address",
+"NvU64"
+]
+]
+],
+"os_put_pid_info": [
+"void (void *)",
+[
+[
+"pid_info",
+"void *"
+]
+]
+],
+"os_queue_work_item": [
+"NV_STATUS (struct os_work_queue *, void *)",
+[
+[
+"",
+"struct os_work_queue *"
+],
+[
+"",
+"void *"
+]
+]
+],
+"os_read_device_cert_digests": [
+"NV_STATUS (void *, const NvU8 *, NvU32, NvU8 *, NvU8 *, NvU32 *)",
+[
+[
+"nv_state",
+"void *"
+],
+[
+"pCertChain",
+"const NvU8 *"
+],
+[
+"certChainSize",
+"NvU32"
+],
+[
+"pTsmDigest",
+"NvU8 *"
+],
+[
+"pLocalDigest",
+"NvU8 *"
+],
+[
+"pDigestSize",
+"NvU32 *"
+]
+]
+],
+"os_read_device_certificate": [
+"NV_STATUS (void *, NvU8 *, NvU32 *)",
+[
+[
+"nv_state",
+"void *"
+],
+[
+"pBuffer",
+"NvU8 *"
+],
+[
+"pBufferSize",
+"NvU32 *"
+]
+]
+],
+"os_read_file": [
+"NV_STATUS (void *, NvU8 *, NvU64, NvU64)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU8 *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64"
+]
+]
+],
+"os_registry_init": [
+"NV_STATUS (void)",
+[]
+],
+"os_release_mutex": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_release_rwlock_read": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_release_rwlock_write": [
+"void (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_release_semaphore": [
+"NV_STATUS (void *)",
+[
+[
+"",
+"void *"
+]
+]
+],
+"os_release_spinlock": [
+"void (void *, NvU64)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU64"
+]
+]
+],
+"os_schedule": [
+"NV_STATUS (void)",
+[]
+],
+"os_semaphore_may_sleep": [
+"NvBool (void)",
+[]
+],
+"os_snprintf": [
+"NvS32 (char *, NvU32, const char *, ...)",
+[
+[
+"",
+"char *"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"const char *"
+]
+]
+],
+"os_string_compare": [
+"NvS32 (const char *, const char *)",
+[
+[
+"",
+"const char *"
+],
+[
+"",
+"const char *"
+]
+]
+],
+"os_string_copy": [
+"char *(char *, const char *)",
+[
+[
+"",
+"char *"
+],
+[
+"",
+"const char *"
+]
+]
+],
+"os_string_length": [
+"NvU32 (const char *)",
+[
+[
+"",
+"const char *"
+]
+]
+],
+"os_strtoul": [
+"NvU32 (const char *, char **, NvU32)",
+[
+[
+"",
+"const char *"
+],
+[
+"",
+"char **"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_supports_kernel_suspend_notifiers": [
+"NvBool (void)",
+[]
+],
+"os_tdisp_enabled": [
+"VAR NvBool",
+[]
+],
+"os_tegra_igpu_perf_boost": [
+"NV_STATUS (void *, NvBool, NvU32, int)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvBool"
+],
+[
+"",
+"NvU32"
+],
+[
+"",
+"int"
+]
+]
+],
+"os_unlock_user_pages": [
+"NV_STATUS (NvU64, void *, NvU32)",
+[
+[
+"",
+"NvU64"
+],
+[
+"",
+"void *"
+],
+[
+"",
+"NvU32"
+]
+]
+],
+"os_unmap_kernel_space": [
+"void (void *, NvU64)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU64"
+]
+]
+],
+"os_wait_interruptible": [
+"void (os_wait_queue *)",
+[
+[
+"",
+"os_wait_queue *"
+]
+]
+],
+"os_wake_up": [
+"void (os_wait_queue *)",
+[
+[
+"",
+"os_wait_queue *"
+]
+]
+],
+"os_write_file": [
+"NV_STATUS (void *, NvU8 *, NvU64, NvU64)",
+[
+[
+"",
+"void *"
+],
+[
+"",
+"NvU8 *"
+],
+[
+"",
+"NvU64"
+],
+[
+"",
+"NvU64"
+]
+]
+],
+"out_string": [
+"void (const char *)",
+[
+[
+"str",
+"const char *"
+]
+]
+]
+}

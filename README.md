@@ -1,0 +1,111 @@
+# Colibri OS
+
+A 64-bit operating system for ordinary PCs, written from scratch in C. It has its
+own kernel, its own USB, disk and network drivers, its own windows and its own apps.
+It starts from a USB stick and can install itself onto an SSD.
+
+![The Colibri desktop](docs/bilder/schreibtisch.png)
+
+**This is a hobby project.** It has been tested in the QEMU emulator and on very few
+real PCs. Do not trust it with files you have no copy of. The installer writes to your
+drives; "Replace ..." erases what is named there.
+
+## What it can do
+
+- **Windows and desktop:** dock, menu bar, notifications, light and dark look, glass look
+- **Apps:** Files, Text Editor, Terminal, Settings, Calculator, Birdwatcher (programs and
+  sensors), PlayBird (game menu) and a Browser of its own with HTML, CSS and some JavaScript
+- **Office apps**, as separate downloads: PowerBird (slides), PageBird (text), CountBird (tables)
+- **Several users**, each with their own files, rights and password; `sudo` for system changes
+- **All processor cores**, separate memory for every program; a program that crashes ends alone
+- **Drives:** USB sticks, NVMe SSDs and SATA drives; saving survives a power cut
+- **Updates** from a USB stick, without losing accounts, files or settings
+- **Network:** cable and Wi-Fi (Intel AX210)
+- **Linux programs:** some run unchanged, for example Java 21 (see [docs/SYSTEM-LAYER.md](docs/SYSTEM-LAYER.md))
+- **Emergency console** (F8) that can repair the system after a crash
+
+**Not there yet:** sound, graphics acceleration (the Nvidia driver can only start the card
+and read its screens), Windows programs.
+
+## Try it
+
+You need a PC with UEFI and an Intel or AMD 64-bit processor, and an **empty** USB stick.
+
+1. Download `Colibri-<version>.zip` from the [releases](../../releases/latest).
+2. Format the stick as FAT32 and unpack the ZIP onto it, so that the folders `EFI` and
+   `COLIBRI` are at the top.
+3. Switch off "Secure Boot" in the PC's firmware settings, then pick the stick in its boot menu.
+
+To install an office app, copy its `.COLIBRI` file into the folder `COLIBRI/DESKTOP` on the
+stick (create it if needed).
+
+If a PC restarts again and again while Colibri starts, put an empty file
+`COLIBRI/SYSTEM/onecore.txt` on the stick: Colibri then uses one processor core only. The log
+is in `COLIBRI/SYSTEM/log.txt`. It can contain names of your network and devices: read it
+before you show it to anyone.
+
+## Build it
+
+On a Mac with [Homebrew](https://brew.sh):
+
+```bash
+brew install llvm lld qemu
+```
+
+```bash
+python3 -m pip install pillow
+```
+
+```bash
+python3 build.py
+```
+
+```bash
+python3 tools/run.py
+```
+
+The last command starts Colibri in QEMU. The finished stick is in `output/USB-Stick/`, and
+`python3 tools/flash.py pc` puts it on a real one (**it erases that stick**; it shows the disk
+and asks first).
+
+Three parts need foreign source code that is not in this repository. Without it the build
+leaves them out and goes on:
+
+| Part | Put this into `extern.nosync/` |
+|---|---|
+| Browser | [QuickJS-ng](https://github.com/quickjs-ng/quickjs/releases) 0.18.0, the "amalgam" download, as `quickjs-ng/` |
+| Wi-Fi | OpenBSD's kernel source as `openbsd/src/sys/`, and the two `iwlwifi-ty-a0-gf-a0` files from [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) as `intel-fw/` |
+| Nvidia | run `tools/nvidia_core.sh` |
+
+## Find your way
+
+| Folder | What is in it |
+|---|---|
+| `kernel/` | the kernel; each file says at its top what it does |
+| `sdk/` | the C library and Colibri's interface for apps. **Writing apps: [sdk/GUIDE.md](sdk/GUIDE.md)** |
+| `apps/` | the apps, one folder each |
+| `bin/` | the commands (`ls`, `cat`, `sudo` ...) |
+| `drivers/` | the layers that let OpenBSD's Wi-Fi driver and Nvidia's open driver run on Colibri |
+| `system/` | fonts and wallpapers |
+| `tools/` | linker, stick writer, emulator start, release scripts |
+| `docs/` | how the system layer works, pictures |
+
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md) (in German).
+
+## Licences
+
+Colibri's own code has no licence yet: you are welcome to read it, all other rights stay
+with the author.
+
+Parts made by others keep their own licences:
+
+| Part | Licence |
+|---|---|
+| DOOM (`apps/doom`), from doomgeneric | GPL 2, the shareware WAD by id Software |
+| BearSSL (`apps/browser/bearssl`) | MIT |
+| Fonts (`system/fonts`, `tools/fonts`) | see the licence file next to each font |
+| only in the download: QuickJS-ng, Nvidia's open GPU kernel modules | MIT |
+| only in the download: OpenBSD's Wi-Fi driver | ISC and BSD |
+| only in the download: Intel's Wi-Fi firmware | [Intel's firmware licence](licenses/intel-wifi-firmware.txt) |
+
+In Colibri itself the full texts are in `/system/licenses.txt`.

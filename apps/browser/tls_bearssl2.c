@@ -1,0 +1,23 @@
+/* BearSSL (MIT licence, see bearssl/LICENSE.txt), part 2 of 14.
+   build.py only compiles .c files at the top of the app folder, and some BearSSL
+   files share private names, so they are spread over a few such files. */
+#include "bearssl/hash/ghash_pwr8.c"
+#include "bearssl/hash/sha1.c"
+#include "bearssl/hash/sha2big.c"
+#include "bearssl/codec/pemdec.c"
+#include "bearssl/rsa/rsa_i15_pub.c"
+#include "bearssl/rsa/rsa_i31_keygen_inner.c"
+#include "bearssl/rsa/rsa_i31_pubexp.c"
+#include "bearssl/rsa/rsa_i32_priv.c"
+#include "bearssl/ec/ec_all_m31.c"
+#include "bearssl/ec/ecdsa_i15_sign_raw.c"
+#include "bearssl/ec/ecdsa_i31_vrfy_asn1.c"
+#include "bearssl/mac/hmac_ct.c"
+#include "bearssl/int/i31_moddiv.c"
+#include "bearssl/symcipher/aes_big_ctrcbc.c"
+#include "bearssl/symcipher/aes_big_enc.c"
+#include "bearssl/symcipher/aes_ct.c"
+#include "bearssl/symcipher/aes_ct64_enc.c"
+#include "bearssl/symcipher/aes_x86ni.c"
+#include "bearssl/symcipher/des_tab.c"
+#include "bearssl/symcipher/poly1305_ctmul32.c"

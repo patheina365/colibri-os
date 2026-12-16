@@ -1,0 +1,1455 @@
+/* Colibri OS -- windows, drawing and controls for programs */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <math.h>
+#include "colibri.h"
+
+#include "font.h"
+
+CTheme c_theme;
+
+/* --- System calls -------------------------------------------------------- */
+int c_spawn(const char *p) { return (int)c_syscall(SYS_SPAWN, (long)p, 0, 0, 0, 0); }
+int c_spawn_with(const char *p, const char *file) { return (int)c_syscall(SYS_SPAWN, (long)p, (long)file, 0, 0, 0); }
+int c_setting(int nr) { return (int)c_syscall(SYS_SETTING_GET, nr, 0, 0, 0, 0); }
+void c_setting_set(int nr, int v) { c_syscall(SYS_SETTING_SET, nr, v, 0, 0, 0); }
+int c_sysinfo(CSysInfo *i) { return (int)c_syscall(SYS_SYSINFO, (long)i, 0, 0, 0, 0); }
+int c_processes(CProcess *l, int max) { return (int)c_syscall(SYS_PROCESSES, (long)l, max, 0, 0, 0); }
+int c_kill(int pid) { return (int)c_syscall(SYS_KILL, pid, 0, 0, 0, 0); }
+void c_window_move(CWindow *win, int x, int y) { c_syscall(SYS_WINDOW_MOVE, win->id, x, y, 0, 0); }
+int c_windows(CWindowInfo *list, int max) { return (int)c_syscall(SYS_WINDOWS, (long)list, max, 0, 0, 0); }
+int c_window_action(int id, int action) { return (int)c_syscall(SYS_WINDOW_ACTION, id, action, 0, 0, 0); }
+void c_reboot(void) { c_syscall(SYS_REBOOT, 0, 0, 0, 0, 0); }
+int c_lock(void) { return (int)c_syscall(SYS_LOCK, 0, 0, 0, 0, 0); }
+int c_menu_set(CWindow *win, const CMenuItem *items, int count) {
+    static char t[4096];
+    int n = 0;
+    for (int i = 0; i < count && n < (int)sizeof(t) - 200; i++)
+        n += snprintf(t + n, sizeof(t) - n, "%s\t%s\t%s\t%d\n", items[i].menu, items[i].item,
+                      items[i].keys ? items[i].keys : "", items[i].id);
+    return (int)c_syscall(SYS_MENU_SET, win->id, (long)t, n, 0, 0);
+}
+int c_menu_get(int window_id, char *text, int max) { return (int)c_syscall(SYS_MENU_GET, window_id, (long)text, max, 0, 0); }
+int c_menu_pick(int window_id, int item) { return (int)c_syscall(SYS_MENU_PICK, window_id, item, 0, 0, 0); }
+
+/* --- Network --- */
+int c_net_info(CNetInfo *out) { return (int)c_syscall(SYS_NET_INFO, (long)out, 0, 0, 0, 0); }
+int c_dns_lookup(const char *name, unsigned *ip, int timeout_ms) { return (int)c_syscall(SYS_DNS, (long)name, (long)ip, timeout_ms, 0, 0); }
+int c_tcp_connect(unsigned ip, int port, int timeout_ms) { return (int)c_syscall(SYS_TCP_CONNECT, ip, port, timeout_ms, 0, 0); }
+int c_tcp_send(int h, const void *buf, int len) {
+    const char *p = buf;
+    while (len > 0) {
+        int n = (int)c_syscall(SYS_TCP_SEND, h, (long)p, len, 0, 0);
+        if (n < 0) return n;
+        p += n; len -= n;
+    }
+    return 0;
+}
+int c_tcp_recv(int h, void *buf, int max, int timeout_ms) { return (int)c_syscall(SYS_TCP_RECV, h, (long)buf, max, timeout_ms, 0); }
+void c_tcp_close(int h) { c_syscall(SYS_TCP_CLOSE, h, 0, 0, 0, 0); }
+int c_cores(CCoreInfo *info) { return (int)c_syscall(SYS_CORES, 0, (long)info, 0, 0, 0); }
+int c_cores_request(int n) { return (int)c_syscall(SYS_CORES, 1, n, 0, 0, 0); }
+int c_cores_enable(int on) { return (int)c_syscall(SYS_CORES, 2, on, 0, 0, 0); }
+int c_ping(unsigned ip, int timeout_ms) { return (int)c_syscall(SYS_PING, ip, timeout_ms, 0, 0, 0); }
+int c_ping_ex(unsigned ip, int timeout_ms, int ttl, CPingResult *r) { return (int)c_syscall(SYS_PING, ip, timeout_ms, ttl, (long)r, 0); }
+const char *c_ip_text(unsigned ip) {
+    static char t[20];
+    snprintf(t, sizeof(t), "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+    return t;
+}
+int c_window_glass_top(CWindow *win, int pixels) { return (int)c_syscall(SYS_WINDOW_GLASS_TOP, win->id, pixels, 0, 0, 0); }
+
+/* --- Drag and drop between programs (see colibri.h) ------------------------ */
+int c_drag_start(int kind, const char *text, CWindow *pic) {
+    int size = pic && pic->w == pic->h && pic->scale == c_scale() ? pic->w : 0;
+    return (int)c_syscall(SYS_DRAG_START, kind, (long)text, text ? (long)strlen(text) : 0, size ? (long)pic->pixels : 0, size);
+}
+int c_drag_get(int *kind, char *out, int max) { return (int)c_syscall(SYS_DRAG_GET, (long)kind, (long)out, max, 0, 0); }
+int c_drag_accept(int taken) { return (int)c_syscall(SYS_DRAG_ACCEPT, taken, 0, 0, 0, 0); }
+int c_cursor_show(int visible) { return (int)c_syscall(SYS_CURSOR, visible, 0, 0, 0, 0); }
+int c_random_bytes(void *buf, size_t n) {
+    for (size_t k = 0; k < n; k += 4096) {          /* (the kernel gives at most 4096 at a time) */
+        size_t m = n - k < 4096 ? n - k : 4096;
+        if (c_syscall(SYS_RANDOM, (long)((char *)buf + k), (long)m, 0, 0, 0) < 0) return -1;
+    }
+    return 0;
+}
+int c_game_mode(int what) { return (int)c_syscall(SYS_GAME_MODE, (long)what, 0, 0, 0, 0); }
+
+int c_stats(CStats *s) {
+    static CCoreInfo ci;
+    static CHwSensor sens[16];
+    CSysInfo si;
+    int n, sum = 0;
+    memset(s, 0, sizeof(*s));
+    if (c_sysinfo(&si) == 0) { s->mem_total = si.mem_total; s->mem_used = si.mem_total - si.mem_free; }
+    n = c_cores(&ci);
+    if (n > 0) {
+        s->cores = ci.online;
+        s->active = ci.active > 0 ? ci.active : n;
+        for (int i = 0; i < n && i < 64; i++) s->core_load[i] = ci.core[i].load;
+        for (int i = 0; i < s->active && i < 64; i++) sum += ci.core[i].load;
+        s->cpu = s->active ? sum / s->active : 0;
+    }
+    n = c_sensors(sens, 16);
+    for (int i = 0; i < n; i++) if (sens[i].kind == C_SENSOR_TEMP) { s->temp = sens[i].value; break; }
+    s->game_pid = c_game_mode(C_GAME_WHO);
+    s->fps = s->game_pid ? c_game_mode(C_GAME_FPS) : 0;
+    return 0;
+}
+
+int c_program_pid(const char *name) {
+    static CProcess list[64];
+    int n = c_processes(list, 64);
+    for (int i = 0; i < n; i++) if (!strcmp(list[i].name, name)) return list[i].pid;
+    return 0;
+}
+
+const char *const c_overlay_names[C_OV_COUNT] = {"Pictures a second", "Processor", "Memory", "Temperature", "Clock"};
+int c_overlay_get(int n, int *x, int *y) {
+    char k[32];
+    int size;
+    snprintf(k, sizeof(k), "playbird.overlay.%d.x", n);
+    if (x) *x = (int)c_pref_int(k, -1);
+    snprintf(k, sizeof(k), "playbird.overlay.%d.y", n);
+    if (y) *y = (int)c_pref_int(k, -1);
+    snprintf(k, sizeof(k), "playbird.overlay.%d", n);
+    size = (int)c_pref_int(k, 0);
+    return size < 0 || size > 2 ? 0 : size;
+}
+void c_overlay_set(int n, int size, int x, int y) {
+    char k[32];
+    snprintf(k, sizeof(k), "playbird.overlay.%d", n);
+    c_pref_set_int(k, C_PREF_INT, size);
+    snprintf(k, sizeof(k), "playbird.overlay.%d.x", n);
+    c_pref_set_int(k, C_PREF_INT, x);
+    snprintf(k, sizeof(k), "playbird.overlay.%d.y", n);
+    c_pref_set_int(k, C_PREF_INT, y);
+}
+
+int c_canvas(CWindow *c, int w, int h) {
+    memset(c, 0, sizeof(*c));
+    c->id = -1;
+    c->w = w;
+    c->h = h;
+    c->scale = c_scale();
+    c->pw = w * c->scale;
+    c->ph = h * c->scale;
+    c->pixels = calloc((size_t)c->pw * c->ph, 4);
+    if (!c->pixels) return -1;
+    c_clip(c, 0, 0, 0, 0);
+    return 0;
+}
+void c_canvas_free(CWindow *c) { free(c->pixels); c->pixels = 0; }
+int c_power_later(int mode, int seconds) { return (int)c_syscall(SYS_POWER_LATER, mode, seconds, 0, 0, 0); }
+int c_notify(const char *text) {
+    long n = 0;
+    while (text[n] && n < 127) n++;
+    return n ? (int)c_syscall(SYS_NOTIFY, (long)text, n, 0, 0, 0) : 0;
+}
+int c_wifi(int what, char *text, int max) { return (int)c_syscall(SYS_WIFI, what, (long)text, max, 0, 0); }
+int c_wifi_status(CWifiStatus *st) { return c_wifi(7, (char *)st, sizeof(*st)) == (int)sizeof(*st) ? 0 : -1; }
+int c_wifi_networks(CWifiNet *list, int max) { int n = c_wifi(8, (char *)list, max * (int)sizeof(CWifiNet)); return n < 0 ? 0 : n; }
+int c_wifi_join(const char *name, const char *password) {
+    char buf[128], out[512];
+    snprintf(buf, sizeof(buf), "%s\n%s", name, password ? password : "");
+    memcpy(out, buf, sizeof(buf));
+    memset(buf, 0, sizeof(buf));
+    int n = c_wifi(3, out, sizeof(out));
+    int ok = n > 0 && strstr(out, "Connecting to") != 0;
+    memset(out, 0, sizeof(out));
+    return ok ? 0 : -1;
+}
+void c_wifi_off(void) { char t[128]; c_wifi(4, t, sizeof(t)); }
+void c_wifi_forget(void) { char t[128]; c_wifi(9, t, sizeof(t)); }
+int c_devices(int what, char *text, int max) { return (int)c_syscall(SYS_DEVICES, what, (long)text, max, 0, 0); }
+int c_hardware(CHwDevice *list, int max) { return (int)c_syscall(SYS_HARDWARE, (long)list, max, 0, 0, 0); }
+int c_reset_pc(void) { return (int)c_syscall(SYS_RESET_PC, 0, 0, 0, 0, 0); }
+int c_sensors(CHwSensor *list, int max) { return (int)c_syscall(SYS_HW_SENSORS, (long)list, max, 0, 0, 0); }
+int c_gpu(int what, char *text, int max) { return (int)c_syscall(SYS_GPU, what, (long)text, max, 0, 0); }
+int c_disks(int what, int drive, unsigned long long block, char *text, int max) {
+    return (int)c_syscall(SYS_DISKS, what | drive << 8, (long)block, (long)text, max, 0);
+}
+int c_install(int what, int choice, unsigned long long size_mb, char *text, int max) {
+    return (int)c_syscall(SYS_INSTALL, what | choice << 8, (long)size_mb, (long)text, max, 0);
+}
+/* (-C_EAGAIN: Colibri is saving right now) */
+static int update_call(int what, CUpdate *u) {
+    int r;
+    memset(u, 0, sizeof(*u));
+    for (int t = 0; (r = (int)c_syscall(SYS_UPDATE, what, (long)u, 0, 0, 0)) == -C_EAGAIN && t < 100; t++) usleep(50000);
+    return r;
+}
+int c_update_look(CUpdate *u) { return update_call(0, u); }
+int c_update_run(CUpdate *u) { return update_call(1, u); }
+int c_net_cards(CNetCard *list, int max) {
+    uint32_t raw[16];
+    int n = (int)c_syscall(SYS_NET_DEVICES, (long)raw, max > 8 ? 8 : max, 0, 0, 0), i;
+    for (i = 0; i < n; i++) {
+        list[i].vendor = raw[2 * i] & 0xFFFF;
+        list[i].device = raw[2 * i] >> 16;
+        list[i].wireless = ((raw[2 * i + 1] >> 8) & 255) != 0;
+    }
+    return n < 0 ? 0 : n;
+}
+
+static int transparent;
+
+int c_scale(void) {
+    static int scale;
+    if (!scale) { scale = c_setting(SET_SCALE); if (scale < 1 || scale > 2) scale = 1; }
+    return scale;
+}
+
+void c_theme_load(void) {
+    uint32_t a = (uint32_t)c_setting(SET_ACCENT);
+    c_theme.glass = c_setting(SET_GLASS);
+    c_theme.dark = c_setting(SET_DARK);
+    c_theme.accent = 0xFF000000u | a;
+    c_theme.accent_text = C_RGB(255, 255, 255);
+    if (c_theme.dark) {
+        c_theme.background = transparent ? C_RGBA(30, 32, 40, c_theme.glass ? 0 : 255) : C_RGB(30, 32, 40);
+        c_theme.surface = transparent && c_theme.glass ? C_RGBA(255, 255, 255, 22) : C_RGB(44, 47, 56);
+        c_theme.surface2 = transparent && c_theme.glass ? C_RGBA(255, 255, 255, 38) : C_RGB(58, 62, 72);
+        c_theme.text = C_RGB(242, 244, 248);
+        c_theme.text_dim = C_RGB(160, 166, 180);
+        c_theme.line = C_RGBA(255, 255, 255, 30);
+    } else {
+        c_theme.background = transparent ? C_RGBA(250, 250, 252, c_theme.glass ? 0 : 255) : C_RGB(250, 250, 252);
+        c_theme.surface = transparent && c_theme.glass ? C_RGBA(255, 255, 255, 120) : C_RGB(240, 241, 245);
+        c_theme.surface2 = transparent && c_theme.glass ? C_RGBA(255, 255, 255, 170) : C_RGB(228, 230, 236);
+        c_theme.text = C_RGB(24, 26, 32);
+        c_theme.text_dim = C_RGB(100, 106, 120);
+        c_theme.line = C_RGBA(0, 0, 0, 26);
+    }
+}
+
+/* --- Windows ------------------------------------------------------------- */
+int c_window_open(CWindow *win, int w, int h, const char *title, int flags) {
+    uint64_t buffer = 0;
+    long id;
+    if (!(flags & (WINDOW_PANEL | WINDOW_BACKGROUND | WINDOW_OVERLAY))) {   /* too big for this screen? make it fit (like macOS does);
+                                                              the desktop always covers the whole screen */
+        CSysInfo s;
+        if (c_sysinfo(&s) == 0 && s.screen_w > 0 && s.screen_h > 0) {
+            int most_w = s.screen_w - 24, most_h = s.screen_h - 32 - 40 - 80;   /* bar, title, dock */
+            if (most_h < 40) most_h = s.screen_h - 32 - 40;
+            if (w > most_w) w = most_w;
+            if (h > most_h) h = most_h;
+            if (w < 80) w = 80;
+            if (h < 40) h = 40;
+        }
+    }
+    id = c_syscall(SYS_WINDOW_NEW, w | flags, h, (long)title, (long)&buffer, 0);
+    if (id < 0) return (int)id;
+    win->id = (int)id;
+    win->w = w;
+    win->h = h;
+    win->scale = c_scale();
+    win->pw = w * win->scale;
+    win->ph = h * win->scale;
+    win->shown = (uint32_t *)buffer;
+    win->pixels = malloc((size_t)win->pw * win->ph * 4);
+    if (!win->pixels) win->pixels = win->shown;           /* no memory: draw where it is seen */
+    else memcpy(win->pixels, win->shown, (size_t)win->pw * win->ph * 4);
+    win->flags = flags;
+    transparent = (flags & WINDOW_TRANSPARENT) != 0;
+    c_clip(win, 0, 0, 0, 0);
+    c_theme_load();
+    return 0;
+}
+void c_window_title_color(CWindow *win, CColor color) {
+    c_syscall(SYS_WINDOW_TITLE_COLOR, win->id, color ? (long)((color & 0xFFFFFF) | 0x1000000) : 0, 0, 0, 0);   /* bit 24: black counts too */
+}
+void c_window_min_size(CWindow *win, int w, int h) { c_syscall(SYS_WINDOW_MIN_SIZE, win->id, w, h, 0, 0); }
+void c_window_title(CWindow *win, const char *t) { c_syscall(SYS_WINDOW_TITLE, win->id, (long)t, 0, 0, 0); }
+int c_window_resize(CWindow *win, int w, int h) {
+    uint64_t buffer = 0;
+    long r = c_syscall(SYS_WINDOW_RESIZE, win->id, w, h, (long)&buffer, 0);
+    if (r < 0) return (int)r;
+    win->w = w;
+    win->h = h;
+    win->pw = w * win->scale;
+    win->ph = h * win->scale;
+    if (win->pixels != win->shown) free(win->pixels);
+    win->shown = (uint32_t *)buffer;
+    win->pixels = malloc((size_t)win->pw * win->ph * 4);
+    if (!win->pixels) win->pixels = win->shown;
+    else memcpy(win->pixels, win->shown, (size_t)win->pw * win->ph * 4);
+    c_clip(win, 0, 0, 0, 0);
+    return 0;
+}
+int c_sudo(const char *pw, const char *new_pw) { return (int)c_syscall(SYS_SUDO, (long)pw, (long)new_pw, 0, 0, 0); }
+int c_users(CUser *list, int max) { return (int)c_syscall(SYS_USERS, (long)list, max, 0, 0, 0); }
+int c_user_add(const char *name, const char *pw, unsigned rights) { return (int)c_syscall(SYS_USER_ADD, (long)name, (long)pw, rights, 0, 0); }
+int c_user_delete(const char *name, int files_too) { return (int)c_syscall(SYS_USER_DELETE, (long)name, files_too, 0, 0, 0); }
+int c_user_rights(const char *name, unsigned rights) { return (int)c_syscall(SYS_USER_RIGHTS, (long)name, rights, 0, 0, 0); }
+int c_user_password(const char *name, const char *pw) { return (int)c_syscall(SYS_USER_PASSWORD, (long)name, (long)pw, 0, 0, 0); }
+int c_whoami(char *name, int max) {
+    CUser u[16];
+    int n = c_users(u, 16);
+    for (int i = 0; i < n && i < 16; i++)
+        if (u[i].current) { snprintf(name, max, "%s", u[i].name); return 0; }
+    return -1;
+}
+int c_power_off(void) { return (int)c_syscall(SYS_POWEROFF, 0, 0, 0, 0, 0); }
+int c_crash_system(void) { return c_crash_test(C_CRASH_KERNEL); }
+int c_crash_test(int kind) { return (int)c_syscall(SYS_CRASH, kind, 0, 0, 0, 0); }
+int c_disk_info(CDiskInfo *i) { return (int)c_syscall(SYS_DISK_INFO, (long)i, 0, 0, 0, 0); }
+
+/* --- Settings store ------------------------------------------------------ */
+long long c_pref_int(const char *key, long long fallback) {
+    long long v = 0;
+    int t = (int)c_syscall(SYS_PREF_GET, (long)key, (long)&v, 8, 0, 0);
+    return t > 0 && t != C_PREF_TEXT ? v : fallback;
+}
+int c_pref_text(const char *key, char *out, int size) {
+    char buf[256];
+    int t = (int)c_syscall(SYS_PREF_GET, (long)key, (long)buf, sizeof(buf), 0, 0);
+    if (t != C_PREF_TEXT || size <= 0) return -1;
+    buf[sizeof(buf) - 1] = 0;
+    strncpy(out, buf, size - 1);
+    out[size - 1] = 0;
+    return 0;
+}
+int c_pref_set_int(const char *key, int type, long long value) {
+    return (int)c_syscall(SYS_PREF_SET, (long)key, type, (long)&value, 8, 0);
+}
+int c_pref_set_text(const char *key, const char *text) {
+    return (int)c_syscall(SYS_PREF_SET, (long)key, C_PREF_TEXT, (long)text, (long)strlen(text) + 1, 0);
+}
+int c_pref_delete(const char *key) { return (int)c_syscall(SYS_PREF_SET, (long)key, 0, 0, 0, 0); }
+int c_pref_list(int index, char key[48]) { return (int)c_syscall(SYS_PREF_LIST, index, (long)key, 0, 0, 0); }
+void c_window_close(CWindow *win) { c_syscall(SYS_WINDOW_CLOSE, win->id, 0, 0, 0, 0); }
+/* copy the finished part (points) from the unseen picture to the shown one */
+static void copy_shown(CWindow *win, int x, int y, int w, int h) {
+    int S = win->scale;
+    if (win->pixels == win->shown) return;
+    x *= S; y *= S; w *= S; h *= S;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > win->pw) w = win->pw - x;
+    if (y + h > win->ph) h = win->ph - y;
+    if (w <= 0 || h <= 0) return;
+    if (x == 0 && w == win->pw) { memcpy(win->shown + (size_t)y * win->pw, win->pixels + (size_t)y * win->pw, (size_t)w * h * 4); return; }
+    for (int j = y; j < y + h; j++) memcpy(win->shown + (size_t)j * win->pw + x, win->pixels + (size_t)j * win->pw + x, (size_t)w * 4);
+}
+void c_present(CWindow *win) {
+    copy_shown(win, 0, 0, win->w, win->h);
+    c_syscall(SYS_WINDOW_PRESENT, win->id, 0, 0, 0, 0);
+}
+void c_present_rect(CWindow *win, int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) copy_shown(win, 0, 0, win->w, win->h);
+    else copy_shown(win, x, y, w, h);
+    c_syscall(SYS_WINDOW_PRESENT, win->id, x, y, w, h);
+}
+/* Show only what changed since the last time (compared row by row with what
+   the screen shows): much faster than c_present for big windows when little
+   changed, e.g. typing in a document. (Was PowerBird's present_changes.) */
+static int same_row(const uint32_t *a, const uint32_t *b, int n) {
+    const uint64_t *x = (const uint64_t *)a, *y = (const uint64_t *)b;    /* 8 bytes at a time */
+    int k = n / 2;
+    for (int i = 0; i < k; i++) if (x[i] != y[i]) return 0;
+    return !(n & 1) || a[n - 1] == b[n - 1];
+}
+void c_present_changes(CWindow *win) {
+    int s = win->scale, pw = win->pw, ph = win->ph, band = 8 * s, y, run = -1, rx0 = 0, rx1 = 0;
+    if (win->pixels == win->shown) { c_present(win); return; }
+    for (y = 0; y <= ph; y += band) {               /* bands of 8 points; neighbouring changed bands are joined */
+        int x0 = pw, x1 = -1;
+        for (int j = y; j < y + band && j < ph; j++) {
+            uint32_t *a = win->pixels + (long)j * pw, *b = win->shown + (long)j * pw;
+            int l = 0, r = pw - 1;
+            if (same_row(a, b, pw)) continue;
+            while (a[l] == b[l]) l++;
+            while (a[r] == b[r]) r--;
+            if (l < x0) x0 = l;
+            if (r > x1) x1 = r;
+        }
+        if (x1 >= 0) {
+            if (run < 0) { run = y; rx0 = x0; rx1 = x1; }
+            else { if (x0 < rx0) rx0 = x0; if (x1 > rx1) rx1 = x1; }
+        } else if (run >= 0) {
+            int px = rx0 / s, py = run / s;
+            c_present_rect(win, px, py, rx1 / s - px + 1, (y > ph ? ph : y) / s - py);
+            run = -1;
+        }
+    }
+    if (run >= 0) { int px = rx0 / s, py = run / s; c_present_rect(win, px, py, rx1 / s - px + 1, ph / s - py); }
+}
+
+int c_dialog_kept_event(CEvent *e);
+int c_event(CEvent *e, int timeout_ms) {
+    int r;
+    if (c_dialog_kept_event(e)) r = 1;          /* events that waited while an Open/Save window was open */
+    else r = (int)c_syscall(SYS_EVENT, (long)e, timeout_ms, 0, 0, 0);
+    if (r == 1 && e->type == EV_REDRAW) c_theme_load();
+    return r;
+}
+
+/* --- Drawing ------------------------------------------------------------- */
+/* Everything below works in real pixels (p_...); the public c_ functions
+   take points and multiply by win->scale. */
+void c_clip(CWindow *win, int x, int y, int w, int h) {
+    int S = win->scale;
+    if (w <= 0 || h <= 0) { win->cx0 = 0; win->cy0 = 0; win->cx1 = win->pw; win->cy1 = win->ph; return; }
+    x *= S; y *= S; w *= S; h *= S;
+    win->cx0 = x < 0 ? 0 : x;
+    win->cy0 = y < 0 ? 0 : y;
+    win->cx1 = x + w > win->pw ? win->pw : x + w;
+    win->cy1 = y + h > win->ph ? win->ph : y + h;
+}
+
+static inline void plot(CWindow *win, int x, int y, CColor c, uint32_t a) {
+    uint32_t *p;
+    if (x < win->cx0 || y < win->cy0 || x >= win->cx1 || y >= win->cy1) return;
+    p = win->pixels + (long)y * win->pw + x;
+    *p = c_mix(*p, c, a);
+}
+
+static void p_fill(CWindow *win, int x, int y, int w, int h, CColor c) {
+    int i, j;
+    /* Filling the whole window with the background = starting over: replace
+       instead of blending, otherwise the old image shows through. (Other see-
+       through colours, e.g. darkening behind a dialog, are blended as usual.) */
+    if (((c >> 24) == 255 || (c >> 24) == 0 || c == c_theme.background) &&
+        x <= 0 && y <= 0 && x + w >= win->pw && y + h >= win->ph &&
+        win->cx0 == 0 && win->cy0 == 0 && win->cx1 == win->pw && win->cy1 == win->ph) {
+        uint32_t *row = win->pixels, *end = win->pixels + (long)win->pw * win->ph;
+        while (row < end) *row++ = c;
+        return;
+    }
+    if (x < win->cx0) { w -= win->cx0 - x; x = win->cx0; }
+    if (y < win->cy0) { h -= win->cy0 - y; y = win->cy0; }
+    if (x + w > win->cx1) w = win->cx1 - x;
+    if (y + h > win->cy1) h = win->cy1 - y;
+    if (w <= 0 || h <= 0) return;
+    for (j = y; j < y + h; j++) {
+        uint32_t *row = win->pixels + (long)j * win->pw + x;
+        if ((c >> 24) == 255 || !transparent) {
+            if ((c >> 24) == 255) for (i = 0; i < w; i++) row[i] = c;
+            else for (i = 0; i < w; i++) row[i] = c_mix(row[i], c, 255);
+        } else for (i = 0; i < w; i++) row[i] = ((c >> 24) == 0) ? c : c_mix(row[i], c, 255);
+    }
+}
+
+/* How much of a pixel lies inside a circle: exact distance from the pixel
+   centre to the edge, in 1/256 pixel. Result 0..256 -> 256 smooth steps. */
+static uint32_t isqrt64(uint64_t n) {
+    uint64_t r = 0, b = 1ull << 62;
+    while (b > n) b >>= 2;
+    while (b) {
+        if (n >= r + b) { n -= r + b; r = (r >> 1) + b; }
+        else r >>= 1;
+        b >>= 2;
+    }
+    return (uint32_t)r;
+}
+
+static int coverage(int px, int py, int cx, int cy, int r) {
+    int64_t dx = (int64_t)px * 256 + 128 - (int64_t)cx * 256, dy = (int64_t)py * 256 + 128 - (int64_t)cy * 256;
+    int64_t d = (int64_t)r * 256 - isqrt64((uint64_t)(dx * dx + dy * dy)) + 128;
+    return d <= 0 ? 0 : d >= 256 ? 256 : (int)d;
+}
+
+static void p_round_rect(CWindow *win, int x, int y, int w, int h, int r, CColor c) {
+    int i, j;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    if (r <= 0) { p_fill(win, x, y, w, h, c); return; }
+    p_fill(win, x, y + r, w, h - 2 * r, c);
+    for (j = 0; j < r; j++) {
+        p_fill(win, x + r, y + j, w - 2 * r, 1, c);
+        p_fill(win, x + r, y + h - 1 - j, w - 2 * r, 1, c);
+        for (i = 0; i < r; i++) {
+            uint32_t a = coverage(i, j, r, r, r) * 255 / 256;
+            if (!a) continue;
+            plot(win, x + i, y + j, c, a);
+            plot(win, x + w - 1 - i, y + j, c, a);
+            plot(win, x + i, y + h - 1 - j, c, a);
+            plot(win, x + w - 1 - i, y + h - 1 - j, c, a);
+        }
+    }
+}
+
+static void p_round_outline(CWindow *win, int x, int y, int w, int h, int r, CColor c) {
+    int i, j;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    p_fill(win, x + r, y, w - 2 * r, 1, c);
+    p_fill(win, x + r, y + h - 1, w - 2 * r, 1, c);
+    p_fill(win, x, y + r, 1, h - 2 * r, c);
+    p_fill(win, x + w - 1, y + r, 1, h - 2 * r, c);
+    for (j = 0; j < r; j++)
+        for (i = 0; i < r; i++) {
+            int d = coverage(i, j, r, r, r) - coverage(i, j, r, r, r - 1);
+            uint32_t a = (d < 0 ? 0 : d) * 255 / 256;
+            if (!a) continue;
+            plot(win, x + i, y + j, c, a);
+            plot(win, x + w - 1 - i, y + j, c, a);
+            plot(win, x + i, y + h - 1 - j, c, a);
+            plot(win, x + w - 1 - i, y + h - 1 - j, c, a);
+        }
+}
+
+void c_fill(CWindow *win, int x, int y, int w, int h, CColor c) {
+    int S = win->scale;
+    p_fill(win, x * S, y * S, w * S, h * S, c);
+}
+void c_round_rect(CWindow *win, int x, int y, int w, int h, int r, CColor c) {
+    int S = win->scale;
+    p_round_rect(win, x * S, y * S, w * S, h * S, r * S, c);
+}
+void c_round_outline(CWindow *win, int x, int y, int w, int h, int r, CColor c) {
+    int S = win->scale;
+    p_round_outline(win, x * S, y * S, w * S, h * S, r * S, c);
+    if (S == 2) p_round_outline(win, x * 2 + 1, y * 2 + 1, w * 2 - 2, h * 2 - 2, r * 2 - 1, c);    /* 1 point thick */
+}
+void c_circle(CWindow *win, int cx, int cy, int r, CColor c) { c_round_rect(win, cx - r, cy - r, 2 * r, 2 * r, r, c); }
+
+void c_line(CWindow *win, int x0, int y0, int x1, int y1, CColor c) {
+    int dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
+    int dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1, e = dx + dy, S = win->scale;
+    for (;;) {
+        p_fill(win, x0 * S, y0 * S, S, S, c);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = 2 * e;                              /* once per step: both tests see the same error */
+        if (e2 >= dy) { e += dy; x0 += sx; }
+        if (e2 <= dx) { e += dx; y0 += sy; }
+    }
+}
+
+void c_gradient(CWindow *win, int x, int y, int w, int h, CColor top, CColor bottom) {
+    int j, k, S = win->scale;
+    h *= S;
+    for (j = 0; j < h; j++) {
+        uint32_t c = 0;
+        for (k = 0; k < 32; k += 8) {
+            int a = (top >> k) & 255, b = (bottom >> k) & 255;
+            c |= (uint32_t)(a + (b - a) * j / (h > 1 ? h - 1 : 1)) << k;
+        }
+        p_fill(win, x * S, y * S + j, w * S, 1, c);
+    }
+}
+
+void c_image(CWindow *win, int x, int y, int w, int h, const uint32_t *p) {
+    int i, j, S = win->scale;
+    x *= S; y *= S; w *= S; h *= S;
+    for (j = 0; j < h; j++)
+        for (i = 0; i < w; i++) plot(win, x + i, y + j, p[j * w + i] | 0, 255);
+}
+
+/* --- Text ---------------------------------------------------------------- */
+int c_utf8_decode(const char **s) {
+    const unsigned char *p = (const unsigned char *)*s;
+    int c = *p++;
+    if (c >= 0xF0 && p[0] && p[1] && p[2]) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
+    else if (c >= 0xE0 && p[0] && p[1]) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
+    else if (c >= 0xC0 && p[0]) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
+    *s = (const char *)p;
+    return c;
+}
+int c_utf8_encode(char *dst, int c) {
+    if (c < 0x80) { dst[0] = (char)c; return 1; }
+    if (c < 0x800) { dst[0] = (char)(0xC0 | (c >> 6)); dst[1] = (char)(0x80 | (c & 63)); return 2; }
+    dst[0] = (char)(0xE0 | (c >> 12)); dst[1] = (char)(0x80 | ((c >> 6) & 63)); dst[2] = (char)(0x80 | (c & 63));
+    return 3;
+}
+
+#define UTF8_MORE(c) (((unsigned char)(c) & 0xC0) == 0x80)     /* a byte inside a character, not its start */
+int c_utf8_next(const char *s, int n, int i) {
+    if (n < 0 ? !s[i] : i >= n) return n < 0 ? i : n;
+    do i++; while ((n < 0 || i < n) && UTF8_MORE(s[i]));       /* (the 0 at the end is no UTF8_MORE) */
+    return i;
+}
+int c_utf8_prev(const char *s, int i) {
+    if (i <= 0) return 0;
+    do i--; while (i > 0 && UTF8_MORE(s[i]));
+    return i;
+}
+int c_utf8_count(const char *s, int n) {
+    int k = 0;
+    for (int i = 0; n < 0 ? s[i] != 0 : i < n; i++) if (!UTF8_MORE(s[i])) k++;
+    return k;
+}
+
+/* --- Fonts: the standard ones are set up the first time they are used ------- */
+static const struct { const char *name; int size; } standard[C_FONT_FIRST_FREE] = {
+    {"Inter-Regular", 15}, {"Inter-SemiBold", 15}, {"InterDisplay-SemiBold", 24},
+    {"InterDisplay-Bold", 46}, {"JetBrainsMono-Regular", 14},
+};
+
+static int font_ok(int font) {
+    if (font < 0) return 0;
+    if (font < C_FONT_FIRST_FREE && !font_ready(font)) {
+        int S = c_scale();
+        if (!font_setup_named(font, standard[font].name, standard[font].size * S)) return 0;
+        /* small text: thin edges a bit stronger (finer on Retina) */
+        if (standard[font].size < 20) font_set_boost(font, S == 2 ? 12 : 25);
+    }
+    return font_ready(font);
+}
+
+int c_font(const char *name, int size) {
+    int f = c_font_px(name, size * c_scale());
+    if (f >= 0 && size < 20) font_set_boost(f, c_scale() == 2 ? 12 : 25);
+    return f;
+}
+
+int c_font_height(int font) { return font_ok(font) ? font_height(font) / c_scale() : 16; }
+
+int c_text_width(const char *t, int font) {
+    int w = 0, S = c_scale();
+    if (!font_ok(font)) return 0;
+    while (*t) w += font_glyph(font, c_utf8_decode(&t))->adv;
+    return (w + S - 1) / S;
+}
+
+int c_text(CWindow *win, int x, int y, const char *t, int font, CColor color) {
+    int S = win->scale, start, baseline;
+    if (!font_ok(font)) return 0;
+    x *= S; y *= S;
+    start = x; baseline = y + font_ascent(font);
+    while (*t) {
+        const CGlyph *g = font_glyph(font, c_utf8_decode(&t));
+        int gx = x + g->x0, gy = baseline + g->y0, i, j;
+        if (g->a && gx < win->cx1 && gx + g->w > win->cx0)
+            for (j = 0; j < g->h; j++) {
+                const unsigned char *q = g->a + j * g->w;
+                for (i = 0; i < g->w; i++) if (q[i]) plot(win, gx + i, gy + j, color, q[i]);
+            }
+        x += g->adv;
+    }
+    return (x - start + S - 1) / S;
+}
+
+int c_text_wrap(CWindow *win, int x, int y, int w, const char *t, int font, CColor color) {
+    int lh = c_font_height(font) + 4, cy = y;
+    char line[512];
+    while (*t) {
+        int n = 0, last_space = -1, tw;
+        while (t[n] && t[n] != '\n' && n < 500) {
+            char probe[512];
+            memcpy(probe, t, n + 1);
+            probe[n + 1] = 0;
+            if (t[n] == ' ') last_space = n;
+            tw = c_text_width(probe, font);
+            if (tw > w && n > 0) break;
+            n++;
+        }
+        if (t[n] && t[n] != '\n' && last_space > 0) n = last_space;
+        memcpy(line, t, n);
+        line[n] = 0;
+        c_text(win, x, cy, line, font, color);
+        cy += lh;
+        t += n;
+        if (*t == ' ' || *t == '\n') t++;
+    }
+    return cy - y;
+}
+
+/* --- Controls ------------------------------------------------------------ */
+void c_ui_event(CUi *ui, const CEvent *e) {
+    switch (e->type) {
+    case EV_MOUSE_MOVE: ui->mx = e->x; ui->my = e->y; ui->mods = e->mods; break;
+    case EV_MOUSE_DOWN:
+        ui->mx = e->x; ui->my = e->y; ui->down = 1; ui->mods = e->mods;
+        ui->press_x = e->x; ui->press_y = e->y;
+        break;
+    case EV_MOUSE_UP: ui->mx = e->x; ui->my = e->y; ui->down = 0; ui->clicked = 1; ui->mods = e->mods; break;
+    case EV_RIGHT_CLICK:
+        ui->mx = ui->right_x = e->x; ui->my = ui->right_y = e->y;
+        ui->right_clicked = 1; ui->mods = e->mods;
+        break;
+    case EV_KEY: ui->key = e->key; ui->mods = e->mods; break;
+    case EV_WHEEL: ui->wheel += e->wheel; ui->mods = e->mods; break;
+    case EV_FOCUS: if (!e->x) ui->down = 0; break;
+    case EV_DRAG_END: ui->down = 0; break;               /* (the system took the button up) */
+    }
+}
+
+void c_ui_end(CUi *ui) { ui->clicked = 0; ui->key = 0; ui->wheel = 0; ui->right_clicked = 0; }
+
+/* --- Context menu ---------------------------------------------------------- */
+#define MENU_ROW 28
+#define MENU_LINE 9
+
+void c_menu_open(CMenu *m, CUi *ui) {
+    m->open = 1;
+    m->x = ui->right_clicked ? ui->right_x : ui->mx;
+    m->y = ui->right_clicked ? ui->right_y : ui->my;
+    ui->right_clicked = 0;
+    ui->clicked = 0;
+}
+
+void c_menu_hide_input(CUi *ui, CMenu *m) {
+    int focus = ui->focus;
+    if (!m->open) return;
+    m->saved = *ui;
+    m->hidden = 1;
+    memset(ui, 0, sizeof(*ui));
+    ui->mx = ui->my = ui->press_x = ui->press_y = -10000;
+    ui->focus = focus;
+}
+
+/* --- A question on a card (see colibri.h) ---------------------------------- */
+int c_ask_room(CWindow *win, CUi *ui, const char *title, const char *text, const char *yes, const char *no,
+               int room, int *rx, int *ry, int *rw) {
+    int top = text ? 80 : 52, dw = win->w - 40 < 480 ? win->w - 40 : 480, dh = top + room + 80;
+    int dx = (win->w - dw) / 2, dy = (win->h - dh) / 2;
+    if (dy < 8) dy = 8;
+    c_fill(win, 0, 0, win->w, win->h, C_RGBA(0, 0, 0, 70));                       /* the rest darkened */
+    c_round_rect(win, dx, dy + 4, dw, dh, 16, C_RGBA(0, 0, 0, 50));                 /* soft shadow */
+    c_round_rect(win, dx, dy, dw, dh, 16, c_theme.dark ? C_RGB(44, 47, 56) : C_RGB(250, 250, 252));
+    c_round_outline(win, dx, dy, dw, dh, 16, c_theme.line);
+    c_clip(win, dx + 10, dy, dw - 20, dh);                                         /* (a long name) */
+    c_text(win, dx + 22, dy + 22, title, C_FONT_BOLD, c_theme.text);
+    if (text) c_text(win, dx + 22, dy + 48, text, C_FONT_NORMAL, c_theme.text_dim);
+    c_clip(win, 0, 0, 0, 0);
+    if (rx) *rx = dx + 22;
+    if (ry) *ry = dy + top;
+    if (rw) *rw = dw - 44;
+    if (yes && c_button(win, ui, dx + dw - 122, dy + dh - 52, 100, 32, yes, 1)) return 1;
+    if (no && c_button(win, ui, dx + dw - 238, dy + dh - 52, 106, 32, no, 0)) return 2;
+    if (c_button(win, ui, dx + 22, dy + dh - 52, 100, 32, "Cancel", 0)) return 3;
+    if (ui->key == K_ESC) { ui->key = 0; return 3; }
+    return 0;
+}
+
+int c_ask(CWindow *win, CUi *ui, const char *title, const char *text, const char *yes, const char *no) {
+    return c_ask_room(win, ui, title, text, yes, no, 0, 0, 0, 0);
+}
+
+int c_menu(CWindow *win, CUi *ui, CMenu *m, const char *const *items, int n) {
+    int i, w = 0, h = 10, x, y, cy, choice = -1, fh = c_font_height(C_FONT_NORMAL);
+    if (!m->open) return -1;
+    if (m->hidden) {                            /* the real input again */
+        m->saved.focus = ui->focus;
+        *ui = m->saved;
+        m->hidden = 0;
+    }
+    for (i = 0; i < n; i++) {
+        const char *t = items[i][0] == '!' ? items[i] + 1 : items[i];
+        int tw = c_text_width(t, C_FONT_NORMAL);
+        if (strcmp(items[i], "-") && tw > w) w = tw;
+        h += strcmp(items[i], "-") ? MENU_ROW : MENU_LINE;
+    }
+    w += 44;
+    if (w < 160) w = 160;
+    x = m->x; y = m->y;
+    if (x + w > win->w - 4) x = win->w - 4 - w;
+    if (y + h > win->h - 4) y = m->y - h;
+    if (y < 4) y = 4;
+    if (x < 4) x = 4;
+    /* first decide, then draw: a menu that closes now is not drawn at all
+       (otherwise its picture stays until the next event) */
+    cy = y + 5;
+    for (i = 0; i < n; i++) {
+        int row = strcmp(items[i], "-") ? MENU_ROW : MENU_LINE;
+        if (row == MENU_ROW && items[i][0] != '!' && ui->clicked && c_ui_hover(ui, x + 5, cy, w - 10, MENU_ROW)) choice = i;
+        cy += row;
+    }
+    if (choice >= 0 || ui->key == K_ESC || ((ui->clicked || ui->right_clicked) && !c_ui_hover(ui, x, y, w, h))) {
+        m->open = 0;
+        ui->clicked = 0;
+        ui->right_clicked = 0;
+        if (ui->key == K_ESC) ui->key = 0;
+        return choice;
+    }
+    c_round_rect(win, x - 1, y + 2, w + 2, h + 2, 11, C_RGBA(0, 0, 0, 40));        /* soft shadow */
+    c_round_rect(win, x, y, w, h, 10, c_theme.dark ? C_RGBA(48, 51, 61, 250) : C_RGBA(252, 252, 254, 250));
+    c_round_outline(win, x, y, w, h, 10, c_theme.line);
+    cy = y + 5;
+    for (i = 0; i < n; i++) {
+        int off = items[i][0] == '!', over;
+        const char *t = off ? items[i] + 1 : items[i];
+        if (!strcmp(items[i], "-")) {
+            c_fill(win, x + 10, cy + MENU_LINE / 2, w - 20, 1, c_theme.line);
+            cy += MENU_LINE;
+            continue;
+        }
+        over = !off && c_ui_hover(ui, x + 5, cy, w - 10, MENU_ROW);
+        if (over) c_round_rect(win, x + 5, cy, w - 10, MENU_ROW, 6, c_theme.accent);
+        c_text(win, x + 16, cy + (MENU_ROW - fh) / 2, t, C_FONT_NORMAL,
+               over ? c_theme.accent_text : off ? c_theme.text_dim : c_theme.text);
+        cy += MENU_ROW;
+    }
+    ui->clicked = 0;
+    ui->right_clicked = 0;
+    return choice;
+}
+
+int c_ui_hover(CUi *ui, int x, int y, int w, int h) {
+    return ui->mx >= x && ui->mx < x + w && ui->my >= y && ui->my < y + h;
+}
+
+static int pressed_inside(CUi *ui, int x, int y, int w, int h) {
+    return ui->press_x >= x && ui->press_x < x + w && ui->press_y >= y && ui->press_y < y + h;
+}
+
+static CColor brighten(CColor c, int by) {
+    int r = ((c >> 16) & 255) + by, g = ((c >> 8) & 255) + by, b = (c & 255) + by;
+    if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
+    if (r < 0) r = 0; if (g < 0) g = 0; if (b < 0) b = 0;
+    return (c & 0xFF000000u) | (r << 16) | (g << 8) | b;
+}
+
+/* Buttons and fields get a little depth: a soft line below, a light edge on
+   top, a thin border -- like on the Mac. */
+int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text, int style) {
+    int hover = c_ui_hover(ui, x, y, w, h), pressed = hover && ui->down && pressed_inside(ui, x, y, w, h);
+    int r = h / 2 < 8 ? h / 2 : 8;
+    CColor bg = style ? c_theme.accent : (!c_theme.dark && !transparent ? C_RGB(255, 255, 255) : c_theme.surface2);
+    CColor fg = style ? c_theme.accent_text : c_theme.text;
+    int tw = c_text_width(text, C_FONT_BOLD);
+    if (pressed) bg = brighten(bg, c_theme.dark ? 25 : -22);
+    else if (hover) bg = brighten(bg, c_theme.dark ? 12 : -8);
+    c_round_rect(win, x, y + 1, w, h, r, C_RGBA(0, 0, 0, c_theme.dark ? 70 : 30));        /* soft line below */
+    c_round_rect(win, x, y, w, h, r, bg);
+    if (!style) c_round_outline(win, x, y, w, h, r, c_theme.dark ? C_RGBA(255, 255, 255, 22) : C_RGBA(0, 0, 0, 30));
+    if (!pressed) c_fill(win, x + r, y + 1, w - 2 * r, 1, C_RGBA(255, 255, 255, style ? 70 : (c_theme.dark ? 20 : 0)));
+    c_text(win, x + (w - tw) / 2, y + (h - c_font_height(C_FONT_BOLD)) / 2, text, C_FONT_BOLD, fg);
+    return ui->clicked && hover && pressed_inside(ui, x, y, w, h);
+}
+
+int c_switch(CWindow *win, CUi *ui, int x, int y, int *value) {
+    int w = 48, h = 28, click = ui->clicked && c_ui_hover(ui, x, y, w, h) && pressed_inside(ui, x, y, w, h);
+    int kx;
+    if (click) *value = !*value;
+    kx = *value ? x + w - h / 2 : x + h / 2;
+    c_round_rect(win, x, y, w, h, h / 2, *value ? C_RGB(52, 199, 89) : (c_theme.dark ? C_RGB(70, 74, 86) : C_RGB(220, 222, 228)));
+    c_circle(win, kx, y + h / 2 + 2, h / 2 - 2, C_RGBA(0, 0, 0, 22));                     /* knob shadow */
+    c_circle(win, kx, y + h / 2 + 1, h / 2 - 2, C_RGBA(0, 0, 0, 28));
+    c_circle(win, kx, y + h / 2, h / 2 - 2, C_RGB(255, 255, 255));
+    return click;
+}
+
+int c_slider(CWindow *win, CUi *ui, int x, int y, int w, int *value, int lo, int hi) {
+    int h = 28, old = *value, kx;
+    if (hi <= lo) hi = lo + 1;
+    if (ui->down && pressed_inside(ui, x - 10, y, w + 20, h)) {           /* held: follows the mouse */
+        int p = ui->mx - x;
+        if (p < 0) p = 0;
+        if (p > w) p = w;
+        *value = lo + (int)((long long)(hi - lo) * p / w);
+    }
+    if (*value < lo) *value = lo;
+    if (*value > hi) *value = hi;
+    kx = x + (int)((long long)(*value - lo) * w / (hi - lo));
+    c_round_rect(win, x, y + h / 2 - 3, w, 6, 3, c_theme.dark ? C_RGB(70, 74, 86) : C_RGB(220, 222, 228));
+    c_round_rect(win, x, y + h / 2 - 3, kx - x + 3, 6, 3, c_theme.accent);
+    c_circle(win, kx, y + h / 2 + 1, h / 2 - 2, C_RGBA(0, 0, 0, 30));      /* knob shadow */
+    c_circle(win, kx, y + h / 2, h / 2 - 2, C_RGB(255, 255, 255));
+    return *value != old;
+}
+
+/* An eye (show/hide password), drawn smooth: every pixel is sampled 4x4 times.
+   crossed: a line through it (the password is visible now). */
+static void draw_eye(CWindow *win, int cx, int cy, int size, CColor color, int crossed) {
+    int S = win->scale, W = size * S / 2, H = size * S * 3 / 10, R = size * S / 7 + 1;
+    float th = S * 1.6f;
+    for (int py = -H - 2 * S; py <= H + 2 * S; py++)
+        for (int px = -W - 2 * S; px <= W + 2 * S; px++) {
+            int hits = 0;
+            for (int sy = 0; sy < 4; sy++)
+                for (int sx = 0; sx < 4; sx++) {
+                    float fx = px + (sx + 0.5f) / 4, fy = py + (sy + 0.5f) / 4, t = fx / W, edge, ay = fy < 0 ? -fy : fy;
+                    int on = 0;
+                    if (t > -1.1f && t < 1.1f) {
+                        edge = H * (1 - t * t);
+                        if (edge > -th && ay - edge < th / 2 && ay - edge > -th / 2) on = 1;   /* the lid lines */
+                    }
+                    if (fx * fx + fy * fy <= (float)R * R) on = 1;                            /* the pupil */
+                    if (crossed) {                                                             /* the slash */
+                        float lx = (fx + fy * 0.9f) / 1.345f, d = (fy - fx * 0.9f) / 1.345f;
+                        if (lx > -W * 0.9f && lx < W * 0.9f && d < th / 2 && d > -th / 2) on = 1;
+                    }
+                    hits += on;
+                }
+            if (hits) {
+                uint32_t a = ((color >> 24) & 255) * (uint32_t)hits / 16;
+                p_fill(win, cx * S + px, cy * S + py, 1, 1, (color & 0xFFFFFF) | (a << 24));
+            }
+        }
+}
+
+static uint64_t pw_shown;                           /* which password fields show their text (by id) */
+
+static int textfield(CWindow *win, CUi *ui, int id, int x, int y, int w, char *text, int max, const char *placeholder, int secret) {
+    int h = 36, focus = ui->focus == id, enter = 0, tw, eye_x = x + w - 34, shown = secret && id >= 0 && id < 64 && ((pw_shown >> id) & 1);
+    if (secret && ui->clicked && c_ui_hover(ui, eye_x, y, 34, h)) {            /* the eye: show / hide */
+        if (id >= 0 && id < 64) pw_shown ^= 1ull << id;
+        shown = !shown;
+        ui->focus = id;
+        focus = 1;
+        ui->clicked = 0;
+    }
+    if (ui->clicked) {
+        if (c_ui_hover(ui, x, y, w, h)) ui->focus = id, focus = 1;
+        else if (focus) ui->focus = 0, focus = 0;
+    }
+    if (focus && ui->key) {
+        int n = (int)strlen(text);
+        if (ui->key == K_BACKSPACE) {
+            if (n) { n = c_utf8_prev(text, n); text[n] = 0; }
+        } else if (ui->key == K_ENTER) {
+            enter = 1;
+        } else if (ui->key == K_ESC) {
+            ui->focus = 0;
+        } else if ((ui->key >= 32 && ui->key < 0x100) || (ui->key >= 0x2000 && ui->key < 0xFFFF)) {
+            char t[4];
+            int k = c_utf8_encode(t, ui->key);
+            if (n + k < max) { memcpy(text + n, t, k); text[n + k] = 0; }
+        }
+        ui->key = 0;            /* consumed */
+    }
+    {
+        int ty = y + (h - c_font_height(C_FONT_NORMAL)) / 2;
+        CColor ring = (c_theme.accent & 0xFFFFFF) | 0x50000000u;
+        if (focus) c_round_outline(win, x - 3, y - 3, w + 6, h + 6, 11, ring);         /* focus ring */
+        if (focus) c_round_outline(win, x - 2, y - 2, w + 4, h + 4, 10, ring);
+        c_round_rect(win, x, y, w, h, 8, !c_theme.dark && !transparent ? C_RGB(255, 255, 255) : c_theme.surface);
+        c_round_outline(win, x, y, w, h, 8, focus ? c_theme.accent : (c_theme.dark ? C_RGBA(255, 255, 255, 30) : C_RGBA(0, 0, 0, 40)));
+        c_clip(win, x + 8, y, w - 16 - (secret ? 26 : 0), h);
+        if (text[0] && secret && !shown) {          /* a password: only dots */
+            char dots[3 * 64 + 1];
+            int n = 0;
+            for (const char *p = text; *p && n < 64 * 3; p++)
+                if (((unsigned char)*p & 0xC0) != 0x80) { memcpy(dots + n, "\xE2\x80\xA2", 3); n += 3; }
+            dots[n] = 0;
+            tw = c_text(win, x + 12, ty, dots, C_FONT_NORMAL, c_theme.text);
+        } else if (text[0]) tw = c_text(win, x + 12, ty, text, C_FONT_NORMAL, c_theme.text);
+        else { tw = 0; if (placeholder) c_text(win, x + 12 + (focus ? 6 : 0), ty, placeholder, C_FONT_NORMAL, c_theme.text_dim); }  /* the cursor stands before it, not in its first letter */
+        if (focus && (c_millis() / 530) % 2 == 0) c_fill(win, x + 13 + tw, ty + 1, 2, c_font_height(C_FONT_NORMAL) - 2, c_theme.accent);
+    }
+    c_clip(win, 0, 0, 0, 0);
+    if (secret) draw_eye(win, eye_x + 17, y + h / 2, 18, c_ui_hover(ui, eye_x, y, 34, h) ? c_theme.text : c_theme.text_dim, shown);
+    return enter;
+}
+
+int c_textfield(CWindow *win, CUi *ui, int id, int x, int y, int w, char *text, int max, const char *placeholder) {
+    return textfield(win, ui, id, x, y, w, text, max, placeholder, 0);
+}
+int c_password_field(CWindow *win, CUi *ui, int id, int x, int y, int w, char *text, int max, const char *placeholder) {
+    return textfield(win, ui, id, x, y, w, text, max, placeholder, 1);
+}
+
+/* --- Files: icons and opening -------------------------------------------- */
+#include <stdio.h>
+#include <stdlib.h>
+#include <strings.h>
+#include <ctype.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <fcntl.h>
+
+void c_draw_folder_icon(CWindow *win, int x, int y, int s) {
+    CColor back = C_RGB(76, 156, 230), front = C_RGB(110, 182, 245);
+    int r = s >= 40 ? 6 : 3;
+    c_round_rect(win, x, y + s / 6, s * 5 / 12, s / 4, r, back);
+    c_round_rect(win, x, y + s / 4, s, s * 3 / 4 - 1, r + 1, back);
+    c_round_rect(win, x, y + s * 3 / 8, s, s * 5 / 8 - 1, r + 1, front);
+}
+
+void c_draw_file_icon(CWindow *win, int x, int y, int s, const char *name) {
+    int w = s * 3 / 4, ox = x + (s - w) / 2, corner = s / 4;
+    const char *e = strrchr(name, '.');
+    CColor color = C_RGB(140, 146, 160);
+    if (e && !strcasecmp(e, ".colibri")) {          /* an installer package: a box with a hummingbird */
+        int font = c_font("Colibri", s * 2 / 3 > 6 ? s * 2 / 3 : 6), tw;
+        c_round_rect(win, x, y, s, s, s / 4, C_RGB(214, 150, 84));
+        c_gradient(win, x + 2, y + s / 2, s - 4, s / 2 - 2, C_RGBA(255, 255, 255, 0), C_RGBA(120, 60, 20, 90));
+        c_round_rect(win, x + s / 8, y + s * 5 / 8, s * 3 / 4, s / 5, s / 10, C_RGB(150, 92, 44));   /* the box edge */
+        if (font >= 0) {
+            tw = c_text_width(C_CHAR_BIRD, font);
+            c_text(win, x + (s - tw) / 2, y + s / 12, C_CHAR_BIRD, font, C_RGB(255, 255, 255));
+        }
+        return;
+    }
+    c_round_rect(win, ox, y, w, s, s >= 40 ? 5 : 3, C_RGB(255, 255, 255));
+    c_round_outline(win, ox, y, w, s, s >= 40 ? 5 : 3, C_RGBA(0, 0, 0, 50));
+    c_fill(win, ox + w - corner, y, corner, corner, C_RGB(222, 226, 234));
+    if (e && e[1]) {
+        char t[5];
+        int i, lh = s >= 40 ? 16 : 9;
+        for (i = 0; i < 3 && e[i + 1]; i++) t[i] = (char)toupper((unsigned char)e[i + 1]);
+        t[i] = 0;
+        if (!strcasecmp(e, ".txt") || !strcasecmp(e, ".md")) color = C_RGB(90, 120, 230);
+        else if (!strcasecmp(e, ".c") || !strcasecmp(e, ".h")) color = C_RGB(60, 170, 120);
+        else if (!strcasecmp(e, ".rgba") || !strcasecmp(e, ".png") || !strcasecmp(e, ".raw")) color = C_RGB(230, 120, 60);
+        c_round_rect(win, ox - 2, y + s - lh - 2, w + 4, lh, 3, color);
+        if (s >= 40) c_text(win, ox + (w - c_text_width(t, C_FONT_BOLD)) / 2, y + s - lh - 2, t, C_FONT_BOLD, C_RGB(255, 255, 255));
+    }
+}
+
+void c_draw_app_letter_icon(CWindow *win, int x, int y, int s, const char *name) {
+    char t[2] = {(char)toupper((unsigned char)name[0]), 0};
+    int font = s >= 40 ? C_FONT_LARGE : C_FONT_BOLD;
+    c_round_rect(win, x, y, s, s, s / 4, c_theme.accent);
+    c_text(win, x + (s - c_text_width(t, font)) / 2, y + (s - c_font_height(font)) / 2, t, font, C_RGB(255, 255, 255));
+}
+
+uint32_t *c_load_app_icon(const char *dir, int size) {
+    const int n = C_ICON_SIZE;
+    char p[300];
+    uint32_t *raw, *out;
+    FILE *f;
+    snprintf(p, sizeof(p), "%s/icon.rgba", dir);
+    f = fopen(p, "r");
+    if (!f) return 0;
+    raw = malloc(n * n * 4);
+    if (!raw || fread(raw, 4, n * n, f) != (size_t)(n * n)) { fclose(f); free(raw); return 0; }
+    fclose(f);
+    out = c_icon_scaled(raw, size);
+    free(raw);
+    return out;
+}
+
+uint32_t *c_icon_scaled(const uint32_t *raw, int size) {
+    const int n = C_ICON_SIZE;
+    uint32_t *out;
+    size *= c_scale();                      /* real pixels */
+    out = malloc((size_t)size * size * 4);
+    if (!out) return 0;
+    /* shrinking: average of all source pixels that fall into a target pixel
+       (weighted by opacity, so edges stay clean); growing: nearest pixel */
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++) {
+            unsigned s[4] = {0, 0, 0, 0}, cnt = 0;
+            int x0 = x * n / size, x1 = (x + 1) * n / size, y0 = y * n / size, y1 = (y + 1) * n / size;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            for (int j = y0; j < y1; j++)
+                for (int i = x0; i < x1; i++, cnt++) {
+                    uint32_t c = raw[j * n + i];
+                    unsigned a = c >> 24;
+                    s[0] += a;
+                    s[1] += ((c >> 16) & 255) * a; s[2] += ((c >> 8) & 255) * a; s[3] += (c & 255) * a;
+                }
+            out[y * size + x] = s[0] ? ((s[0] / cnt) << 24) | ((s[1] / s[0]) << 16) | ((s[2] / s[0]) << 8) | (s[3] / s[0]) : 0;
+        }
+    return out;
+}
+
+int c_is_text_file(const char *name) {
+    static const char *ext[] = {".txt", ".md", ".c", ".h", ".py", ".json", ".cfg", ".ini", ".log", ".csv", ".html", ".css", ".js", ".sh"};
+    const char *p = strrchr(name, '.');
+    if (!p) return 1;                               /* no extension: try as text */
+    for (unsigned i = 0; i < sizeof(ext) / sizeof(ext[0]); i++) if (!strcasecmp(p, ext[i])) return 1;
+    return 0;
+}
+
+/* --- Saving a document safely (see colibri.h) ---------------------------------- */
+FILE *c_save_begin(const char *path) {
+    char dir[512], tmp[520];
+    snprintf(dir, sizeof(dir), "%s", path);
+    for (char *p = dir + 1; *p; p++)                 /* the folders on the way */
+        if (*p == '/') { *p = 0; mkdir(dir, 0755); *p = '/'; }
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    return fopen(tmp, "w");
+}
+
+static int save_finish(FILE *f, const char *path, int ok) {
+    char tmp[520];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    fclose(f);
+    if (!ok || rename(tmp, path) < 0) { remove(tmp); return -1; }    /* the old file stays as it was */
+    return 0;
+}
+
+int c_save_end(FILE *f, const char *path) { return save_finish(f, path, !ferror(f)); }
+
+int c_save_file(const char *path, const void *data, size_t n) {
+    FILE *f = c_save_begin(path);
+    if (!f) return -1;
+    return save_finish(f, path, !n || fwrite(data, 1, n, f) == n);
+}
+
+/* delete a file, or a folder with everything in it */
+int c_remove_all(const char *path) {
+    struct stat st;
+    if (stat(path, &st) < 0) return -1;
+    if (S_ISDIR(st.st_mode)) {
+        for (;;) {                           /* again and again: the list changes while deleting */
+            DIR *d = opendir(path);
+            struct dirent *e;
+            char q[600];
+            int any = 0;
+            if (!d) return -1;
+            while ((e = readdir(d))) {
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                snprintf(q, sizeof(q), "%s/%s", path, e->d_name);
+                any = 1;
+                break;
+            }
+            closedir(d);
+            if (!any) break;
+            if (c_remove_all(q) < 0) return -1;
+        }
+        return rmdir(path);
+    }
+    return unlink(path);
+}
+
+/* move a file or folder into another folder (drag and drop) */
+int c_move_into(const char *path, const char *folder) {
+    const char *name = strrchr(path, '/');
+    size_t n = strlen(path);
+    char to[600];
+    struct stat st;
+    name = name ? name + 1 : path;
+    if (!*name) return -C_EINVAL;
+    if (!strncmp(folder, path, n) && (folder[n] == '/' || !folder[n])) {      /* into itself */
+        c_notify("A folder cannot go into itself");
+        return -C_EINVAL;
+    }
+    snprintf(to, sizeof(to), "%s/%s", strcmp(folder, "/") ? folder : "", name);
+    if (!strcmp(to, path)) return 0;                                         /* it is there already */
+    if (stat(to, &st) == 0) { c_notify("There is one with this name there already"); return -C_EEXIST; }
+    if (rename(path, to) < 0) { c_notify("Could not move it there"); return -1; }
+    return 1;
+}
+
+const char *c_path_name(const char *path) {
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+int c_ends_with(const char *s, const char *end) {
+    size_t a = strlen(s), b = strlen(end);
+    return a >= b && !strcasecmp(s + a - b, end);
+}
+
+int c_is_app_file(const char *name) {
+    size_t n = strlen(name);
+    return n > 4 && !strcasecmp(name + n - 4, ".app");
+}
+
+int c_app_program(const char *folder, char *out, int max) {
+    DIR *d = opendir(folder);
+    struct dirent *de;
+    struct stat st;
+    int found = 0;
+    char p[320];
+    if (d) {
+        while (!found && (de = readdir(d)))
+            if (c_is_app_file(de->d_name)) {
+                snprintf(p, sizeof(p), "%s/%s", folder, de->d_name);
+                if (stat(p, &st) == 0 && S_ISREG(st.st_mode)) { snprintf(out, max, "%s", p); found = 1; }
+            }
+        closedir(d);
+    }
+    if (!found) {                               /* apps from before: ".../program" */
+        snprintf(p, sizeof(p), "%s/program", folder);
+        if (stat(p, &st) == 0 && S_ISREG(st.st_mode)) { snprintf(out, max, "%s", p); found = 1; }
+    }
+    return found;
+}
+
+int c_is_app_dir(const char *path) {
+    char p[320];
+    return c_app_program(path, p, sizeof(p));
+}
+
+int c_spawn_app(const char *app, const char *file) {
+    char dir[160], p[320];
+    snprintf(dir, sizeof(dir), "/apps/%s", app);
+    if (!c_app_program(dir, p, sizeof(p))) {                    /* the system's own programs (installer, ...) */
+        snprintf(dir, sizeof(dir), "/system/core/%s", app);
+        if (!c_app_program(dir, p, sizeof(p))) return -C_ENOENT;
+    }
+    return file ? c_spawn_with(p, file) : c_spawn(p);
+}
+
+int c_open_path(const char *path) {
+    struct stat st;
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    if (stat(path, &st) < 0) return -1;
+    if (S_ISDIR(st.st_mode)) {
+        char p[320];
+        if (c_app_program(path, p, sizeof(p))) return c_spawn(p);
+        return c_spawn_app("files", path);
+    }
+    if (c_is_app_file(name) || !strcmp(name, "program")) return c_spawn(path);
+    if (strlen(name) > 8 && !strcasecmp(name + strlen(name) - 8, ".colibri")) return c_spawn_app("installer", path);
+    {
+        char app[300];
+        if (c_app_for_file(name, app, sizeof(app))) return c_spawn_with(app, path);
+    }
+    if (c_is_text_file(name)) return c_spawn_app("texteditor", path);
+    return -1;
+}
+
+int c_load_wallpaper(uint32_t *out, int w, int h) {
+    FILE *f = fopen("/system/wallpaper.raw", "r");
+    uint32_t head[2], *img;
+    long iw, ih, sx, sy, ox = 0, oy = 0;
+    if (!f) return 0;
+    if (fread(head, 4, 2, f) != 2 || head[0] == 0 || head[1] == 0 || head[0] > 8192 || head[1] > 8192) { fclose(f); return 0; }
+    iw = head[0]; ih = head[1];
+    img = malloc(iw * ih * 4);
+    if (!img || (long)fread(img, 4, iw * ih, f) != iw * ih) { fclose(f); free(img); return 0; }
+    fclose(f);
+    /* scale to cover the screen, centred */
+    if (iw * h > ih * w) { sy = ih; sx = ih * w / h; ox = (iw - sx) / 2; }
+    else { sx = iw; sy = iw * h / w; oy = (ih - sy) / 2; }
+    for (long y = 0; y < h; y++) {
+        uint32_t *src = img + (oy + y * sy / h) * iw + ox;
+        for (long x = 0; x < w; x++) out[y * w + x] = src[x * sx / w] | 0xFF000000u;
+    }
+    free(img);
+    return 1;
+}
+
+int c_app_for_file(const char *name, char *path, int max) {
+    const char *e = strrchr(name, '.');
+    DIR *d;
+    struct dirent *de;
+    int found = 0;
+    if (!e || !e[1]) return 0;
+    e++;
+    if (!(d = opendir("/apps"))) return 0;
+    while (!found && (de = readdir(d))) {
+        char p[300], buf[256], *t;
+        int fd, n;
+        if (de->d_name[0] == '.') continue;
+        snprintf(p, sizeof(p), "/apps/%s/opens.txt", de->d_name);
+        if ((fd = open(p, O_RDONLY)) < 0) continue;
+        n = (int)read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n <= 0) continue;
+        buf[n] = 0;
+        for (t = strtok(buf, " ,.\r\n\t"); t; t = strtok(0, " ,.\r\n\t"))
+            if (!strcasecmp(t, e)) { found = 1; break; }
+        if (found) {
+            snprintf(p, sizeof(p), "/apps/%s", de->d_name);
+            found = c_app_program(p, path, max);
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+/* --- Layout: the same building blocks in every app ------------------------ */
+CColor c_sidebar_color(void) {
+    if (c_theme.glass && transparent) return c_theme.dark ? C_RGBA(0, 0, 0, 40) : C_RGBA(255, 255, 255, 70);
+    return c_theme.dark ? C_RGB(38, 41, 50) : C_RGB(238, 239, 243);
+}
+
+/* one band of the WiFi fan: a ring piece from r0 to r1 (pixels), 45 degrees to each side of "up", round ends */
+static void wifi_band(CWindow *win, float cx, float cy, float r0, float r1, CColor c) {
+    float p[2 * 40];
+    int n = 0, steps = 16, k;
+    const float a0 = 225.f * 3.14159265f / 180, a1 = 315.f * 3.14159265f / 180;
+    for (k = 0; k <= steps; k++) {                      /* outside, left to right */
+        float a = a0 + (a1 - a0) * k / steps;
+        p[2 * n] = cx + r1 * cosf(a); p[2 * n + 1] = cy + r1 * sinf(a); n++;
+    }
+    if (r0 > 0.5f)
+        for (k = steps; k >= 0; k--) {                  /* inside, right to left */
+            float a = a0 + (a1 - a0) * k / steps;
+            p[2 * n] = cx + r0 * cosf(a); p[2 * n + 1] = cy + r0 * sinf(a); n++;
+        }
+    else { p[2 * n] = cx; p[2 * n + 1] = cy; n++; }    /* the bottom piece is a wedge */
+    c_office_polygon(win, p, &n, 1, c, 0);
+    if (r0 > 0.5f) {                                    /* round ends */
+        float rr = (r1 - r0) / 2, rm = (r0 + r1) / 2;
+        for (int e = 0; e < 2; e++) {
+            float a = e ? a1 : a0, ex = cx + rm * cosf(a), ey = cy + rm * sinf(a), q[2 * 12];
+            int m = 12;
+            for (k = 0; k < 12; k++) { q[2 * k] = ex + rr * cosf(k * 6.2831853f / 12); q[2 * k + 1] = ey + rr * sinf(k * 6.2831853f / 12); }
+            c_office_polygon(win, q, &m, 1, c, 0);
+        }
+    }
+}
+
+void c_draw_wifi(CWindow *win, int x, int y, int s, int level, CColor on, CColor off) {
+    float S = (float)win->scale, R = s * 0.66f * S, cx = (x + s / 2.f) * S, cy = (y + s * 0.5f) * S + R * 0.5f;
+    float t = 0.17f * R, g = 0.105f * R, w = R - 3 * t - 3 * g;
+    wifi_band(win, cx, cy, 0, w, level >= 0 ? on : off);
+    for (int i = 0; i < 3; i++) {
+        float r0 = w + g + i * (t + g);
+        wifi_band(win, cx, cy, r0, r0 + t, level > i ? on : off);
+    }
+}
+
+void c_draw_symbol(CWindow *win, int x, int y, int s, int sym, CColor color) {
+    CColor w = C_RGB(255, 255, 255);
+    int c = s / 2;
+    c_round_rect(win, x, y, s, s, s / 4 + 1, color);
+    switch (sym) {
+    case C_SYM_INFO:
+        c_circle(win, x + c, y + s * 3 / 10, s / 10 + 1, w);
+        c_round_rect(win, x + c - s / 10, y + s * 9 / 20, s / 5, s * 2 / 5, s / 10, w);
+        break;
+    case C_SYM_APPEARANCE:                       /* half light, half dark circle */
+        c_circle(win, x + c, y + c, s * 3 / 10, w);
+        c_clip(win, x + c, y, c, s);
+        c_circle(win, x + c, y + c, s * 3 / 10 - 2, color);
+        c_clip(win, 0, 0, 0, 0);
+        break;
+    case C_SYM_APPS: {                           /* 2 x 2 tiles, exactly in the middle */
+        int t = s / 4, gap = s / 10 > 2 ? s / 10 : 2, o = (s - 2 * t - gap) / 2;
+        for (int j = 0; j < 2; j++)
+            for (int i = 0; i < 2; i++)
+                c_round_rect(win, x + o + i * (t + gap), y + o + j * (t + gap), t, t, 2, w);
+        break;
+    }
+    case C_SYM_KEYBOARD: {                       /* keyboard with 3 keys and a space bar, centred */
+        int kw = s * 2 / 3, kh = s * 2 / 5, kx, ky;
+        kw -= (s - kw) & 1;                      /* same room left and right */
+        kh -= (s - kh) & 1;
+        kx = x + (s - kw) / 2;
+        ky = y + (s - kh) / 2;
+        c_round_rect(win, kx, ky, kw, kh, 2, w);
+        for (int i = 0; i < 3; i++) c_fill(win, kx + 3 + i * (kw - 8) / 2, ky + 3, 2, 2, color);
+        c_fill(win, kx + kw / 4, ky + kh - 5, kw - 2 * (kw / 4), 2, color);
+        break;
+    }
+    case C_SYM_FOLDER:
+        c_round_rect(win, x + s / 5, y + s * 3 / 10, s / 4, s / 6, 2, w);
+        c_round_rect(win, x + s / 5, y + s * 2 / 5, s * 3 / 5, s * 2 / 5, 2, w);
+        break;
+    case C_SYM_DESKTOP: case C_SYM_COMPUTER:
+        c_round_rect(win, x + s / 6, y + s / 4, s * 2 / 3, s * 2 / 5, 2, w);
+        c_fill(win, x + c - 1, y + s * 13 / 20, 2, s / 8, w);
+        c_fill(win, x + c - s / 6, y + s * 3 / 4, s / 3, 2, w);
+        if (sym == C_SYM_DESKTOP) c_round_rect(win, x + s / 6 + 3, y + s / 4 + 3, s / 5, s / 6, 1, color);
+        break;
+    case C_SYM_DOCUMENTS:
+        c_round_rect(win, x + s * 3 / 10, y + s / 5, s * 2 / 5, s * 3 / 5, 2, w);
+        for (int i = 0; i < 3; i++) c_fill(win, x + s * 3 / 10 + 3, y + s / 5 + 4 + i * 4, s * 2 / 5 - 6, 1, color);
+        break;
+    case C_SYM_USERS:                            /* a person: head and shoulders */
+        c_circle(win, x + c, y + s * 3 / 10 + 1, s / 6, w);
+        c_round_rect(win, x + s / 4, y + s * 11 / 20, s / 2, s * 3 / 10, s / 6, w);
+        break;
+    case C_SYM_NETWORK:
+        c_draw_wifi(win, x + s / 8, y + s / 8 + 1, s - s / 4, 3, w, w);
+        break;
+    case C_SYM_DOWNLOADS: {                      /* arrow down into a tray */
+        int cx = x + s / 2, top = y + s / 5, head = s * 3 / 10, stem = s / 12 > 1 ? s / 12 : 1;
+        c_fill(win, cx - stem / 2 - (stem & 1 ? 0 : 1) / 2, top, stem + 1, s * 2 / 5, w);
+        for (int i = 0; i < head / 2 + 1; i++)       /* the arrow head, getting narrower */
+            c_fill(win, cx - (head / 2 - i), top + s * 2 / 5 - head / 4 + i, (head / 2 - i) * 2 + 1, 1, w);
+        c_fill(win, x + s / 4, y + s * 3 / 4, s / 2 + 1, stem + 1, w);              /* tray */
+        c_fill(win, x + s / 4, y + s * 3 / 4 - s / 8, stem + 1, s / 8, w);
+        c_fill(win, x + s * 3 / 4 - stem, y + s * 3 / 4 - s / 8, stem + 1, s / 8, w);
+        break;
+    }
+    case C_SYM_FONTS:                            /* "Aa" */
+        c_text(win, x + (s - c_text_width("Aa", C_FONT_BOLD)) / 2, y + (s - c_font_height(C_FONT_BOLD)) / 2 - 1,
+               "Aa", C_FONT_BOLD, w);
+        break;
+    case C_SYM_SYSTEM:                           /* chip */
+        c_round_rect(win, x + s * 3 / 10, y + s * 3 / 10, s * 2 / 5, s * 2 / 5, 2, w);
+        for (int i = 0; i < 3; i++) {
+            int o = s * 3 / 10 + 2 + i * (s * 2 / 5 - 4) / 2;
+            c_fill(win, x + o, y + s / 5, 1, s * 3 / 5, w);
+            c_fill(win, x + s / 5, y + o, s * 3 / 5, 1, w);
+        }
+        c_round_rect(win, x + s * 3 / 10 + 2, y + s * 3 / 10 + 2, s * 2 / 5 - 4, s * 2 / 5 - 4, 1, color);
+        break;
+    }
+}
+
+int c_sidebar(CWindow *win, CUi *ui, const char *heading, const CSidebarItem *items, int count, int selected) {
+    int clicked = -1, y = 16;
+    c_fill(win, 0, 0, C_SIDEBAR_W, win->h, c_sidebar_color());
+    c_fill(win, C_SIDEBAR_W - 1, 0, 1, win->h, c_theme.line);
+    if (heading) {
+        c_text(win, 20, y, heading, C_FONT_BOLD, c_theme.text_dim);
+        y += 32;
+    }
+    for (int i = 0; i < count; i++, y += 36) {
+        int hover = c_ui_hover(ui, 8, y, C_SIDEBAR_W - 16, 32), active = i == selected;
+        if (active) c_round_rect(win, 8, y, C_SIDEBAR_W - 16, 32, 8, (c_theme.accent & 0xFFFFFF) | 0x40000000u);
+        else if (hover) c_round_rect(win, 8, y, C_SIDEBAR_W - 16, 32, 8, c_theme.surface);
+        if (items[i].symbol) c_draw_symbol(win, 16, y + 5, 22, items[i].symbol, items[i].color);
+        c_text(win, items[i].symbol ? 48 : 20, y + (32 - c_font_height(C_FONT_NORMAL)) / 2, items[i].label,
+               active ? C_FONT_BOLD : C_FONT_NORMAL, c_theme.text);
+        if (hover && ui->clicked && pressed_inside(ui, 8, y, C_SIDEBAR_W - 16, 32)) clicked = i;
+    }
+    return clicked;
+}
+
+int c_toolbar(CWindow *win, int x, const char *title) {
+    c_fill(win, x, C_TOOLBAR_H - 1, win->w - x, 1, c_theme.line);
+    if (title) {
+        c_clip(win, x, 0, win->w - x, C_TOOLBAR_H);
+        c_text(win, x + 20, (C_TOOLBAR_H - c_font_height(C_FONT_LARGE)) / 2, title, C_FONT_LARGE, c_theme.text);
+        c_clip(win, 0, 0, 0, 0);
+    }
+    return C_TOOLBAR_H;
+}
+
+int c_toolbar_button(CWindow *win, CUi *ui, int *right, int width, const char *label, int primary) {
+    if (*right >= win->w) *right = win->w - 12;      /* first button: margin from the edge */
+    *right -= width;
+    int r = c_button(win, ui, *right, (C_TOOLBAR_H - C_BUTTON_H) / 2, width, C_BUTTON_H, label, primary);
+    *right -= C_SPACE;
+    return r;
+}
+
+int c_group(CWindow *win, int x, int y, int w, const char *heading, int rows) {
+    if (heading) {
+        c_text(win, x + 4, y, heading, C_FONT_BOLD, c_theme.text_dim);
+        y += 26;
+    }
+    c_round_rect(win, x, y, w, rows * C_ROW_H, 12, c_theme.surface);
+    return y;
+}
+
+void c_group_row(CWindow *win, int x, int y, int w, int index, const char *label, const char *value) {
+    int ty = y + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2;
+    if (index > 0) c_fill(win, x + 16, y, w - 32, 1, c_theme.line);
+    c_text(win, x + 16, ty, label, C_FONT_NORMAL, c_theme.text);
+    if (value) c_text(win, x + w - 16 - c_text_width(value, C_FONT_NORMAL), ty, value, C_FONT_NORMAL, c_theme.text_dim);
+}
+
+/* --- Small helpers that many apps need ------------------------------------- */
+int c_text_right(CWindow *win, int right, int y, const char *text, int font, CColor color) {
+    return c_text(win, right - c_text_width(text, font), y, text, font, color);
+}
+
+void c_size_text(char *out, int max, unsigned long long n) {
+    if (n < 1024) snprintf(out, max, "%llu bytes", n);
+    else if (n < (1ull << 20)) snprintf(out, max, "%llu.%llu KB", n >> 10, (n & 1023) * 10 / 1024);
+    else if (n < (1ull << 30)) snprintf(out, max, "%llu.%llu MB", n >> 20, (n & ((1ull << 20) - 1)) * 10 >> 20);
+    else snprintf(out, max, "%llu.%llu GB", n >> 30, (n & ((1ull << 30) - 1)) * 10 >> 30);
+}
+
+float c_ease(float t) { return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t); }
+
+uint32_t c_crc32(const void *data, size_t len) {
+    static uint32_t table[256];
+    const unsigned char *p = data;
+    uint32_t c = 0xFFFFFFFF;
+    if (!table[1])
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t t = i;
+            for (int k = 0; k < 8; k++) t = (t >> 1) ^ (0xEDB88320 & -(t & 1));
+            table[i] = t;
+        }
+    while (len--) c = table[(c ^ *p++) & 0xFF] ^ (c >> 8);
+    return ~c;
+}
+/* A runtime (Java, the Linux base ...) keeps its version in /system/runtimes/<id>/version */
+int c_runtime_version(const char *id, char *out, int max) {
+    char path[160];
+    FILE *f;
+    int n;
+    if (!id || !*id || strchr(id, '/') || !out || max < 1) return -1;
+    snprintf(path, sizeof(path), "/system/runtimes/%s/version", id);
+    if (!(f = fopen(path, "r"))) return -1;
+    n = (int)fread(out, 1, max - 1, f);
+    fclose(f);
+    while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r' || out[n - 1] == ' ')) n--;
+    out[n] = 0;
+    return n;
+}
+

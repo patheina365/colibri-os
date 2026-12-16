@@ -1,0 +1,946 @@
+/* Settings -- sorted into sections, like every Colibri app:
+   sidebar on the left (sections), toolbar with the section name, content
+   in groups of rows. All building blocks come from the SDK (c_sidebar,
+   c_toolbar, c_group, c_group_row), so every app looks the same.
+
+   Every program is built like this:
+     1. Open a window (c_window_open)
+     2. Loop: get an event -> give it to the controls -> draw everything
+        again -> present
+     3. On EV_CLOSE: return 0 */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dirent.h>
+#include "show.h"
+#include <colibri.h>
+
+#define W 780
+#define H 600
+
+static CWindow win;
+static CUi ui;
+/* "Reset This PC" and "Update Colibri": a window of its own in the middle of the
+   screen, the rest darkened (a full-screen panel above everything), until it is
+   confirmed or cancelled. */
+static CWindow rw;                      /* the full-screen panel */
+static CUi rui;
+static void (*panel_draw)(void);        /* what is open in it, 0 = nothing */
+static char panel_pw[64];
+static const char *panel_msg;
+static int section;
+static void panel_open(void (*draw)(void));
+static void reset_draw(void);
+static void update_draw(void);
+static CUpdate update;
+
+enum { S_GENERAL, S_USERS, S_NETWORK, S_DEVICES, S_APPEARANCE, S_POWER, S_FONTS, S_APPS, S_KEYBOARD, SECTIONS };
+static const CSidebarItem sections[SECTIONS] = {
+    {"General", C_SYM_INFO, C_RGB(142, 146, 160)},
+    {"Users", C_SYM_USERS, C_RGB(255, 159, 10)},
+    {"Network", C_SYM_NETWORK, C_RGB(10, 132, 255)},
+    {"Devices", C_SYM_COMPUTER, C_RGB(88, 86, 214)},
+    {"Appearance", C_SYM_APPEARANCE, C_RGB(10, 132, 255)},
+    {"Battery & Power", C_SYM_SYSTEM, C_RGB(52, 199, 89)},
+    {"Fonts", C_SYM_FONTS, C_RGB(175, 82, 222)},
+    {"Apps", C_SYM_APPS, C_RGB(255, 149, 0)},
+    {"Keyboard", C_SYM_KEYBOARD, C_RGB(52, 199, 89)},
+};
+
+/* content area right of the sidebar */
+#define CX (C_SIDEBAR_W + 24)
+#define CW (W - C_SIDEBAR_W - 48)
+
+/* --- General ---------------------------------------------------------------- */
+static void general(int y) {
+    CSysInfo i;
+    char t[96];
+    unsigned long long s;
+    c_sysinfo(&i);
+    y = c_group(&win, CX, y, CW, "THIS PC", 4);
+    snprintf(t, sizeof(t), "Colibri OS %s", i.version);
+    c_group_row(&win, CX, y, CW, 0, "System", t);
+    c_group_row(&win, CX, y + C_ROW_H, CW, 1, "Processor", i.cpu);
+    if (c_scale() == 2) snprintf(t, sizeof(t), "Retina · %d × %d pixels", i.screen_w * 2, i.screen_h * 2);
+    else snprintf(t, sizeof(t), "%d × %d", i.screen_w, i.screen_h);
+    c_group_row(&win, CX, y + 2 * C_ROW_H, CW, 2, "Screen", t);
+    s = i.uptime_ms / 1000;
+    snprintf(t, sizeof(t), "%llu h %llu min %llu s", s / 3600, s / 60 % 60, s % 60);
+    c_group_row(&win, CX, y + 3 * C_ROW_H, CW, 3, "Running for", t);
+
+    y += 4 * C_ROW_H + 24;
+    y = c_group(&win, CX, y, CW, "MEMORY", 2);
+    {
+        double used = (i.mem_total - i.mem_free) / 1073741824.0, total = i.mem_total / 1073741824.0;
+        int bw = CW - 32, fill = total > 0 ? (int)(bw * used / total) : 0;
+        if (used < 1) snprintf(t, sizeof(t), "%.0f MB of %.1f GB used", used * 1024, total);
+        else snprintf(t, sizeof(t), "%.1f GB of %.1f GB used", used, total);
+        c_group_row(&win, CX, y, CW, 0, "Working memory", t);
+        c_round_rect(&win, CX + 16, y + C_ROW_H + 16, bw, 12, 6, c_theme.surface2);
+        c_round_rect(&win, CX + 16, y + C_ROW_H + 16, fill < 12 ? 12 : fill, 12, 6, c_theme.accent);
+    }
+    y += 2 * C_ROW_H + 24;
+    static int looked;
+    if (!looked) { looked = 1; c_update_look(&update); }            /* (says where Colibri runs from) */
+    c_text_wrap(&win, CX + 4, y, CW - 8, update.from_stick ? "Your files and settings are saved on the USB stick."
+                                                           : "Your files and settings are saved on this PC.",
+                C_FONT_NORMAL, c_theme.text_dim);
+    y += 40;
+    if (c_button(&win, &ui, CX, y, 170, 32, "Update Colibri...", 0)) panel_open(update_draw);
+    if (c_button(&win, &ui, CX + 182, y, 170, 32, "Reset This PC...", 0)) panel_open(reset_draw);
+}
+
+/* --- The panel: one question in the middle of the screen --------------------------- */
+#define RD_W 460
+
+static void panel_open(void (*draw)(void)) {
+    CSysInfo i;
+    c_sysinfo(&i);
+    if (c_window_open(&rw, i.screen_w, i.screen_h, "Settings", WINDOW_PANEL | WINDOW_TRANSPARENT) < 0) return;
+    c_window_move(&rw, 0, 0);
+    memset(&rui, 0, sizeof(rui));
+    memset(panel_pw, 0, sizeof(panel_pw));
+    panel_msg = 0;
+    rui.focus = 50;
+    panel_draw = draw;
+}
+
+static void panel_close(void) {
+    memset(panel_pw, 0, sizeof(panel_pw));
+    c_window_close(&rw);
+    panel_draw = 0;
+}
+
+/* the whole panel in one see-through colour (c_fill would blend it on top of
+   the last picture, so the darkening would grow with every frame) */
+static void r_veil(uint32_t argb) {
+    for (long i = 0, n = (long)rw.pw * rw.ph; i < n; i++) rw.pixels[i] = argb;
+}
+
+/* the darkened screen and the window, h high, with the hummingbird and a title; x / y = where
+   the text below begins */
+#define PANEL_HEAD (28 + 56 + 14 + c_font_height(C_FONT_LARGE) + 14)
+static void panel_card(int h, const char *title, int *x, int *y) {
+    int big = c_font("Colibri", 46);
+    *x = (rw.w - RD_W) / 2;
+    *y = (rw.h - h) / 2;
+    r_veil(120u << 24);                                                 /* everything else darkened */
+    c_round_rect(&rw, *x - 1, *y + 10, RD_W + 2, h + 2, 17, C_RGBA(0, 0, 0, 70));   /* shadow */
+    c_round_rect(&rw, *x, *y, RD_W, h, 16, c_theme.dark ? C_RGB(40, 42, 50) : C_RGB(248, 248, 250));
+    if (big >= 0) c_text(&rw, (rw.w - c_text_width(C_CHAR_BIRD, big)) / 2, *y + 28, C_CHAR_BIRD, big, c_theme.accent);
+    c_text(&rw, (rw.w - c_text_width(title, C_FONT_LARGE)) / 2, *y + 28 + 56 + 14, title, C_FONT_LARGE, c_theme.text);
+    *x += 28;
+    *y += PANEL_HEAD;
+}
+
+/* The lower end of the window: the password (when there is one), what went wrong, Cancel and
+   the one button. 1 = pressed, and the password was right (the program may use sudo now) */
+static int panel_has_password(void) { return c_sudo(0, 0) != 1; }       /* 1 = no password set */
+static int panel_end_height(void) {
+    return (panel_has_password() ? 44 : 0) + (panel_msg ? c_font_height(C_FONT_NORMAL) + 10 : 0) + 32 + 26;
+}
+static int panel_end(int x, int y, const char *button) {
+    int has_pw = panel_has_password(), inner = RD_W - 56, r = 0, esc = rui.key == K_ESC;   /* (the password field takes the key) */
+    if (has_pw) {
+        if (c_password_field(&rw, &rui, 50, x, y, inner, panel_pw, sizeof(panel_pw), "Your password")) rui.key = K_ENTER;
+        y += 44;
+    }
+    if (panel_msg) { c_text(&rw, x, y, panel_msg, C_FONT_NORMAL, C_COLOR_BAD); y += c_font_height(C_FONT_NORMAL) + 10; }
+    if (c_button(&rw, &rui, x + inner - 170 - 12 - 110, y, 110, 32, "Cancel", 0) || esc) { panel_close(); return 0; }
+    if (!c_button(&rw, &rui, x + inner - 170, y, 170, 32, button, 1) && rui.key != K_ENTER) return 0;
+    rui.key = 0;
+    if (has_pw) {
+        if (!panel_pw[0]) { panel_msg = "Type your password first."; return 0; }
+        r = c_sudo(panel_pw, 0);
+        memset(panel_pw, 0, sizeof(panel_pw));
+    }
+    panel_msg = r == -C_EAGAIN ? "Too many wrong passwords -- wait a few minutes."
+              : r == -C_EACCES ? "Locked -- use the emergency console (hold F8)."
+              : r < 0 ? "Wrong password." : 0;
+    return r >= 0;
+}
+
+/* --- Update Colibri ---------------------------------------------------------------
+   General -> "Update Colibri...": looks for a USB stick with a newer Colibri, again
+   and again while the window is open. The kernel does the work (kernel/update.c):
+   it takes over the screen, shows a bar and restarts the PC. */
+static void update_draw(void) {
+    static uint64_t last;
+    char line[160], small[200];
+    int x, y, inner = RD_W - 56, ready, bh = c_font_height(C_FONT_NORMAL);
+    if (update.state != C_UPDATE_READY || c_millis() - last > 4000) { c_update_look(&update); last = c_millis(); }
+    ready = update.state == C_UPDATE_READY;
+    if (ready) {
+        snprintf(line, sizeof(line), "Colibri %s is on the stick.", update.new_version);
+        snprintf(small, sizeof(small), "%s has %s now. Your account, files, apps and settings stay. "
+                 "It takes about a minute, then the PC restarts -- save your work first.",
+                 update.drive, update.old_version[0] ? update.old_version : "an older version");
+    } else if (update.state == C_UPDATE_NOT_NEWER) {
+        snprintf(line, sizeof(line), "Colibri %s is up to date.", update.old_version);
+        snprintf(small, sizeof(small), "The stick has version %s.", update.new_version);
+    } else {
+        snprintf(line, sizeof(line), "This is Colibri %s.", update.old_version);
+        snprintf(small, sizeof(small), "%s%sPlug in a USB stick with a newer Colibri. It shows up here by itself.",
+                 panel_msg ? panel_msg : "", panel_msg ? " " : "");      /* (pulled out in the middle: why it stopped) */
+    }
+    panel_card(PANEL_HEAD + c_font_height(C_FONT_BOLD) + 10 + 3 * (bh + 4) + 16 + (ready ? panel_end_height() : 32 + 26), "Update Colibri", &x, &y);
+    c_text(&rw, x, y, line, C_FONT_BOLD, c_theme.text);
+    y += c_font_height(C_FONT_BOLD) + 10;
+    c_text_wrap(&rw, x, y, inner, small, C_FONT_NORMAL, c_theme.text_dim);
+    y += 3 * (bh + 4) + 16;
+    if (!ready) {
+        if (c_button(&rw, &rui, x + inner - 110, y, 110, 32, "Close", 1) || rui.key == K_ESC || rui.key == K_ENTER) panel_close();
+        return;
+    }
+    if (panel_end(x, y, "Update and Restart")) {
+        static char why[120];
+        c_update_run(&update);                      /* does not come back when it worked */
+        snprintf(why, sizeof(why), "%s.", update.error[0] ? update.error : "The update did not start");
+        panel_msg = why;
+    }
+}
+
+/* --- Reset This PC ---------------------------------------------------------------
+   General -> "Reset This PC...": the panel explains what happens. With the
+   password the screen goes black and the little show plays: the hummingbird
+   flies in, a cat jumps at it, both fall out of the screen. Then the kernel
+   takes over the screen, erases everything with a bar that shows how far it
+   is, and restarts. */
+static CColor r_alpha(CColor c, float a) { return (c & 0xFFFFFF) | (uint32_t)(255 * (a < 0 ? 0 : a > 1 ? 1 : a)) << 24; }
+
+/* The little show on a black screen (show.c draws it); returns when the cat
+   and the hummingbird have fallen out */
+static void reset_show(void) {
+    uint64_t start = c_millis();
+    int pts = show_bird_points(rw.h), font = c_font("Colibri", pts), cw = RD_W, ch = 420;
+    ShowMask bird = {0, 0, 0};
+    uint8_t *mask = 0;
+    if (font >= 0) {        /* the bird glyph as a grey picture: white on black in a corner, then read back */
+        int bw = c_text_width(C_CHAR_BIRD, font) + 4, bh = c_font_height(font) + 4;
+        int pw = bw * rw.scale, ph = bh * rw.scale, x0 = pw, y0 = ph, x1 = -1, y1 = -1;
+        if (pw < rw.pw && ph < rw.ph) {
+            c_fill(&rw, 0, 0, bw, bh, C_RGB(0, 0, 0));
+            c_text(&rw, 2, 2, C_CHAR_BIRD, font, C_RGB(255, 255, 255));
+            for (int y = 0; y < ph; y++)
+                for (int x = 0; x < pw; x++)
+                    if ((rw.pixels[(long)y * rw.pw + x] >> 8 & 255) > 8) {
+                        if (x < x0) x0 = x;
+                        if (x > x1) x1 = x;
+                        if (y < y0) y0 = y;
+                        if (y > y1) y1 = y;
+                    }
+            if (x1 >= x0 && (mask = malloc((size_t)(x1 - x0 + 1) * (y1 - y0 + 1)))) {
+                bird.a = mask;
+                bird.w = x1 - x0 + 1;
+                bird.h = y1 - y0 + 1;
+                for (int y = 0; y < bird.h; y++)
+                    for (int x = 0; x < bird.w; x++)
+                        mask[y * bird.w + x] = (uint8_t)(rw.pixels[(long)(y0 + y) * rw.pw + x0 + x] >> 8 & 255);
+            }
+        }
+    }
+    c_cursor_show(0);                                       /* (back by itself if this window goes away) */
+    for (;;) {
+        float t = (c_millis() - start) / 1000.0f, a = c_ease(t / 0.5f);
+        CEvent e;
+        if (t > show_length()) break;
+        show_frame(&rw, mask ? &bird : 0, t);
+        if (a < 1) {                                        /* the window shrinks away */
+            int w = (int)(cw * (1 - 0.3f * a)), h = (int)(ch * (1 - 0.3f * a));
+            c_round_rect(&rw, (rw.w - w) / 2, (rw.h - h) / 2, w, h, 16, r_alpha(c_theme.dark ? C_RGB(40, 42, 50) : C_RGB(248, 248, 250), 1 - a));
+        }
+        c_present(&rw);
+        while (c_event(&e, 0)) ;                            /* keep answering */
+        c_event(&e, 12);
+    }
+    free(mask);
+    c_fill(&rw, 0, 0, rw.w, rw.h, C_RGB(0, 0, 0));
+    c_present(&rw);
+}
+
+static void reset_draw(void) {
+    int x, y, h, bh = c_font_height(C_FONT_NORMAL), inner = RD_W - 56;
+    static const char *what[] = {"your files (documents, downloads, desktop)", "apps you installed",
+                                 "your settings, the password and saved WiFi networks"};
+    h = c_font_height(C_FONT_BOLD) + 10 + 3 * (bh + 8) + 6 + 3 * (bh + 4) + 16;
+    panel_card(PANEL_HEAD + h + panel_end_height(), "Reset This PC?", &x, &y);
+    h += y;                                         /* where the password and the buttons begin */
+    c_text(&rw, x, y, "Everything of yours will be erased:", C_FONT_BOLD, c_theme.text);
+    y += c_font_height(C_FONT_BOLD) + 10;
+    for (int i = 0; i < 3; i++) {
+        c_circle(&rw, x + 8, y + bh / 2, 3, C_COLOR_BAD);
+        c_text(&rw, x + 20, y, what[i], C_FONT_NORMAL, c_theme.text);
+        y += bh + 8;
+    }
+    c_text_wrap(&rw, x, y + 6, inner, "Colibri itself stays. The PC restarts and the setup begins, like on the first day. "
+                "This cannot be undone.", C_FONT_NORMAL, c_theme.text_dim);
+    if (panel_end(x, h, "Erase Everything")) {
+        reset_show();
+        c_reset_pc();                               /* does not come back */
+        c_cursor_show(1);
+        panel_msg = "The reset did not start.";
+    }
+}
+
+/* --- Users ---------------------------------------------------------------------
+   Everyone with an account on this PC. Changing anything needs sudo: the
+   page asks for a password of someone who may use sudo first (once, then
+   the Settings may for 5 minutes). Rights: "may use sudo" (an administrator)
+   and "may sign in" (off = the account is switched off, the files stay). */
+enum { U_LIST, U_ADD, U_ONE, U_PASSWORD, U_DELETE };
+static int u_view;
+static char u_name[40];                 /* the user of U_ONE / U_PASSWORD / U_DELETE */
+static char u_f1[64], u_f2[130], u_f3[130], u_sudo_pw[130];
+static int u_new_sudo, u_keep_files;
+static const char *u_msg;
+static int u_msg_bad;
+
+static void u_go(int view) {
+    u_view = view;
+    memset(u_f2, 0, sizeof(u_f2));
+    memset(u_f3, 0, sizeof(u_f3));
+    u_msg = 0;
+    if (view == U_ADD) { u_f1[0] = 0; u_new_sudo = 0; ui.focus = c_sudo(0, 0) == 0 ? 61 : 60; }
+    if (view == U_PASSWORD) ui.focus = c_sudo(0, 0) == 0 ? 62 : 60;
+    if (view == U_ONE || view == U_DELETE) ui.focus = 60;      /* the sudo password, if it is asked */
+}
+static void u_say(const char *m, int bad) { u_msg = m; u_msg_bad = bad; }
+static void u_message(int y, int bad) { if (u_msg) c_text(&win, CX, y, u_msg, C_FONT_NORMAL, bad ? C_COLOR_BAD : C_COLOR_GOOD); }
+static const char *u_why(int r) {
+    return r == -C_EEXIST ? "There is already someone with that name."
+         : r == -C_EINVAL ? "Name: letters, digits, - and _ (at most 24). Password: at least 4 characters."
+         : r == -C_EBUSY ? "Not you yourself while you are signed in."
+         : r == -C_EPERM ? "The last one who may sign in and use sudo must keep both."
+         : r == -C_ENOSPC ? "8 users at most." : "That did not work.";
+}
+
+/* sudo first: 1 = may change things now; else draws the password row */
+static int u_unlocked(int *y) {
+    int r, enter;
+    if (c_sudo(0, 0) == 0 || c_sudo(0, 0) == 1) return 1;
+    c_text(&win, CX, *y, "Changing users needs the password of someone who may use sudo.", C_FONT_NORMAL, c_theme.text_dim);
+    *y += c_font_height(C_FONT_NORMAL) + 10;
+    enter = c_password_field(&win, &ui, 60, CX, *y, 260, u_sudo_pw, sizeof(u_sudo_pw), "Password");
+    if (c_button(&win, &ui, CX + 272, *y, 100, 32, "Unlock", 1) || enter) {
+        r = c_sudo(u_sudo_pw, 0);
+        memset(u_sudo_pw, 0, sizeof(u_sudo_pw));
+        if (r == 0 && u_view == U_ADD) ui.focus = 61;
+        if (r == 0 && u_view == U_PASSWORD) ui.focus = 62;
+        u_say(r == 0 ? 0 : r == -C_EAGAIN ? "Too many wrong passwords -- wait a few minutes." :
+              r == -C_EACCES ? "Locked -- use the emergency console (hold F8)." : "Wrong password.", r != 0);
+    }
+    *y += 46;
+    return 0;
+}
+
+static void u_avatar(int x, int y, int size, const char *name, CColor color) {
+    char init[2] = {name[0] >= 'a' && name[0] <= 'z' ? (char)(name[0] - 32) : name[0], 0};
+    c_circle(&win, x + size / 2, y + size / 2, size / 2, color);
+    int f = size > 40 ? C_FONT_LARGE : C_FONT_BOLD;
+    c_text(&win, x + (size - c_text_width(init, f)) / 2, y + (size - c_font_height(f)) / 2, init, f, C_RGB(255, 255, 255));
+}
+
+static void users_list_page(int y) {
+    CUser u[16];
+    int n = c_users(u, 16), sy;
+    if (n <= 0) {
+        c_text_wrap(&win, CX, y, CW, "There is only you, without an account yet. Set a password (General, or sudo passwd in the "
+                                     "Terminal) -- then you can add more people here.", C_FONT_NORMAL, c_theme.text_dim);
+        return;
+    }
+    sy = c_group(&win, CX, y, CW, "PEOPLE ON THIS PC", n);
+    for (int i = 0; i < n && i < 16; i++) {
+        int ry = sy + i * C_ROW_H;
+        char v[64];
+        snprintf(v, sizeof(v), "%s%s%s   ", (u[i].rights & C_RIGHT_SUDO) ? "Administrator (sudo)" : "Standard",
+                 (u[i].rights & C_RIGHT_LOGIN) ? "" : ", switched off", u[i].current ? "  -  you" : "");
+        c_group_row(&win, CX, ry, CW, i, "", v);
+        u_avatar(CX + 12, ry + 8, 28, u[i].name, (u[i].rights & C_RIGHT_LOGIN) ? C_RGB(255, 159, 10) : C_RGB(142, 146, 160));
+        c_text(&win, CX + 50, ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, u[i].name, C_FONT_NORMAL, c_theme.text);
+        c_text(&win, CX + CW - 22, ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, ">", C_FONT_NORMAL, c_theme.text_dim);
+        if (ui.clicked && c_ui_hover(&ui, CX, ry, CW, C_ROW_H)) { snprintf(u_name, sizeof(u_name), "%s", u[i].name); u_go(U_ONE); }
+    }
+    y = sy + n * C_ROW_H + 16;
+    if (c_button(&win, &ui, CX, y, 140, 32, "Add User...", 0)) u_go(U_ADD);
+    y += 48;
+    c_text_wrap(&win, CX + 4, y, CW - 8, "Every user has their own Documents, Desktop and Downloads (in /users). On the lock screen "
+                "everyone picks their name. An administrator may use sudo: install apps, change the system and the users.",
+                C_FONT_NORMAL, c_theme.text_dim);
+}
+
+static void users_add_page(int y) {
+    int r;
+    if (!u_unlocked(&y)) { u_message(y, 1); return; }
+    c_textfield(&win, &ui, 61, CX, y, 300, u_f1, 25, "Name");
+    y += 44;
+    c_password_field(&win, &ui, 62, CX, y, 300, u_f2, sizeof(u_f2), "Password (or empty: none)");
+    y += 44;
+    c_password_field(&win, &ui, 63, CX, y, 300, u_f3, sizeof(u_f3), "Password again");
+    y += 50;
+    c_text(&win, CX, y + 4, "May use sudo (administrator)", C_FONT_NORMAL, c_theme.text);
+    c_switch(&win, &ui, CX + 300 - 52, y, &u_new_sudo);
+    y += 46;
+    u_message(y, u_msg_bad);
+    y += 30;
+    if (c_button(&win, &ui, CX, y, 110, 32, "Cancel", 0) || ui.key == K_ESC) { u_go(U_LIST); return; }
+    if (c_button(&win, &ui, CX + 122, y, 140, 32, "Add User", 1) || ui.key == K_ENTER) {
+        if (!u_f1[0]) { u_say("Type a name.", 1); return; }
+        if (strcmp(u_f2, u_f3)) { u_say("The two passwords are not the same.", 1); return; }
+        r = c_user_add(u_f1, u_f2[0] ? u_f2 : 0, C_RIGHT_LOGIN | (u_new_sudo ? C_RIGHT_SUDO : 0));
+        if (r < 0) { u_say(u_why(r), 1); return; }
+        u_go(U_LIST);
+    }
+}
+
+static int u_find(CUser *me) {
+    CUser u[16];
+    int n = c_users(u, 16);
+    for (int i = 0; i < n && i < 16; i++) if (!strcasecmp(u[i].name, u_name)) { *me = u[i]; return 1; }
+    return 0;
+}
+
+static void users_one_page(int y) {
+    CUser me;
+    int sudo_on, login_on, sy;
+    if (!u_find(&me)) { u_go(U_LIST); return; }
+    u_avatar(CX, y, 56, me.name, C_RGB(255, 159, 10));
+    c_text(&win, CX + 72, y + 6, me.name, C_FONT_LARGE, c_theme.text);
+    c_text(&win, CX + 72, y + 34, me.current ? "Signed in now" : me.has_password ? "Has a password" : "No password",
+           C_FONT_NORMAL, c_theme.text_dim);
+    y += 76;
+    if (!u_unlocked(&y)) { u_message(y, 1); y += 30; }
+    else {
+        sudo_on = (me.rights & C_RIGHT_SUDO) != 0;
+        login_on = (me.rights & C_RIGHT_LOGIN) != 0;
+        sy = c_group(&win, CX, y, CW, "RIGHTS", 2);
+        c_group_row(&win, CX, sy, CW, 0, "May use sudo (administrator)", 0);
+        if (c_switch(&win, &ui, CX + CW - 64, sy + (C_ROW_H - 28) / 2, &sudo_on)) {
+            int r = c_user_rights(me.name, (sudo_on ? C_RIGHT_SUDO : 0) | (login_on ? C_RIGHT_LOGIN : 0));
+            u_say(r < 0 ? u_why(r) : 0, r < 0);
+        }
+        c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "May sign in", 0);
+        if (c_switch(&win, &ui, CX + CW - 64, sy + C_ROW_H + (C_ROW_H - 28) / 2, &login_on)) {
+            int r = c_user_rights(me.name, (sudo_on ? C_RIGHT_SUDO : 0) | (login_on ? C_RIGHT_LOGIN : 0));
+            u_say(r < 0 ? u_why(r) : 0, r < 0);
+        }
+        y = sy + 2 * C_ROW_H + 16;
+        u_message(y, u_msg_bad);
+        y += 30;
+        if (c_button(&win, &ui, CX, y, 180, 32, "Change Password...", 0)) u_go(U_PASSWORD);
+        if (!me.current && c_button(&win, &ui, CX + 192, y, 150, 32, "Delete User...", 0)) { u_keep_files = 0; u_go(U_DELETE); }
+        y += 48;
+    }
+    if (c_button(&win, &ui, CX, y, 110, 32, "Back", 0) || ui.key == K_ESC) u_go(U_LIST);
+}
+
+static void users_password_page(int y) {
+    int r, enter;
+    c_text(&win, CX, y, "A new password for:", C_FONT_NORMAL, c_theme.text_dim);
+    c_text(&win, CX + c_text_width("A new password for: ", C_FONT_NORMAL), y, u_name, C_FONT_BOLD, c_theme.text);
+    y += 34;
+    if (!u_unlocked(&y)) { u_message(y, 1); return; }
+    c_password_field(&win, &ui, 62, CX, y, 300, u_f2, sizeof(u_f2), "New password");
+    y += 44;
+    enter = c_password_field(&win, &ui, 63, CX, y, 300, u_f3, sizeof(u_f3), "Again");
+    y += 50;
+    u_message(y, 1);
+    y += 30;
+    if (c_button(&win, &ui, CX, y, 110, 32, "Cancel", 0) || ui.key == K_ESC) { u_go(U_ONE); return; }
+    if (c_button(&win, &ui, CX + 122, y, 160, 32, "No Password", 0)) {
+        r = c_user_password(u_name, 0);
+        if (r < 0) u_say(u_why(r), 1); else u_go(U_ONE);
+        return;
+    }
+    if (c_button(&win, &ui, CX + 294, y, 110, 32, "Save", 1) || enter) {
+        if (strlen(u_f2) < 4) { u_say("At least 4 characters.", 1); return; }
+        if (strcmp(u_f2, u_f3)) { u_say("The two are not the same.", 1); return; }
+        r = c_user_password(u_name, u_f2);
+        if (r < 0) u_say(u_why(r), 1); else u_go(U_ONE);
+    }
+}
+
+static void users_delete_page(int y) {
+    char t[160];
+    int r;
+    snprintf(t, sizeof(t), "Delete %s?", u_name);
+    c_text(&win, CX, y, t, C_FONT_LARGE, c_theme.text);
+    y += 40;
+    snprintf(t, sizeof(t), u_keep_files ? "The account goes. The files in /users/%s stay." :
+                                          "The account goes, and all files in /users/%s with it -- for good.", u_name);
+    y += c_text_wrap(&win, CX, y, CW, t, C_FONT_NORMAL, u_keep_files ? c_theme.text_dim : C_COLOR_BAD) + 14;
+    c_text(&win, CX, y + 4, "Keep their files", C_FONT_NORMAL, c_theme.text);
+    c_switch(&win, &ui, CX + 200, y, &u_keep_files);
+    y += 50;
+    if (!u_unlocked(&y)) { u_message(y, 1); return; }
+    u_message(y, 1);
+    y += 30;
+    if (c_button(&win, &ui, CX, y, 110, 32, "Cancel", 0) || ui.key == K_ESC) { u_go(U_ONE); return; }
+    if (c_button(&win, &ui, CX + 122, y, 150, 32, "Delete User", 1)) {
+        r = c_user_delete(u_name, !u_keep_files);
+        if (r < 0) u_say(u_why(r), 1); else u_go(U_LIST);
+    }
+}
+
+static void users_section(int y) {
+    switch (u_view) {
+    case U_LIST: users_list_page(y); break;
+    case U_ADD: users_add_page(y); break;
+    case U_ONE: users_one_page(y); break;
+    case U_PASSWORD: users_password_page(y); break;
+    case U_DELETE: users_delete_page(y); break;
+    }
+}
+
+/* --- Appearance ------------------------------------------------------------- */
+/* Wallpapers: /system/wallpapers/<nr>-<name>.png are the small previews (made by
+   build.py next to the packed pictures). A click sets SET_WALLPAPER: the system
+   unpacks that picture, the desktop and the lock screen show it at once, and
+   it is kept for the next start (system.wallpaper). */
+#define MAX_WALLS 8
+#define WALL_GAP 12
+static struct { int nr; char name[32]; uint32_t *px; } walls[MAX_WALLS];
+static int wall_count = -1, wall_w, wall_h;
+
+/* the preview, w x h points: scaled down (each real pixel = the average of
+   the pixels it covers) and with round corners */
+static uint32_t *wall_preview(const uint32_t *src, int sw, int sh, int w, int h) {
+    int S = c_scale(), pw = w * S, ph = h * S, r = 8 * S;
+    uint32_t *out = malloc((size_t)pw * ph * 4);
+    if (!out) return 0;
+    for (int y = 0; y < ph; y++)
+        for (int x = 0; x < pw; x++) {
+            int x0 = x * sw / pw, x1 = (x + 1) * sw / pw, y0 = y * sh / ph, y1 = (y + 1) * sh / ph;
+            unsigned sr = 0, sg = 0, sb = 0, n = 0, a = 255;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            for (int yy = y0; yy < y1; yy++)
+                for (int xx = x0; xx < x1; xx++) {
+                    uint32_t c = src[yy * sw + xx];
+                    sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255; n++;
+                }
+            {   /* round corners, soft edge */
+                int cx = x < r ? r - x : x >= pw - r ? x - (pw - r - 1) : 0;
+                int cy = y < r ? r - y : y >= ph - r ? y - (ph - r - 1) : 0;
+                if (cx && cy) {
+                    int d2 = cx * cx + cy * cy, in = (r - 1) * (r - 1), outr = r * r;
+                    a = d2 <= in ? 255 : d2 >= outr ? 0 : (unsigned)(255 * (outr - d2) / (outr - in));
+                }
+            }
+            out[y * pw + x] = a << 24 | (sr / n) << 16 | (sg / n) << 8 | (sb / n);
+        }
+    return out;
+}
+
+static int wall_compare(const void *a, const void *b) {
+    return ((const int *)a)[0] - ((const int *)b)[0];      /* by number (the first field) */
+}
+
+static void walls_load(int w, int h) {
+    DIR *d = opendir("/system/wallpapers");
+    struct dirent *e;
+    wall_count = 0;
+    wall_w = w;
+    wall_h = h;
+    if (!d) return;
+    while ((e = readdir(d)) && wall_count < MAX_WALLS) {
+        int nr = 0, i = 0, len = (int)strlen(e->d_name), sw, sh;
+        char p[300];
+        uint32_t *img;
+        while (e->d_name[i] >= '0' && e->d_name[i] <= '9') nr = nr * 10 + e->d_name[i++] - '0';
+        if (!i || e->d_name[i] != '-' || len < 5 || strcasecmp(e->d_name + len - 4, ".png")) continue;
+        snprintf(p, sizeof(p), "/system/wallpapers/%s", e->d_name);
+        if (!(img = c_image_load(p, &sw, &sh))) continue;
+        walls[wall_count].nr = nr;
+        snprintf(walls[wall_count].name, sizeof(walls[0].name), "%.*s", len - 5 - i, e->d_name + i + 1);
+        if (walls[wall_count].name[0] >= 'a' && walls[wall_count].name[0] <= 'z') walls[wall_count].name[0] -= 32;
+        walls[wall_count].px = wall_preview(img, sw, sh, w, h);
+        free(img);
+        if (walls[wall_count].px) wall_count++;
+    }
+    closedir(d);
+    qsort(walls, wall_count, sizeof(walls[0]), wall_compare);
+}
+
+/* the row of previews on a card; returns the y below it */
+static int wallpaper_group(int y) {
+    int n, w, h, now = c_setting(SET_WALLPAPER), fh = c_font_height(C_FONT_NORMAL), cy;
+    if (wall_count < 0) {
+        int per = 4;                                     /* room for four in a row */
+        w = (CW - 32 - (per - 1) * WALL_GAP) / per;
+        walls_load(w, w * 10 / 16);
+    }
+    n = wall_count;
+    w = wall_w;
+    h = wall_h;
+    if (n == 0) return y;
+    cy = c_group(&win, CX, y, CW, "WALLPAPER", 0);
+    c_round_rect(&win, CX, cy, CW, 16 + h + 10 + fh + 14, 12, c_theme.surface);
+    for (int i = 0; i < n; i++) {
+        int x = CX + 16 + i * (w + WALL_GAP), ty = cy + 16, sel = walls[i].nr == now;
+        int hover = c_ui_hover(&ui, x, ty, w, h);
+        int tw = c_text_width(walls[i].name, C_FONT_NORMAL);
+        c_round_rect(&win, x, ty + 2, w, h, 8, C_RGBA(0, 0, 0, c_theme.dark ? 90 : 40));     /* soft shadow */
+        c_image(&win, x, ty, w, h, walls[i].px);
+        if (sel) {
+            c_round_outline(&win, x - 4, ty - 4, w + 8, h + 8, 11, c_theme.accent);
+            c_round_outline(&win, x - 3, ty - 3, w + 6, h + 6, 10, c_theme.accent);
+        } else if (hover)
+            c_round_outline(&win, x - 3, ty - 3, w + 6, h + 6, 10, c_theme.dark ? C_RGBA(255, 255, 255, 70) : C_RGBA(0, 0, 0, 50));
+        c_text(&win, x + (w - tw) / 2, ty + h + 10, walls[i].name, sel ? C_FONT_BOLD : C_FONT_NORMAL,
+               sel ? c_theme.text : c_theme.text_dim);
+        if (hover && ui.clicked && ui.press_x >= x && ui.press_x < x + w && ui.press_y >= ty && ui.press_y < ty + h && !sel)
+            c_setting_set(SET_WALLPAPER, walls[i].nr);
+    }
+    return cy + 16 + h + 10 + fh + 14;
+}
+
+static void appearance(int y) {
+    int glass = c_theme.glass, dark = c_theme.dark, sy, saving = c_setting(SET_POWER_SAVE);
+    int locked = c_setting(SET_GLASS_LOCKED) || saving, rows = locked ? 1 : 2;   /* (power saving: no glass) */
+    sy = c_group(&win, CX, y, CW, "WINDOWS", rows);
+    if (!locked) {          /* too slow for glass (speed test at the start): the switch is not offered */
+        c_group_row(&win, CX, sy, CW, 0, "Glass look", 0);
+        if (c_switch(&win, &ui, CX + CW - 64, sy + (C_ROW_H - 28) / 2, &glass)) c_setting_set(SET_GLASS, glass);
+    }
+    c_group_row(&win, CX, sy + (rows - 1) * C_ROW_H, CW, rows - 1, "Dark mode", 0);
+    if (c_switch(&win, &ui, CX + CW - 64, sy + (rows - 1) * C_ROW_H + (C_ROW_H - 28) / 2, &dark)) c_setting_set(SET_DARK, dark);
+
+    /* the accent colour is set in the terminal only (accent <colour>) */
+    y = sy + rows * C_ROW_H + 16;
+    if (!locked)
+        y += c_text_wrap(&win, CX + 4, y, CW - 8, "The glass look blurs what lies behind windows, the dock and the bars. "
+                         "Without it everything is drawn solid, which is faster on old PCs.", C_FONT_NORMAL, c_theme.text_dim) + 8;
+    if (saving)
+        y += c_text_wrap(&win, CX + 4, y, CW - 8, "The glass look is off while power saving is on (Battery & Power).",
+                         C_FONT_NORMAL, c_theme.text_dim) + 8;
+    wallpaper_group(y + 16);
+}
+
+/* --- Battery & Power ------------------------------------------------------------ */
+static void power(int y) {
+    int on = c_setting(SET_POWER_SAVE), sy = c_group(&win, CX, y, CW, "POWER", 1);
+    c_group_row(&win, CX, sy, CW, 0, "Power saving", 0);
+    if (c_switch(&win, &ui, CX + CW - 64, sy + (C_ROW_H - 28) / 2, &on)) c_setting_set(SET_POWER_SAVE, on);
+    y = sy + C_ROW_H + 16;
+    c_text_wrap(&win, CX + 4, y, CW - 8,
+                "For laptops on battery, like the Surface. Colibri draws fewer pictures a second (animations "
+                "are a bit less smooth), switches the glass look off and lets the processor rest whenever "
+                "nothing happens. Your windows and files stay as they are.", C_FONT_NORMAL, c_theme.text_dim);
+}
+
+/* --- Fonts --------------------------------------------------------------------- */
+#define MAX_FONT_FILES 32
+static char font_names[MAX_FONT_FILES][48];
+static int font_count = -1;
+
+static int font_scroll;
+
+static void fonts_section(int y) {
+    int big = c_font("Colibri", 40), row = 40, sy, visible, total;
+    if (font_count < 0) font_count = c_font_list(font_names, MAX_FONT_FILES);
+    /* the Colibri font: every letter is a hummingbird */
+    c_round_rect(&win, CX, y, CW, 84, 12, c_theme.surface);
+    c_text(&win, CX + 18, y + 14, "Colibri", big, c_theme.text);
+    c_text(&win, CX + CW - 18 - c_text_width(C_CHAR_BIRD " " C_CHAR_FLOWER " " C_CHAR_DEAD_BIRD, big), y + 14,
+           C_CHAR_BIRD " " C_CHAR_FLOWER " " C_CHAR_DEAD_BIRD, big, c_theme.text);
+    y += 84 + 20;
+    sy = c_group(&win, CX, y, CW, "INSTALLED FONTS", 0);
+    /* the list scrolls with the mouse wheel */
+    visible = win.h - sy - 16;
+    total = font_count * row;
+    if (c_ui_hover(&ui, CX, sy, CW, visible)) font_scroll += ui.wheel * 3 * row / 2;
+    if (font_scroll > total - visible) font_scroll = total - visible;
+    if (font_scroll < 0) font_scroll = 0;
+    c_round_rect(&win, CX, sy, CW, total < visible ? total : visible, 12, c_theme.surface);
+    c_clip(&win, CX, sy, CW, visible);
+    for (int i = 0; i < font_count; i++) {
+        int ry = sy + i * row - font_scroll, f;
+        char name[64];
+        if (ry + row < sy || ry > sy + visible) continue;
+        f = c_font(font_names[i], 18);
+        if (f < 0 || !c_font_name(f, name, sizeof(name))) snprintf(name, sizeof(name), "%s", font_names[i]);
+        if (i > 0) c_fill(&win, CX + 16, ry, CW - 32, 1, c_theme.line);
+        c_text(&win, CX + 16, ry + (row - c_font_height(C_FONT_NORMAL)) / 2, name, C_FONT_NORMAL, c_theme.text_dim);
+        if (f >= 0) c_text(&win, CX + 230, ry + (row - c_font_height(f)) / 2, "Hello, World! 0123", f, c_theme.text);
+    }
+    c_clip(&win, 0, 0, 0, 0);
+    if (total > visible) {                                  /* scroll bar */
+        int bh = visible * visible / total, by = sy + font_scroll * (visible - bh) / (total - visible);
+        c_round_rect(&win, CX + CW - 8, by + 4, 4, bh - 8, 2, c_theme.dark ? C_RGBA(255, 255, 255, 70) : C_RGBA(0, 0, 0, 60));
+    }
+}
+
+/* --- Network --------------------------------------------------------------------- */
+static void network(int y) {
+    CWifiStatus w;
+    CNetInfo n;
+    char t[96];
+    int on, value, sy;
+    static const char *states[] = { "No network card", "Not connected", "Getting an address ...", "Connected" };
+    if (c_wifi_status(&w) < 0) memset(&w, 0, sizeof(w));
+    c_net_info(&n);
+    on = w.card == 2 && !w.off;
+    value = on;
+
+    sy = c_group(&win, CX, y, CW, "WI-FI", w.card ? 3 : 1);
+    if (!w.card) c_group_row(&win, CX, sy, CW, 0, "Wi-Fi", "No Wi-Fi card in this PC");
+    else {
+        c_group_row(&win, CX, sy, CW, 0, "Wi-Fi", w.card == 3 ? "The card did not start" : 0);
+        if (w.card != 3 && c_switch(&win, &ui, CX + CW - 16 - 52, sy + (C_ROW_H - 30) / 2, &value)) {
+            if (value) { c_wifi(1, t, sizeof(t)); } else c_wifi_off();
+        }
+        if (on && w.state == 4) snprintf(t, sizeof(t), "%s  ·  signal %d %%", w.ssid, w.signal);
+        else snprintf(t, sizeof(t), "%s", !on ? "Off" : w.state == 3 ? "Joining ..." : w.state == 2 ? "Looking for networks ..." : "Not connected");
+        c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "Network", t);
+        c_group_row(&win, CX, sy + 2 * C_ROW_H, CW, 2, "Joins by itself", w.saved[0] ? w.saved : "Nothing saved yet");
+        if (w.saved[0] && c_button(&win, &ui, CX + CW - 16 - 90 - c_text_width(w.saved, C_FONT_NORMAL) - 16, sy + 2 * C_ROW_H + 7, 90, 30, "Forget", 0))
+            c_wifi_forget();
+    }
+    y = sy + (w.card ? 3 : 1) * C_ROW_H + 10;
+    if (w.card) {
+        c_text_wrap(&win, CX + 4, y, CW - 8, "Choose a network in the Wi-Fi menu at the top right of the screen.", C_FONT_NORMAL, c_theme.text_dim);
+        y += 34;
+    }
+
+    sy = c_group(&win, CX, y, CW, "CONNECTION", n.state == 3 ? 6 : 2);
+    snprintf(t, sizeof(t), "%s%s", states[n.state & 3], n.state ? (n.wifi ? " (Wi-Fi)" : " (cable)") : "");
+    c_group_row(&win, CX, sy, CW, 0, "Internet", t);
+    c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "Card", n.card[0] ? n.card : "-");
+    if (n.state == 3) {
+        c_group_row(&win, CX, sy + 2 * C_ROW_H, CW, 2, "Address", c_ip_text(n.ip));
+        c_group_row(&win, CX, sy + 3 * C_ROW_H, CW, 3, "Router", c_ip_text(n.gateway));
+        c_group_row(&win, CX, sy + 4 * C_ROW_H, CW, 4, "DNS", c_ip_text(n.dns));
+        snprintf(t, sizeof(t), "%02x:%02x:%02x:%02x:%02x:%02x", n.mac[0], n.mac[1], n.mac[2], n.mac[3], n.mac[4], n.mac[5]);
+        c_group_row(&win, CX, sy + 5 * C_ROW_H, CW, 5, "MAC address", t);
+    }
+}
+
+/* --- Apps --------------------------------------------------------------------- */
+typedef struct { char name[48], dir[32]; uint32_t *icon; } AppInfo;
+static AppInfo apps[32];
+static int app_count = -1;
+
+static void load_apps(void) {
+    DIR *d = opendir("/apps");
+    struct dirent *e;
+    app_count = 0;
+    if (!d) return;
+    while ((e = readdir(d)) && app_count < 32) {
+        char p[300];
+        FILE *f;
+        AppInfo *a = &apps[app_count];
+        if (e->d_name[0] == '.') continue;
+        snprintf(p, sizeof(p), "/apps/%s", e->d_name);
+        if (!c_is_app_dir(p)) continue;
+        snprintf(p, sizeof(p), "/apps/%s/hidden", e->d_name);
+        if ((f = fopen(p, "r"))) { fclose(f); continue; }          /* desktop, taskbar */
+        snprintf(a->dir, sizeof(a->dir), "%s", e->d_name);
+        snprintf(a->name, sizeof(a->name), "%s", e->d_name);
+        snprintf(p, sizeof(p), "/apps/%s/name.txt", e->d_name);
+        if ((f = fopen(p, "r"))) {
+            if (fgets(a->name, sizeof(a->name), f)) a->name[strcspn(a->name, "\r\n")] = 0;
+            fclose(f);
+        }
+        snprintf(p, sizeof(p), "/apps/%s", e->d_name);
+        a->icon = c_load_app_icon(p, 28);
+        app_count++;
+    }
+    closedir(d);
+}
+
+static void apps_section(int y) {
+    char t[64];
+    if (app_count < 0) load_apps();
+    y = c_group(&win, CX, y, CW, "INSTALLED", app_count ? app_count : 1);
+    for (int i = 0; i < app_count; i++) {
+        int ry = y + i * C_ROW_H;
+        if (i > 0) c_fill(&win, CX + 56, ry, CW - 72, 1, c_theme.line);
+        if (apps[i].icon) c_image(&win, CX + 16, ry + 8, 28, 28, apps[i].icon);
+        else c_draw_app_letter_icon(&win, CX + 16, ry + 8, 28, apps[i].name);
+        c_text(&win, CX + 56, ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, apps[i].name, C_FONT_NORMAL, c_theme.text);
+        snprintf(t, sizeof(t), "/apps/%s", apps[i].dir);
+        c_text(&win, CX + CW - 16 - c_text_width(t, C_FONT_NORMAL), ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2,
+               t, C_FONT_NORMAL, c_theme.text_dim);
+    }
+    if (!app_count) c_group_row(&win, CX, y, CW, 0, "No apps found", 0);
+}
+
+/* --- Devices (the device manager) ------------------------------------------------ */
+static int dev_scroll, dev_height;
+
+static CColor dev_colour(int state) {
+    switch (state) {
+    case C_HW_WORKS: return C_COLOR_GOOD;
+    case C_HW_PARTLY: case C_HW_READY: return C_RGB(255, 179, 64);
+    case C_HW_PROBLEM: case C_HW_BLOCKED: return C_COLOR_BAD;
+    }
+    return C_RGB(142, 146, 160);
+}
+
+static void devices_section(int y) {
+    static const struct { int kind; const char *title; } groups[] = {
+        {C_HW_DISPLAY, "GRAPHICS"}, {C_HW_NETWORK, "NETWORK (CABLE)"}, {C_HW_WIFI, "WIFI"},
+        {C_HW_INPUT, "KEYBOARDS AND MICE"}, {C_HW_STORAGE, "DISKS AND STICKS"}, {C_HW_USB, "USB"},
+        {C_HW_SOUND, "SOUND"}, {C_HW_BLUETOOTH, "BLUETOOTH"}, {C_HW_CAMERA, "CAMERAS"}, {C_HW_OTHER, "OTHER"},
+    };
+    static CHwDevice list[64];
+    int n = c_hardware(list, 64), top = y, works = 0, none = 0, system = 0;
+    char t[96];
+    if (n < 0) n = 0;
+    for (int i = 0; i < n; i++) {
+        if (list[i].kind == C_HW_SYSTEM) { system++; continue; }
+        if (list[i].state == C_HW_WORKS) works++;
+        if (list[i].state == C_HW_NO_DRIVER) none++;
+    }
+    c_clip(&win, C_SIDEBAR_W, top, win.w - C_SIDEBAR_W, win.h - top);
+    y -= dev_scroll;
+    snprintf(t, sizeof(t), "%d devices: %d running, %d without a driver yet", n - system, works, none);
+    c_text(&win, CX, y, t, C_FONT_NORMAL, c_theme.text_dim);
+    y += c_font_height(C_FONT_NORMAL) + 16;
+    {   /* the sensors, from the device manager too */
+        CHwSensor sens[8];
+        int ns = c_sensors(sens, 8), sy;
+        if (ns > 0) {
+            sy = c_group(&win, CX, y, CW, "SENSORS", ns);
+            for (int i = 0; i < ns; i++) {
+                int ry = sy + i * C_ROW_H, ty = ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, w;
+                CColor col = c_theme.text;
+                if (sens[i].kind == C_SENSOR_TEMP) {
+                    snprintf(t, sizeof(t), "%d.%d \xC2\xB0" "C", sens[i].value / 10, sens[i].value % 10);
+                    if (sens[i].hot && sens[i].value >= sens[i].hot) col = C_COLOR_BAD;
+                    else if (sens[i].hot && sens[i].value >= sens[i].hot - 150) col = C_COLOR_WARN;
+                } else if (sens[i].kind == C_SENSOR_BATTERY) snprintf(t, sizeof(t), "%d %%", sens[i].value);
+                else snprintf(t, sizeof(t), "%d rpm", sens[i].value);
+                if (i > 0) c_fill(&win, CX + 16, ry, CW - 32, 1, c_theme.line);
+                c_text(&win, CX + 16, ty, sens[i].name, C_FONT_NORMAL, c_theme.text);
+                w = c_text_width(sens[i].name, C_FONT_NORMAL);
+                {
+                    char cut[48];
+                    snprintf(cut, sizeof(cut), "%s", sens[i].device);
+                    while (cut[0] && c_text_width(cut, C_FONT_NORMAL) > CW - 32 - w - 24 - c_text_width(t, C_FONT_BOLD) - 24) {
+                        int l = (int)strlen(cut);
+                        if (l <= 4) { cut[0] = 0; break; }
+                        cut[l - 4] = 0; strcat(cut, "...");
+                    }
+                    c_text(&win, CX + 16 + w + 12, ty, cut, C_FONT_NORMAL, c_theme.text_dim);
+                }
+                c_text(&win, CX + CW - 16 - c_text_width(t, C_FONT_BOLD), ty, t, C_FONT_BOLD, col);
+            }
+            y = sy + ns * C_ROW_H + 22;
+        }
+    }
+    for (unsigned g = 0; g < sizeof(groups) / sizeof(groups[0]); g++) {
+        int rows = 0, r = 0, sy;
+        for (int i = 0; i < n; i++) if (list[i].kind == groups[g].kind) rows++;
+        if (!rows) continue;
+        sy = c_group(&win, CX, y, CW, groups[g].title, rows);
+        for (int i = 0; i < n; i++) {
+            int ry, ty;
+            if (list[i].kind != groups[g].kind) continue;
+            ry = sy + r * C_ROW_H;
+            ty = ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2;
+            if (r > 0) c_fill(&win, CX + 36, ry, CW - 52, 1, c_theme.line);
+            c_circle(&win, CX + 20, ry + C_ROW_H / 2, 5, dev_colour(list[i].state));
+            c_text(&win, CX + 36, ty, list[i].name, C_FONT_NORMAL, c_theme.text);
+            {
+                const char *d = list[i].driver;
+                int room = CW - 52 - c_text_width(list[i].name, C_FONT_NORMAL) - 24;
+                char cut[64];
+                snprintf(cut, sizeof(cut), "%s", d);
+                while (cut[0] && c_text_width(cut, C_FONT_NORMAL) > room) {   /* too long: shorten with "..." */
+                    int l = (int)strlen(cut);
+                    if (l <= 4) { cut[0] = 0; break; }
+                    cut[l - 4] = 0; strcat(cut, "...");
+                }
+                c_text(&win, CX + CW - 16 - c_text_width(cut, C_FONT_NORMAL), ty, cut, C_FONT_NORMAL, c_theme.text_dim);
+            }
+            r++;
+        }
+        y = sy + rows * C_ROW_H + 22;
+    }
+    if (system) {
+        int sy = c_group(&win, CX, y, CW, "MAINBOARD", 1);
+        snprintf(t, sizeof(t), "%d parts", system);
+        c_group_row(&win, CX, sy, CW, 0, "Bridges and system parts (need no driver)", t);
+        y = sy + C_ROW_H + 22;
+    }
+    dev_height = y + dev_scroll - top;
+    c_clip(&win, 0, 0, 0, 0);
+}
+
+/* --- Keyboard ------------------------------------------------------------------- */
+static void keyboard(int y) {
+    static const char *keys[][2] = {
+        {"Open the start menu", "Windows key"},
+        {"Close the window", "Alt + F4"},
+        {"Full screen on / off", "F11 (Esc ends it)"},
+        {"Text Editor: select all / copy / paste", "Ctrl + A / C / V"},
+        {"Text Editor: save", "Ctrl + S"},
+        {"Restart the PC", "Ctrl + Alt + Del"},
+    };
+    int n = (int)(sizeof(keys) / sizeof(keys[0]));
+    int sy = c_group(&win, CX, y, CW, "SHORTCUTS", n);
+    for (int i = 0; i < n; i++) c_group_row(&win, CX, sy + i * C_ROW_H, CW, i, keys[i][0], keys[i][1]);
+    y = sy + n * C_ROW_H + 24;
+    sy = c_group(&win, CX, y, CW, "LAYOUT", 1);
+    c_group_row(&win, CX, sy, CW, 0, "Keyboard layout", "German (QWERTZ)");
+}
+
+/* --- Window ------------------------------------------------------------------- */
+static void draw(void) {
+    int clicked, y;
+    c_fill(&win, 0, 0, win.w, win.h, c_theme.background);
+    clicked = c_sidebar(&win, &ui, 0, sections, SECTIONS, section);
+    if (clicked >= 0) { section = clicked; u_go(U_LIST); }
+    y = c_toolbar(&win, C_SIDEBAR_W, sections[section].label) + 20;
+    switch (section) {
+    case S_GENERAL: general(y); break;
+    case S_USERS: users_section(y); break;
+    case S_NETWORK: network(y); break;
+    case S_DEVICES: devices_section(y); break;
+    case S_APPEARANCE: appearance(y); break;
+    case S_POWER: power(y); break;
+    case S_FONTS: fonts_section(y); break;
+    case S_APPS: apps_section(y); break;
+    case S_KEYBOARD: keyboard(y); break;
+    }
+}
+
+int main(int argc, char **argv) {
+    CEvent e;
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "network")) section = S_NETWORK;     /* from the Wi-Fi menu */
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "devices")) section = S_DEVICES;
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "power")) section = S_POWER;
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "users")) section = S_USERS;
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "appearance")) section = S_APPEARANCE;   /* from the desktop's right click */
+    if (c_window_open(&win, W, H, "Settings", WINDOW_TRANSPARENT) < 0) return 1;
+    draw();
+    c_present(&win);
+    for (;;) {
+        int got = c_event(&e, panel_draw ? 530 : 1000);  /* redraw every second (uptime); the cursor blinks */
+        int before = section;
+        if (panel_draw) {                   /* the panel has all the input (the keys come to Settings) */
+            if (got && e.type == EV_CLOSE && e.window == win.id) return 0;
+            if (got && (e.window == rw.id || e.type == EV_KEY)) c_ui_event(&rui, &e);
+            panel_draw();
+            c_ui_end(&rui);
+            if (panel_draw) { panel_draw(); c_ui_end(&rui); c_present(&rw); }
+            continue;
+        }
+        if (got) {
+            if (e.type == EV_CLOSE) return 0;
+            if (e.type == EV_WHEEL && section == S_DEVICES) {
+                int most = dev_height - (H - 90);
+                dev_scroll -= e.wheel * 44;
+                if (dev_scroll > most) dev_scroll = most;
+                if (dev_scroll < 0) dev_scroll = 0;
+            }
+            c_ui_event(&ui, &e);
+        }
+        draw();
+        if (section != before) { c_ui_end(&ui); draw(); }   /* new section: draw it right away */
+        c_ui_end(&ui);
+        c_present(&win);
+        if (panel_draw) { panel_draw(); c_ui_end(&rui); c_present(&rw); }   /* just opened: show it at once */
+    }
+}
