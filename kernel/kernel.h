@@ -33,6 +33,7 @@ typedef struct StickFile {
     u8 *data;
     u64 size;
     int is_dir;
+    int later;                  /* left on the stick (data = 0): module_file reads it when it is needed */
 } StickFile;
 
 void kernel_main(BootInfo *info);
@@ -397,6 +398,7 @@ int fat_install_copy(int drive, u64 first, int (*skip)(const char *path));   /* 
 void fat_changed(Node *n);
 void fat_deleted(Node *n);
 int fat_flush(void);               /* save everything now; 0 = ok */
+u8 *fat_read_file(const char *path, u64 *size);   /* a file from where Colibri was started, into fresh pages; 0 = no */
 void fat_save_log(void);           /* the log onto the stick now (before a risky step) */
 /* The user's own files in /system on the stick (a reset erases all of these: reset.c) */
 #define PREFS_FILE "/system/settings.db"
@@ -469,10 +471,22 @@ i64 sudo_wait_seconds(void);
 int compositor_lock(void);          /* show the lock screen (needs a password) */
 int net_devices(u32 *out, int max); /* network cards found: pairs (vendor | device << 16, class) */
 int gpu_syscall(int what, char *user_out, int max, int sudo);   /* nvidia.c: graphics cards, Nvidia driver */
+void gpu_service(void);            /* from the kernel loop: watches over the Nvidia driver's worker */
+int gpu_driver_works(void);        /* 1 = the worker is in the driver right now */
 const char *hw_vendor(u32 vendor);  /* hardware.c: the maker of a PCI part ("Intel"), "" = not known */
 
 /* process.c: programs */
 void processes_init(void);
+/* A driver's worker: a kernel thread on the last core, with interrupts on and without the
+   kernel lock -- the rest of Colibri goes on beside it. What it needs from the kernel it
+   does between irq_save and irq_restore, like everyone else. */
+struct Thread *worker_start(const char *name, void (*fn)(void));   /* 0 = no room */
+void worker_sleep(u64 ms);                             /* (the worker itself) until worker_wake or ms over, 0 = no limit */
+void worker_wake(struct Thread *t);
+void worker_look(struct Thread *t, void (*fn)(Frame *f));   /* at its next timer tick: fn sees where it stands */
+void worker_stop(struct Thread *t);                    /* never runs again */
+typedef struct ModuleRun ModuleRun;                    /* module.c: the safety net around a driver module */
+ModuleRun **thread_guard(void);                        /* the running thread's net (0 = none) */
 int process_start(const char *path);
 int process_start_with(const char *path, const char *arg);
 int process_start_args(const char *path, int argc, const char *const *argv, const void *setup);   /* setup: StartSetup (process.c) or 0 */

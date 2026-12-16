@@ -39,9 +39,10 @@ static StickFile *stick_files;
 static int stick_count;
 static u64 stick_bytes;
 
-/* Nvidia's firmware (drivers/nvidia/firmware, about 30-75 MB per chip family) is only read
-   when an Nvidia card is in the PC, and only the family that card needs: other PCs start
-   as fast as before. Families by device ID (Nvidia's own rule is by chip, this is close):
+/* Nvidia's driver (17 MB) and firmware (drivers/nvidia/firmware, about 30-75 MB per chip
+   family) stay on the stick at the start: module_file reads them when someone starts the
+   driver. Here they only go into the list (StickFile.later), the firmware only when an
+   Nvidia card is in the PC, and only the family that card needs. Families by device ID (Nvidia's own rule is by chip, this is close):
    0x1E00-0x21FF Turing (RTX 20, GTX 16) -> tu10x, from 0x2200 Ampere/Ada/Blackwell -> ga10x.
    Older cards are not supported by Nvidia's open driver at all. */
 static const char *nv_family;
@@ -54,8 +55,7 @@ static int nv_family_visit(int bus, int dev, int fn, u32 id, void *arg) {    /* 
     return 0;
 }
 static void nv_family_find(void) { pci_scan(nv_family_visit, 0); }
-static int is_nv_firmware(const char *path) {
-    const char *f = "/drivers/nvidia/firmware/";
+static int in_folder(const char *path, const char *f) {            /* f in small letters */
     for (int i = 0; f[i]; i++) {
         char c = path[i];
         if (c >= 'A' && c <= 'Z') c += 32;
@@ -121,7 +121,13 @@ static void stick_read_dir(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *dir, const 
             void *buf = 0;
             UINTN got = fsize;
             if (stick_bytes + fsize > 512ull * 1024 * 1024) continue;   /* at most 512 MB */
-            if (is_nv_firmware(child) && (!nv_family || !strstr(child, nv_family))) continue;   /* not this PC's card */
+            if (in_folder(child, "/drivers/nvidia/")) {
+                if (in_folder(child, "/drivers/nvidia/firmware/") && (!nv_family || !strstr(child, nv_family))) continue;   /* not this PC's card */
+                memcpy(stick_files[stick_count].path, child, n + 1);
+                stick_files[stick_count].size = fsize;
+                stick_files[stick_count++].later = 1;
+                continue;
+            }
             if (EFI_ERROR(dir->Open(dir, &f, name, 1, 0))) continue;
             if (fsize && EFI_ERROR(bs->AllocatePool(EfiLoaderData, fsize, &buf))) { f->Close(f); continue; }
             if (fsize && EFI_ERROR(f->Read(f, &got, buf))) got = 0;

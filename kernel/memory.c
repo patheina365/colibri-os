@@ -136,8 +136,8 @@ void memory_release_boot_services(BootInfo *info) {
 
 u64 page_alloc(void) { return pages_alloc(1); }
 
-/* n contiguous pages */
-u64 pages_alloc(u64 count) {
+/* n contiguous pages (safe from every core and the drivers' workers: takes the kernel lock) */
+static u64 pages_find(u64 count) {
     u64 p, run = 0, start = 0;
     for (p = search_start; p < bitmap_pages; p++) {
         if (count == 1 && page_bitmap[p >> 6] == ~0ull) { p |= 63; run = 0; continue; }
@@ -154,14 +154,21 @@ u64 pages_alloc(u64 count) {
     return 0;
 }
 
+u64 pages_alloc(u64 count) {
+    u64 f = irq_save(), a = pages_find(count);
+    irq_restore(f);
+    return a;
+}
+
 void pages_free(u64 addr, u64 count) {
-    u64 p;
+    u64 p, f = irq_save();
     for (p = addr / PAGE_SIZE; p < addr / PAGE_SIZE + count; p++) {
         if (!page_is_used(p)) panic("Page freed twice");
         page_mark_free(p);
         free_pages++;
         if (p < search_start) search_start = p;
     }
+    irq_restore(f);
 }
 
 u64 memory_total(void) { return total_pages * PAGE_SIZE; }

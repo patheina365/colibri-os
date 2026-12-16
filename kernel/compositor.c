@@ -2633,6 +2633,7 @@ void compositor_loop(void) {
         net_service();
         fat_service();
         update_service();
+        gpu_service();
         guard_heartbeat();                              /* the watchdog: the kernel loop is alive */
         {   /* the "no keyboard" box: appear, and keep its USB lines fresh */
             static int was;

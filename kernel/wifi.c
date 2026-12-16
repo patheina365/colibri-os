@@ -73,17 +73,18 @@ static void wf_call(void) {
     case 8: wf_ret = wf_mod->debug((char *)wf_b, wf_n); break;
     }
 }
+static ModuleRun wf_run;
 static int wf_do(int op, const void *a, void *b, int n) {
     u64 f;
     if (wf_in || !wf_mod) return -1;
     f = irq_save();
     wf_in = 1;
     wf_op = op; wf_a = a; wf_b = b; wf_n = n; wf_ret = 0;
-    if (module_run(wf_call, wf_stack, WF_STACK_PAGES) < 0) {   /* the driver crashed: switch it off */
+    if (module_run(&wf_run, wf_call, wf_stack, WF_STACK_PAGES) < 0) {   /* the driver crashed: switch it off */
         wf_mod = 0;
         wf_ready = 0;
         wf_failed = 1;
-        wf_why = module_fault;
+        wf_why = wf_run.fault;
         wf_ret = -1;
     }
     wf_in = 0;
@@ -375,13 +376,14 @@ int wifi_syscall(int what, char *ubuf, int max) {
         n = net_debug_text(text, sizeof(text), n);
     } else if (what == 6) {                                  /* test the safety net: a crash on the driver's stack */
         static u8 *test_stack;
+        static ModuleRun test;
         if (!test_stack) test_stack = (u8 *)pages_alloc(4);
-        if (test_stack && module_run(wf_crash_test, test_stack, 4) < 0)
-            n = text_add(text, sizeof(text), n, "Safety net works: caught \"%s\", Colibri keeps running.\n", module_fault);
+        if (test_stack && module_run(&test, wf_crash_test, test_stack, 4) < 0)
+            n = text_add(text, sizeof(text), n, "Safety net works: caught \"%s\", Colibri keeps running.\n", test.fault);
         else n = text_add(text, sizeof(text), n, "Safety net test: nothing was caught.\n");
     } else return -C_EINVAL;
-    if (wf_failed && wf_why == module_fault && what != 6 && what != 0)
-        n = text_add(text, sizeof(text), n, "The WiFi driver crashed: %s.\nColibri keeps running. Please take a photo of this. Restart Colibri to try again.\n", module_fault);
+    if (wf_failed && wf_why == wf_run.fault && what != 6 && what != 0)
+        n = text_add(text, sizeof(text), n, "The WiFi driver crashed: %s.\nColibri keeps running. Please take a photo of this. Restart Colibri to try again.\n", wf_run.fault);
     if (n >= max) n = max - 1;
     memcpy(ubuf, text, n);
     ubuf[n] = 0;

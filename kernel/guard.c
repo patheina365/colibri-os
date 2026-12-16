@@ -669,7 +669,7 @@ static void beep(int times) {
 /* Every 2 s: does the graphics card still answer? If not: go on blind. */
 static void gpu_check(void) {
     u32 id;
-    if (!sgpu_ok || gpu_gone) return;
+    if (!sgpu_ok || gpu_gone || gpu_driver_works()) return;     /* (a card that is being started may be silent) */
     id = pci_read(sgpu.bus, sgpu.dev, sgpu.fn, 0);
     if ((id & 0xFFFF) != 0xFFFF && !sim_gpu) return;
     gpu_gone = 1;
@@ -698,7 +698,8 @@ static void gpu_check(void) {
 /* --- The watchdog ----------------------------------------------------------------------
    The kernel loop calls guard_heartbeat() at least 4 times a second. The timer
    interrupt adds up the time in which it came steadily; if that reaches 30 s
-   (2 minutes while a driver module works) without a heartbeat, Colibri froze. */
+   without a heartbeat, Colibri froze. (The Nvidia driver has a watchdog of its
+   own, nvidia.c: it runs beside the kernel loop.) */
 static volatile u64 wd_alive, wd_last;
 static volatile int wd_armed, wd_pid = -1;      /* wd_pid: the process that runs the kernel loop */
 
@@ -709,7 +710,7 @@ int guard_tick(Frame *f) {
     wd_last = now;
     if (!wd_armed || panic_active) return 0;
     if (d < 200) wd_alive += d;                             /* long gaps = interrupts were off: not counted */
-    limit = module_guarded ? 120000 : 30000;
+    limit = 30000;
     if (wd_alive < limit) return 0;
     /* best: catch the kernel loop itself (then "where" shows where it hangs); if it
        never runs any more (waits forever), any kernel code after 40 s, anything after 50 s */

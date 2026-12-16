@@ -494,7 +494,7 @@ out:
     return r;
 }
 
-/* --- Reading one file (the updater; everything else has its files in memory) ----------- */
+/* --- Reading one file (the updater and the files left out at the start; the rest is in memory) --- */
 
 /* a whole file into fresh pages (file_pages(size) of them); 0 = not there or not readable */
 static u64 file_pages(u64 size) { return size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1; }
@@ -827,6 +827,18 @@ void fat_service(void) {
     fat_flush();
 }
 
+/* From a worker: the kernel loop goes on saving meanwhile, so wait for our turn (at most 10 s) */
+u8 *fat_read_file(const char *path, u64 *size) {
+    u8 *data;
+    for (int i = 0; !fat_on || !fat_take(); i++) {
+        if (!fat_on || i >= 500) return 0;
+        worker_sleep(20);
+    }
+    data = read_file(path, size);
+    fat_taken = 0;
+    return data;
+}
+
 static int fat_mount(void) {
     for (int i = 0; i < drive_count(); i++) {
         if (!drive_get(i)) continue;
@@ -980,6 +992,23 @@ static int copy_tree(Node *n, char *path, int len, int (*skip)(const char *path)
     return 0;
 }
 
+/* ... and the files that stayed on the stick at the start (StickFile.later): read there, written here */
+static int copy_later(Volume *home, int (*skip)(const char *path), int *done) {
+    for (int i = 0; i < start_info->file_count; i++) {
+        const StickFile *s = &start_info->files[i];
+        u64 size = 0;
+        if (!s->later || skip(s->path)) continue;
+        Volume target = vol_use(*home);
+        u8 *data = read_file(s->path, &size);
+        *home = vol_use(target);
+        int r = data ? write_file(s->path, data, size) : -1;
+        if (data) pages_free((u64)data, file_pages(size));
+        if (r < 0) { klog("Install: could not copy %s", s->path); return -1; }
+        (*done)++;
+    }
+    return 0;
+}
+
 /* Colibri itself onto the fresh part [first ...] of drive d; skip = personal files that stay behind */
 int fat_install_copy(int d, u64 first, int (*skip)(const char *path)) {
     int r = -1, files = 0;
@@ -997,7 +1026,7 @@ int fat_install_copy(int d, u64 first, int (*skip)(const char *path)) {
     vol.base = dir_for("COLIBRI/x", 1, &last);                       /* then \COLIBRI and everything in it */
     if (!vol.base) goto back;
     path[0] = 0;
-    if (copy_tree(node_root(), path, 0, skip, &files) < 0) goto back;
+    if (copy_tree(node_root(), path, 0, skip, &files) < 0 || copy_later(&keep, skip, &files) < 0) goto back;
     if (win_flush() < 0) goto back;
     vol.free_changed = 1;
     fsinfo_save();

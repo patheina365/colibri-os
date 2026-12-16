@@ -1,8 +1,11 @@
 /* Driver modules (drivers/nvidia, drivers/wifi): code built like a Linux
    program (ELF, position independent) that is loaded from the stick, its
-   addresses corrected ("relocations"), and called on a stack of its own
-   with interrupts off -- one thing at a time. Shared by nvidia.c and wifi.c. */
+   addresses corrected ("relocations"), and called on a stack of its own.
+   Shared by nvidia.c (its module has a worker of its own) and wifi.c (called
+   with interrupts off, short pieces at a time). */
 #include "kernel.h"
+
+static const void *module_file(const char *path, u64 *size);
 
 typedef struct { u8 ident[16]; u16 type, machine; u32 version; u64 entry, phoff, shoff; u32 flags;
                  u16 ehsize, phentsize, phnum, shentsize, shnum, shstrndx; } Elf64Ehdr;
@@ -51,24 +54,23 @@ static void module_where(u64 addr, char *out, int max) {
 
 /* Load path; *entry = the module's start function. 0 = fine, else why not. */
 static const char *module_load(const char *path, const char *who, void **entry) {
-    Node *f = node_find(path);
-    Elf64Ehdr *h;
-    Elf64Phdr *ph;
-    u64 span = 0, base, i, rela = 0, rela_size = 0;
-    if (!f || f->is_dir || f->size < sizeof(Elf64Ehdr)) return "the driver file is not on the stick";
-    h = (Elf64Ehdr *)f->data;
+    u64 size = 0, span = 0, base, i, rela = 0, rela_size = 0;
+    const u8 *file = module_file(path, &size);
+    const Elf64Ehdr *h = (const Elf64Ehdr *)file;
+    const Elf64Phdr *ph;
+    if (!file || size < sizeof(Elf64Ehdr)) return "the driver file is not there or could not be read";
     if (memcmp(h->ident, "\x7f" "ELF", 4) || h->ident[4] != 2 || h->machine != 62 || h->type != 3)
         return "the driver file is not a 64-bit x86 module";
-    ph = (Elf64Phdr *)(f->data + h->phoff);
+    ph = (const Elf64Phdr *)(file + h->phoff);
     for (i = 0; i < h->phnum; i++)
         if (ph[i].type == 1 && ph[i].vaddr + ph[i].memsz > span) span = ph[i].vaddr + ph[i].memsz;
     base = pages_alloc((span + PAGE_SIZE - 1) / PAGE_SIZE);
     if (!base) return "not enough memory for the driver";
     memset((void *)base, 0, (span + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE);
     for (i = 0; i < h->phnum; i++) {
-        if (ph[i].type == 1) memcpy((void *)(base + ph[i].vaddr), f->data + ph[i].offset, ph[i].filesz);
+        if (ph[i].type == 1) memcpy((void *)(base + ph[i].vaddr), file + ph[i].offset, ph[i].filesz);
         if (ph[i].type == 2) {                              /* dynamic section: where the corrections are */
-            Elf64Dyn *d = (Elf64Dyn *)(f->data + ph[i].offset);
+            const Elf64Dyn *d = (const Elf64Dyn *)(file + ph[i].offset);
             for (; d->tag; d++) {
                 if (d->tag == 7) rela = d->val;             /* DT_RELA */
                 if (d->tag == 8) rela_size = d->val;        /* DT_RELASZ */
@@ -81,17 +83,44 @@ static const char *module_load(const char *path, const char *who, void **entry) 
         *(u64 *)(base + r->offset) = base + (u64)r->addend;   /* R_X86_64_RELATIVE */
     }
     klog("%s: driver module loaded at %lx (%lu KB, %lu corrections)", who, base, span >> 10, rela_size / sizeof(Elf64Rela));
-    if (module_count < 4) modules[module_count++] = (LoadedModule){base, span, f->data, f->size, who};
+    if (module_count < 4) modules[module_count++] = (LoadedModule){base, span, file, size, who};
     *entry = (void *)(base + h->entry);
     return 0;
 }
 
+/* What a thread in a module is doing: where it stands, and who called that (the
+   return addresses on its stack, found by looking for "behind a call" values) */
+static int module_code(u64 a) {
+    for (int m = 0; m < module_count; m++)
+        if (a >= modules[m].base + 8 && a < modules[m].base + modules[m].size) return 1;
+    return 0;
+}
+static void module_trace(const Frame *f, const u8 *stack, u64 pages, void (*say)(const char *line)) {
+    char where[100], line[128];
+    const u64 *p = (const u64 *)(f->rsp & ~7ull), *end = (const u64 *)(stack + pages * PAGE_SIZE);
+    int n = 0;
+    guard_where(f->rip, where, sizeof(where));
+    format(line, sizeof(line), "    at   %s", where);
+    say(line);
+    if ((const u8 *)p < stack) return;
+    for (; p < end && n < 14; p++) {
+        const u8 *c = (const u8 *)*p;
+        if (!module_code(*p)) continue;
+        if (c[-5] != 0xE8 && !(c[-2] == 0xFF && (c[-1] & 0x38) == 0x10) && !(c[-3] == 0xFF && (c[-2] & 0x38) == 0x10) &&
+            !(c[-6] == 0xFF && (c[-5] & 0x38) == 0x10)) continue;      /* not behind a "call" */
+        module_where(*p, where, sizeof(where));
+        format(line, sizeof(line), "    from %s", where);
+        say(line);
+        n++;
+    }
+}
+
 /* Safety net: a crash inside a driver module (or in what it calls) does not stop
    Colibri. The processor's fault comes back here; the caller gets -1 and
-   module_fault says what happened, e.g. "page fault in WiFi ieee80211_begin_scan+0x142". */
-static void *module_jmp[5];
-static volatile int module_guarded;
-static char module_fault[160];
+   run->fault says what happened, e.g. "page fault in WiFi ieee80211_begin_scan+0x142".
+   Each thread has its own net: the Nvidia worker and a WiFi call can be in their
+   modules at the same time. */
+struct ModuleRun { void *jmp[5]; char fault[160]; };
 
 void module_catch(Frame *f) {
     static const char *names[] = {"division by zero", "debug", "NMI", "breakpoint", "overflow", "bounds",
@@ -99,26 +128,28 @@ void module_catch(Frame *f) {
                                   "missing segment", "stack fault", "protection fault", "page fault"};
     char where[100];
     u64 cr2 = 0;
-    if (!module_guarded || (f->cs & 3) || f->vector == 2) return;
-    module_guarded = 0;
+    ModuleRun **guard = thread_guard(), *run = *guard;
+    if (!run || (f->cs & 3) || f->vector == 2) return;
+    *guard = 0;
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
     module_where(f->rip, where, sizeof(where));
-    format(module_fault, sizeof(module_fault), "%s in %s%s", f->vector < 15 ? names[f->vector] : "processor fault",
-           where, f->vector == 14 ? "" : "");
-    if (f->vector == 14) {
-        int n = (int)strlen(module_fault);
-        format(module_fault + n, sizeof(module_fault) - n, " (address %lx)", cr2);
-    }
-    klog("Driver crash caught: %s", module_fault);
-    __builtin_longjmp(module_jmp, 1);
+    format(run->fault, sizeof(run->fault), "%s in %s", f->vector < 15 ? names[f->vector] : "processor fault", where);
+    if (f->vector == 14) text_add(run->fault, sizeof(run->fault), (int)strlen(run->fault), " (address %lx)", cr2);
+    klog("Driver crash caught: %s", run->fault);
+    __builtin_longjmp(run->jmp, 1);
 }
 
 /* Run fn() on the given stack (fn is plain kernel C; only the stack changes).
-   0 = fine, -1 = it crashed (caught, see module_fault). */
-static __attribute__((noinline)) int module_run(void (*fn)(void), u8 *stack, u64 pages) {
+   0 = fine, -1 = it crashed (caught, see run->fault). */
+static __attribute__((noinline)) int module_run(ModuleRun *run, void (*fn)(void), u8 *stack, u64 pages) {
     u64 top = ((u64)stack + pages * PAGE_SIZE - 64) & ~15ull;
-    if (__builtin_setjmp(module_jmp)) return -1;
-    module_guarded = 1;
+    volatile u64 flags = irq_save();
+    irq_restore(flags);
+    if (__builtin_setjmp(run->jmp)) {
+        irq_restore(flags);                                 /* the fault came with interrupts off: back to how it was */
+        return -1;
+    }
+    *thread_guard() = run;
     __asm__ volatile(
         "mov %%rsp, %%rbx\n\t"
         "mov %0, %%rsp\n\t"
@@ -126,7 +157,7 @@ static __attribute__((noinline)) int module_run(void (*fn)(void), u8 *stack, u64
         "call *%1\n\t"
         "mov %%rbx, %%rsp"
         :: "r"(top), "r"(fn) : "rbx", "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc");
-    module_guarded = 0;
+    *thread_guard() = 0;
     return 0;
 }
 
@@ -154,9 +185,29 @@ static u64 module_time_ns(void) {
     }
     return time_ms() * 1000000ull;
 }
+/* A file from the stick: from memory, or one of those the start left out because few
+   PCs need them (boot.c: StickFile.later) -- read now and then kept */
 static const void *module_file(const char *path, u64 *size) {
+    static struct { const StickFile *file; u8 *data; u64 size; } kept[8];
     Node *n = node_find(path);
-    if (!n || n->is_dir) return 0;
-    if (size) *size = n->size;
-    return n->data;
+    if (n && !n->is_dir) {
+        if (size) *size = n->size;
+        return n->data;
+    }
+    for (int i = 0; i < start_info->file_count; i++) {
+        const StickFile *s = &start_info->files[i];
+        if (!s->later || strcmp(s->path, path)) continue;
+        for (int k = 0; k < 8; k++) {
+            if (kept[k].file && kept[k].file != s) continue;
+            if (!kept[k].file) {
+                u64 t0 = time_ms();
+                if (!(kept[k].data = fat_read_file(path, &kept[k].size))) { klog("%s could not be read", path); return 0; }
+                kept[k].file = s;
+                klog("%s read (%lu KB, %lu ms)", path, kept[k].size >> 10, time_ms() - t0);
+            }
+            if (size) *size = kept[k].size;
+            return kept[k].data;
+        }
+    }
+    return 0;
 }

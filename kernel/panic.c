@@ -168,6 +168,7 @@ static void panic_draw(const char *reason, Frame *f, int hw) {
     panic_body(reason, f, hw, y);
     gfx_pixel_end();
     cursor_set(-100, -100);
+    gfx_close(0);                               /* (a driver may have closed the screen) */
     gfx_invalidate_all();
     gfx_present();
 }

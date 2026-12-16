@@ -24,8 +24,8 @@ drives; "Replace ..." erases what is named there.
 - **Linux programs:** some run unchanged, for example Java 21 (see [docs/SYSTEM-LAYER.md](docs/SYSTEM-LAYER.md))
 - **Emergency console** (F8) that can repair the system after a crash
 
-**Not there yet:** sound, graphics acceleration (the Nvidia driver can only start the card
-and read its screens), Windows programs.
+**Not there yet:** sound, graphics acceleration (the Nvidia driver can only start the
+card so far), Windows programs.
 
 ## Try it
 

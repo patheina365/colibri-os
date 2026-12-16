@@ -568,8 +568,18 @@ static void present_line(int y, int x0, int x1) {
     }
 }
 
+static int gfx_closed;
+/* Nobody may write to the card's memory while its driver starts it: the picture stands
+   still meanwhile (everything is still drawn, in gfx_back). Opening shows it all. */
+void gfx_close(int on) {
+    if (gfx_closed == on) return;
+    gfx_closed = on;
+    if (!on) { gfx_invalidate_all(); gfx_present(); }
+}
+
 static void present_area(int x0, int y0, int x1, int y1) {
     int y;
+    if (gfx_closed) return;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > phys_w) x1 = phys_w;

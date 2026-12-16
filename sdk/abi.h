@@ -102,7 +102,7 @@
 #define SYS_PREF_LIST       521 /* (index, &key[48]) -> type, <0 = no more */
 #define SYS_LOCK            522 /* () show the lock screen; -C_EPERM if there is no password yet */
 #define SYS_NET_DEVICES     523 /* (&pairs, max) -> count: network cards (vendor|device<<16, class<<8>>8) */
-#define SYS_GPU             524 /* (what, &text, max) -> length: 0 = list graphics cards, 1 = Nvidia driver stage 1 (sudo) */
+#define SYS_GPU             524 /* (what = C_GPU_..., &text, max) graphics cards and the Nvidia driver */
 #define SYS_NOTIFY          525 /* (&text, length) a notification at the top right, with the app's icon and name */
 #define SYS_WINDOW_GLASS_TOP 527 /* (id, pixels) panel: no glass in its top strip (the dock: room for jumping icons) */
 #define SYS_MENU_SET        528 /* (id, &text, length) the window's menus for the menu bar (see c_menu_set) */
@@ -322,6 +322,18 @@ typedef struct {
     char name[32];          /* "Processor" */
     char device[48];        /* "AMD Ryzen 5 7600X 6-Core Processor" */
 } CHwSensor;
+
+/* graphics cards (SYS_GPU). The Nvidia driver works on its own: starting it returns at once
+   (0, or -C_EBUSY while it works); C_GPU_STATE says how it is, C_GPU_REPORT what it said so far. */
+enum { C_GPU_LIST,              /* -> length of the text: the cards in this PC */
+       C_GPU_NVIDIA,            /* sudo: recognise the card */
+       C_GPU_NVIDIA_START,      /* sudo: ... and start it */
+       C_GPU_NVIDIA_SCREENS,    /* sudo: ... and list the screens on it */
+       C_GPU_NVIDIA_HANG,       /* sudo: test the driver's watchdog */
+       C_GPU_NVIDIA_CRASH,      /* sudo: test the driver's safety net */
+       C_GPU_REPORT,            /* -> length of the text: the driver's report, it only ever grows until the next start */
+       C_GPU_STATE };           /* -> C_GPU_IDLE, _WORKING or _OFF */
+enum { C_GPU_IDLE, C_GPU_WORKING, C_GPU_OFF };      /* off: it hung or crashed, only a restart of the PC helps */
 
 /* a newer Colibri on a stick (SYS_UPDATE) */
 enum { C_UPDATE_NO_STICK,       /* no stick with a Colibri on it (or an old one, from before there were updates) */

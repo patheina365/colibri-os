@@ -196,7 +196,8 @@ static u64 smp_low_pages(void) {
 static void smp_send(int cpu, int vector) { apic_send_ipi(cpus[cpu].apic, ICR_FIXED | (u32)vector); }
 
 /* Called with the big lock held: after changing page tables, every core that
-   uses them right now forgets its old copies (TLB) before we go on. */
+   uses them right now forgets its old copies (TLB) before we go on.
+   pml4 = 0: the kernel's own part, which every core uses. */
 void smp_tlb_flush(u64 *pml4, u64 addr, u64 len) {
     Cpu *me = this_cpu();
     int i, waiting = 0;
@@ -208,7 +209,7 @@ void smp_tlb_flush(u64 *pml4, u64 addr, u64 len) {
     }
     if (!smp_lock_on) return;
     for (i = 0; i < smp_online; i++) {
-        if (&cpus[i] == me || cpus[i].cr3 != (u64)pml4) continue;
+        if (&cpus[i] == me || (pml4 && cpus[i].cr3 != (u64)pml4)) continue;
         cpus[i].flush = 1;
         smp_send(i, SMP_IPI_FLUSH);
         waiting = 1;

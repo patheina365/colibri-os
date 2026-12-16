@@ -10,8 +10,8 @@
    it says once in the log that it was asked for, and answers "not supported".
    That way the log tells exactly which "shelf" is still missing.
 
-   Colibri's kernel runs us with interrupts off on one processor: there is
-   never a second thread, so locks only have to exist, not to wait. */
+   Colibri runs us in one worker thread, beside everything else. There is never
+   a second thread in here, so locks only have to exist, not to wait. */
 
 #define NV_DEFINE_REGISTRY_KEY_TABLE        /* nv-reg.h: define the NVreg_* values and nv_parms[] here */
 #define NV_FIRMWARE_FOR_NAME(name) name     /* nv-firmware.h: the file name alone (Colibri: /drivers/nvidia/firmware/) */
@@ -131,15 +131,6 @@ static int vfmt(char *o, int max, const char *f, va_list va) {
     return n;
 }
 
-/* The report for the terminal: the important lines of one probe */
-static char *report;
-static int report_len, report_pos;
-static void report_add(const char *s) {
-    if (!report) return;
-    while (*s && report_pos < report_len - 1) report[report_pos++] = *s++;
-    report[report_pos] = 0;
-}
-
 /* Everything Nvidia prints is collected line by line into the system log */
 static char line_buf[256];
 static int line_n;
@@ -147,10 +138,7 @@ static void print_text(const char *s) {
     for (; *s; s++) {
         if (*s == '\n' || line_n >= (int)sizeof(line_buf) - 1) {
             line_buf[line_n] = 0;
-            if (line_n) {
-                C->log(line_buf);
-                if (report) { report_add(line_buf); report_add("\n"); }
-            }
+            if (line_n) C->log(line_buf);
             line_n = 0;
             if (*s == '\n') continue;
         }
@@ -301,7 +289,7 @@ NvU32 os_strtoul(const char *s, char **end, NvU32 base) {
     return v;
 }
 
-/* --- Locks: one processor, interrupts off -> nobody ever waits ------------- */
+/* --- Locks: one thread only -> nobody ever waits --------------------------- */
 NV_STATUS os_alloc_spinlock(void **l) { *l = mem_get(8); return *l ? NV_OK : NV_ERR_NO_MEMORY; }
 void os_free_spinlock(void *l) { mem_put(l); }
 NvU64 os_acquire_spinlock(void *l) { (void)l; return 0; }
@@ -326,9 +314,8 @@ void os_release_rwlock_read(void *l) { (void)l; }
 void os_release_rwlock_write(void *l) { (void)l; }
 NvBool os_semaphore_may_sleep(void) { return NV_TRUE; }
 /* The card's interrupts. Two ways, Colibri picks by itself:
-   - MSI: the card rings the processor. Colibri runs the core with interrupts off,
-     but the ring still waits in the processor, so whenever the core waits
-     (os_delay) we look whether it rang and only then call the core's handler.
+   - MSI: the card rings the processor. Colibri only counts the rings; whenever the
+     core waits (os_delay) we look whether it rang and only then call the core's handler.
    - Asking (polling): call the handler at every wait. For cards without MSI, and
      as the backup: once a millisecond we ask anyway; if that finds work the ring
      never announced (3 times), MSI does not arrive on this PC and we switch to
@@ -393,7 +380,7 @@ NV_STATUS os_get_system_time(NvU32 *sec, NvU32 *usec) {      /* the date, as Lin
 static void timers_run(void);
 NV_STATUS os_delay(NvU32 ms) { C->delay_us((NvU64)ms * 1000); irq_poll(); timers_run(); return NV_OK; }
 NV_STATUS os_delay_us(NvU32 us) { C->delay_us(us); irq_poll(); return NV_OK; }
-NV_STATUS os_schedule(void) { return NV_OK; }
+NV_STATUS os_schedule(void) { irq_poll(); return NV_OK; }      /* "let others work": here that is the card's interrupt */
 NvU64 os_get_cpu_frequency(void) { return 0; }
 
 /* --- Who is asking ----------------------------------------------------------- */
@@ -788,23 +775,20 @@ static void read_ids(const NvPciGpu *g, NvU32 *boot0, NvU32 *boot42) {
     *boot42 = r[0xA00 / 4];
 }
 
-static int SYSV probe(const NvPciGpu *g, char *out, int out_len) {
+static int SYSV probe(const NvPciGpu *g) {
     NvU32 boot0, boot42, i, j;
     NV_STATUS st;
     nv_state_t *nv;
 
-    report = out; report_len = out_len; report_pos = 0;
-    if (out_len) out[0] = 0;
     say("Nvidia driver core %s (open, MIT) -- stage 1: recognise the card", NV_VERSION_STRING);
     if (!g) {                                   /* no Nvidia card (test machine): only start the core */
         if (!rm_started) {
             say("Starting Nvidia's core ...");
-            if (!rm_init_rm(NULL)) { say("rm_init_rm failed -- see the lines above"); report = 0; return -1; }
+            if (!rm_init_rm(NULL)) { say("rm_init_rm failed -- see the lines above"); return -1; }
             rm_started = 1;
             work_run_all();
             say("Core started.");
         }
-        report = 0;
         return 0;
     }
     say("Card %02x:%02x.%x  %04x:%04x  registers at %llx (%llu MB)", g->bus, g->dev, g->fn,
@@ -869,7 +853,6 @@ static int SYSV probe(const NvPciGpu *g, char *out, int out_len) {
         nv->interrupt_line = g->irq;
     }
     say("Stage 1 done: Nvidia's core has set itself up for this card.");
-    report = 0;
     return 0;
 }
 
@@ -878,13 +861,11 @@ static int SYSV probe(const NvPciGpu *g, char *out, int out_len) {
    own control processor (GSP) and waits until it reports in. Works the same for every
    Turing or newer card: the core picks the firmware by the chip it finds. */
 static int started;
-static int SYSV start(char *out, int out_len) {
+static int SYSV start(void) {
     nv_state_t *nv;
-    report = out; report_len = out_len; report_pos = 0;
-    if (out_len) out[0] = 0;
-    if (!card) { say("Stage 1 first (the card has not been recognised)."); report = 0; return -1; }
+    if (!card) { say("Stage 1 first (the card has not been recognised)."); return -1; }
     nv = &card->nv;
-    if (started) { say("The card's control processor is already running."); report = 0; return 0; }
+    if (started) { say("The card's control processor is already running."); return 0; }
     say("Stage 2: start the card's control processor (GSP) ...");
     rm_set_rm_firmware_requested(NULL, nv);
     if (!nv->request_firmware) say("(the core does not want firmware for this card)");
@@ -896,7 +877,6 @@ static int SYSV start(char *out, int out_len) {
         work_run_all();
         timers_run();
         say("rm_init_adapter failed -- see the lines above");
-        report = 0;
         return -1;
     }
     work_run_all();
@@ -905,7 +885,6 @@ static int SYSV start(char *out, int out_len) {
     nv->flags |= NV_FLAG_INITIALIZED;
     started = 1;
     say("Stage 2 done: the card's control processor runs Nvidia's firmware.");
-    report = 0;
     return 0;
 }
 
@@ -916,6 +895,11 @@ int colibri_vfmt(char *o, int max, const char *f, va_list va) { return vfmt(o, m
 void colibri_say(const char *line) { say("%s", line); }
 NvU64 colibri_now_ns(void) { return C->time_ns(); }
 void colibri_wait_us(NvU64 us) { if (us) C->delay_us(us); irq_poll(); }
+void colibri_between(void) {                 /* nobody is in the core right now: do what waited */
+    work_run_all();
+    timers_run();
+    irq_bottom_half();
+}
 int colibri_gpu(nv_gpu_info_t *info) {
     if (!card) return 0;
     os_mem_set(info, 0, sizeof(*info));
@@ -928,18 +912,31 @@ int colibri_gpu(nv_gpu_info_t *info) {
 int colibri_gpu_open(void) { return started; }
 int colibri_kms_displays(void);
 
-static int SYSV screens(char *out, int out_len) {
+static int SYSV screens(void) {
     int r;
-    report = out; report_len = out_len; report_pos = 0;
-    if (out_len) out[0] = 0;
     r = colibri_kms_displays();
-    work_run_all();
-    timers_run();
-    report = 0;
+    colibri_between();
     return r;
 }
 
-static const NvModule module = { NVMOD_VERSION, probe, start, screens };
+/* The core says so while it sets up the card's memory window: the picture lies in it */
+void os_disable_console_access(void) { C->close_screen(1); }
+void os_enable_console_access(void) { C->close_screen(0); }
+
+/* Tests of Colibri's watchdog and safety net ("sudo gpu nvidia hangtest / crashtest") */
+static __attribute__((noinline)) void test_wait_for_nothing(void) {
+    static volatile int never;
+    while (!never) C->delay_us(100);
+}
+static int SYSV test(NvU32 what) {
+    say(what ? "Test: crashing inside the driver on purpose ..." : "Test: hanging inside the driver on purpose, with the screen closed ...");
+    if (what) *(volatile NvU32 *)0x14 = 1;
+    C->close_screen(1);
+    test_wait_for_nothing();
+    return 0;
+}
+
+static const NvModule module = { NVMOD_VERSION, probe, start, screens, test };
 
 const NvModule *SYSV nvmod_entry(const NvColibri *colibri) {
     C = colibri;

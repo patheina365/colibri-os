@@ -244,7 +244,9 @@ void files_init(BootInfo *info) {
     node_create("/system/bin", 1);                   /* the commands (ls, cat, sudo ...): one program each */
     for (i = 0; i < info->file_count; i++) {
         StickFile *s = &info->files[i];
-        Node *k = node_create(s->path, s->is_dir);
+        Node *k;
+        if (s->later) continue;         /* not in memory (module.c reads it when needed) */
+        k = node_create(s->path, s->is_dir);
         if (!k) { klog("File %s does not fit", s->path); continue; }
         if (!s->is_dir) {
             k->data = s->data;          /* stays where the firmware put it */

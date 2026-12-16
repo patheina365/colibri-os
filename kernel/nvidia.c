@@ -1,4 +1,4 @@
-/* Graphics cards: list them, and the Nvidia driver module (stage 1).
+/* Graphics cards: list them, and the Nvidia driver module.
 
    "gpu" in the terminal lists the graphics cards on the PCI bus and, for
    Nvidia cards, reads the card's two ID registers (only reading).
@@ -8,7 +8,14 @@
    Nvidia's core recognise the card. The module is an ELF file built like a
    Linux program: it is copied into memory, its addresses are corrected
    ("relocations"), and it runs on a stack of its own (Nvidia's core needs
-   more than a process's 32 KB) with interrupts off -- one thing at a time. */
+   more than a thread's 32 KB).
+
+   The driver has a worker of its own (a kernel thread on the last core): it
+   works with interrupts on and without the kernel lock, so mouse, windows and
+   programs go on beside it. What it needs from Colibri (the bridge below)
+   takes the lock for that moment only. The kernel loop watches over it
+   (gpu_service): when it says nothing for too long, its report gets the place
+   where it stands, and after a minute it is stopped. */
 #include "kernel.h"
 #include "../drivers/nvidia/bridge.h"
 
@@ -103,8 +110,34 @@ static int gpus_list(char *out, int max) {
     return n;
 }
 
-/* --- What Colibri offers the module (bridge.h) ------------------------------ */
-static SYSV void nvc_log(const char *line) { klog("%s", line); }
+/* --- The driver's report ------------------------------------------------------
+   Every line the driver says goes into the system log and into this text: the
+   terminal shows it while it grows, and gpu_service keeps it on the stick. */
+static char nv_text[16384];
+static volatile int nv_len;                 /* only grows until the next job */
+static volatile int nv_state;               /* C_GPU_IDLE, _WORKING, _OFF */
+static volatile u64 nv_last;                /* when the driver last said something */
+static volatile int nv_inside;              /* the worker is in the module (its watchdog counts) */
+
+static void nv_line(const char *line) {
+    u64 f = irq_save();
+    klog("%s", line);
+    nv_len = text_add(nv_text, sizeof(nv_text), nv_len, "%s\n", line);
+    irq_restore(f);
+}
+static void nv_say(const char *f, ...) {
+    char line[256];
+    va_list va;
+    va_start(va, f);
+    vformat(line, sizeof(line), f, va);
+    va_end(va);
+    nv_line(line);
+}
+
+/* --- What Colibri offers the module (bridge.h) ------------------------------
+   The worker calls these with interrupts on and without the kernel lock: each
+   takes the lock (irq_save) for as long as it needs the kernel. */
+static SYSV void nvc_log(const char *line) { nv_line(line); nv_last = time_ms(); }
 /* Zeroed, as the bridge promises: Nvidia's display part (NVKMS) builds its device
    records in such memory and takes every field it has not set yet for 0 */
 static SYSV nvb_u64 nvc_pages_alloc(nvb_u64 count) {
@@ -113,27 +146,62 @@ static SYSV nvb_u64 nvc_pages_alloc(nvb_u64 count) {
     return a;
 }
 static SYSV void nvc_pages_free(nvb_u64 a, nvb_u64 count) { pages_free(a, count); }
-static SYSV nvb_u32 nvc_pci_read(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn, nvb_u32 off) { return pci_read(bus, dev, fn, off); }
-static SYSV void nvc_pci_write(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn, nvb_u32 off, nvb_u32 v) { pci_write(bus, dev, fn, off, v); }
-static SYSV void nvc_map(nvb_u64 phys, nvb_u64 size, nvb_u32 mode) { module_map(phys, size, (int)mode); }
+static SYSV nvb_u32 nvc_pci_read(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn, nvb_u32 off) {
+    u64 f = irq_save();
+    u32 v = pci_read(bus, dev, fn, off);
+    irq_restore(f);
+    return v;
+}
+static SYSV void nvc_pci_write(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn, nvb_u32 off, nvb_u32 v) {
+    u64 f = irq_save();
+    pci_write(bus, dev, fn, off, v);
+    irq_restore(f);
+}
+static SYSV void nvc_map(nvb_u64 phys, nvb_u64 size, nvb_u32 mode) {
+    u64 f = irq_save();
+    module_map(phys, size, (int)mode);
+    smp_tlb_flush(0, 0, 0);
+    irq_restore(f);
+}
 static SYSV nvb_u64 nvc_time_ns(void) { return module_time_ns(); }
 static SYSV void nvc_delay_us(nvb_u64 us) {
     u64 end = module_time_ns() + us * 1000;
+    if (us >= 20000) worker_sleep(us / 1000 - 10);          /* long: leave the core to others (its timer ticks every 10 ms) */
     while (module_time_ns() < end) __asm__ volatile("pause");
 }
-static SYSV const void *nvc_file(const char *path, nvb_u64 *size) { return module_file(path, (u64 *)size); }
+static SYSV const void *nvc_file(const char *path, nvb_u64 *size) {
+    const void *data;
+    nv_inside = 0;                                          /* reading a big file is not hanging */
+    data = module_file(path, (u64 *)size);
+    nv_last = time_ms();
+    nv_inside = 1;
+    return data;
+}
 static SYSV nvb_u64 nvc_ram_bytes(void) { return memory_total(); }
 /* Memory the card reads past the cache: the module owns these 2 MB blocks completely.
-   Write the cached contents out first, then change the mode. */
+   Write the cached contents out first, then change the mode -- on every core. */
 static SYSV void nvc_map_ram(nvb_u64 phys, nvb_u64 size, nvb_u32 mode) {
+    u64 f;
     if ((phys | size) & 0x1FFFFF) { klog("Nvidia: map_ram %llx+%llx is not whole 2 MB blocks", phys, size); return; }
     for (u64 a = phys; a < phys + size; a += 64) __asm__ volatile("clflush (%0)" :: "r"(a) : "memory");
     __asm__ volatile("mfence" ::: "memory");
+    f = irq_save();
     map_range(phys, size, (int)mode);
+    smp_tlb_flush(0, 0, 0);
+    irq_restore(f);
 }
 
-static SYSV nvb_u64 nvc_random(void) { return random_u64(); }
-static SYSV nvb_u32 nvc_msi_on(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn) { return (nvb_u32)msi_enable((int)bus, (int)dev, (int)fn); }
+static SYSV nvb_u64 nvc_random(void) {
+    u64 f = irq_save(), v = random_u64();
+    irq_restore(f);
+    return v;
+}
+static SYSV nvb_u32 nvc_msi_on(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn) {      /* (rings on the worker's core) */
+    u64 f = irq_save();
+    nvb_u32 v = (nvb_u32)msi_enable((int)bus, (int)dev, (int)fn);
+    irq_restore(f);
+    return v;
+}
 static SYSV nvb_u32 nvc_msi_check(nvb_u32 vector) { return (nvb_u32)msi_check((int)vector); }
 /* The date in ns since 1970: the card's security timer is set from it, and
    Nvidia's core checks that it lies after the card's own count */
@@ -141,122 +209,181 @@ static SYSV nvb_u64 nvc_wall_ns(void) {
     static u64 base;                                /* the date at module_time_ns() == 0 */
     if (!base) {
         Time t;
+        u64 f = irq_save();
         rtc_read(&t);
         base = (u64)time_seconds(&t) * 1000000000ull - module_time_ns();
+        irq_restore(f);
     }
     return base + module_time_ns();
+}
+static SYSV void nvc_close_screen(nvb_u32 on) {
+    u64 f = irq_save();
+    gfx_close((int)on);
+    irq_restore(f);
 }
 static const NvColibri nv_colibri = {
     NVMOD_VERSION, nvc_log, nvc_pages_alloc, nvc_pages_free, nvc_pci_read, nvc_pci_write,
     nvc_map, nvc_time_ns, nvc_delay_us, nvc_file, nvc_ram_bytes, nvc_map_ram, nvc_random, nvc_wall_ns,
-    nvc_msi_on, nvc_msi_check,
+    nvc_msi_on, nvc_msi_check, nvc_close_screen,
 };
 
-/* --- Loading the module ------------------------------------------------------- */
+/* --- The worker --------------------------------------------------------------- */
 static const NvModule *nv_mod;
+static struct Thread *nv_worker;
+static volatile int nv_job;                 /* C_GPU_NVIDIA ..: what to do, 0 = nothing */
 static u8 *nv_stack;
 #define NV_STACK_PAGES 64                   /* 256 KB */
+static ModuleRun nv_run;
+static NvPciGpu nv_gpu;                     /* the card the driver works with */
+static int nv_has_gpu, nv_ret;
+
+/* Into the module on its own stack; a crash there comes back here (module.c). 0 = it did its job */
+static void nv_call_probe(void) { nv_ret = nv_mod->probe(nv_has_gpu ? &nv_gpu : 0); }
+static void nv_call_start(void) { nv_ret = nv_mod->start(); }
+static void nv_call_screens(void) { nv_ret = nv_mod->screens(); }
+static void nv_call_hang(void) { nv_ret = nv_mod->test(0); }
+static void nv_call_crash(void) { nv_ret = nv_mod->test(1); }
+static int nv_call(void (*fn)(void)) {
+    int r;
+    nv_last = time_ms();
+    nv_inside = 1;
+    r = module_run(&nv_run, fn, nv_stack, NV_STACK_PAGES);
+    nv_inside = 0;
+    if (r == 0) return nv_ret;
+    nvc_close_screen(0);
+    nv_say("The driver crashed: %s. Colibri keeps running; restart the PC to try again.", nv_run.fault);
+    nv_state = C_GPU_OFF;
+    return -1;
+}
 
 static const char *nv_load(void) {
     void *entry;
-    const char *err = module_load("/drivers/nvidia/nvidia.mod", "Nvidia", &entry);
+    const char *err;
+    nv_line("Reading the driver ...");
+    err = module_load("/drivers/nvidia/nvidia.mod", "Nvidia", &entry);
     if (err) return err;
-    nv_stack = (u8 *)pages_alloc(NV_STACK_PAGES);
+    if (!nv_stack) nv_stack = (u8 *)pages_alloc(NV_STACK_PAGES);
     if (!nv_stack) return "not enough memory for the driver's stack";
     nv_mod = ((NvModEntry)entry)(&nv_colibri);
-    if (!nv_mod) return "the driver module does not fit this Colibri (version)";
-    return 0;
+    return nv_mod ? 0 : "the driver module does not fit this Colibri (version)";
 }
 
-/* Calling into the module on its own stack (module.c). */
-static const NvPciGpu *nv_arg_gpu;
-static char *nv_arg_out;
-static int nv_arg_len, nv_ret;
-
-static void nv_call(void) { nv_ret = nv_mod->probe(nv_arg_gpu, nv_arg_out, nv_arg_len); }
-static void nv_call_start(void) { nv_ret = nv_mod->start(nv_arg_out, nv_arg_len); }
-static void nv_call_screens(void) { nv_ret = nv_mod->screens(nv_arg_out, nv_arg_len); }
-
-static int nv_stage1(char *out, int max) {
-    const char *err;
-    int i, n;
-    NvPciGpu *g = 0;
-    u64 flags;
+/* The first Nvidia card, with everything the driver wants to know about it */
+static void nv_find_card(void) {
+    u64 f = irq_save();
     gpus_find();
-    for (i = 0; i < gpu_n; i++) if (gpus[i].vendor == PCI_VENDOR_NVIDIA) { g = &gpus[i]; break; }
-    if (!nv_mod && (err = nv_load()) != 0) return text_add(out, max, 0, "Nvidia driver: %s.\n", err);
-    flags = irq_save();
-    if (g) {
-        gpu_bars(g, 1);                                     /* now with sizes */
-        g->fb_phys = boot_info.fb_addr;
-        g->fb_size = boot_info.fb_size;
-        g->fb_w = boot_info.width;
-        g->fb_h = boot_info.height;
-        g->fb_pitch = boot_info.pitch * 4;
+    nv_has_gpu = 0;
+    for (int i = 0; i < gpu_n && !nv_has_gpu; i++) {
+        if (gpus[i].vendor != PCI_VENDOR_NVIDIA) continue;
+        gpu_bars(&gpus[i], 1);                              /* now with sizes */
+        nv_gpu = gpus[i];
+        nv_gpu.fb_phys = boot_info.fb_addr;
+        nv_gpu.fb_size = boot_info.fb_size;
+        nv_gpu.fb_w = boot_info.width;
+        nv_gpu.fb_h = boot_info.height;
+        nv_gpu.fb_pitch = boot_info.pitch * 4;
+        nv_has_gpu = 1;
     }
-    nv_arg_gpu = g;                                         /* no card: only start Nvidia's core (test) */
-    nv_arg_out = out;
-    nv_arg_len = max;
-    module_run(nv_call, nv_stack, NV_STACK_PAGES);
-    irq_restore(flags);
-    n = (int)strlen(out);
-    if (!g) n = text_add(out, max, n, "(No Nvidia card in this PC: only Nvidia's core was started, as a test.)\n");
-    return n;
+    irq_restore(f);
 }
 
-/* Stage 2: start the card's control processor (stage 1 runs first when needed) */
-static int nv_stage2(char *out, int max) {
-    int n = nv_stage1(out, max);
-    u64 flags;
-    if (!nv_mod || nv_ret != 0) return n;
-    {   NvPciGpu *g = 0;
-        u32 cmd;
-        for (int i = 0; i < gpu_n; i++) if (gpus[i].vendor == PCI_VENDOR_NVIDIA) { g = &gpus[i]; break; }
-        if (!g) return n;                                   /* no card: nothing to start */
+/* The stages build on each other: 1 recognise the card, 2 start its control
+   processor, 3a list the screens on it (only reads) */
+static void nv_do(int job) {
+    const char *err;
+    if (!nv_mod && (err = nv_load()) != 0) { nv_say("Nvidia driver: %s.", err); return; }
+    if (job == C_GPU_NVIDIA_HANG || job == C_GPU_NVIDIA_CRASH) { nv_call(job == C_GPU_NVIDIA_HANG ? nv_call_hang : nv_call_crash); return; }
+    if (!nv_has_gpu) nv_find_card();
+    if (nv_call(nv_call_probe) != 0) return;
+    if (!nv_has_gpu) nv_line("(No Nvidia card in this PC: only Nvidia's core was started, as a test.)");
+    if (job == C_GPU_NVIDIA) return;
+    if (nv_has_gpu) {
         /* The card reads its start code from main memory itself (DMA), and the
            firmware may have switched that off when it handed over the PC.
            Linux switches it on here too (pci_set_master). */
-        cmd = pci_allow_dma(g->bus, g->dev, g->fn);
-        n = text_add(out, max, n, "PCI command %04x -> %04x (memory + may read main memory)\n",
-                     cmd, pci_read(g->bus, g->dev, g->fn, PCI_COMMAND) & 0xFFFF);
+        u64 f = irq_save();
+        u32 before = pci_allow_dma(nv_gpu.bus, nv_gpu.dev, nv_gpu.fn);
+        u32 after = pci_read(nv_gpu.bus, nv_gpu.dev, nv_gpu.fn, PCI_COMMAND) & 0xFFFF;
+        irq_restore(f);
+        nv_say("PCI command %04x -> %04x (memory + may read main memory)", before, after);
+        if (nv_call(nv_call_start) != 0) return;
     }
-    nv_arg_out = out + n;
-    nv_arg_len = max - n;
-    flags = irq_save();
-    module_run(nv_call_start, nv_stack, NV_STACK_PAGES);
-    irq_restore(flags);
-    return (int)strlen(out);
+    if (job == C_GPU_NVIDIA_SCREENS) nv_call(nv_call_screens);      /* (without a card: only starts NVKMS, as a test) */
 }
 
-/* Stage 3a: which screens hang on the card and what they can show (stages 1 + 2 first; only reads) */
-static int nv_stage3(char *out, int max) {
-    int n = nv_stage2(out, max);
-    u64 flags;
-    if (!nv_mod || nv_ret != 0 || n >= max - 1) return n;
-    nv_arg_out = out + n;
-    nv_arg_len = max - n;
-    flags = irq_save();
-    module_run(nv_call_screens, nv_stack, NV_STACK_PAGES);
-    irq_restore(flags);
-    return (int)strlen(out);
+static void nv_work(void) {
+    for (;;) {
+        u64 f = irq_save();
+        while (!nv_job) worker_sleep(0);
+        irq_restore(f);
+        nv_do(nv_job);
+        nv_job = 0;
+        if (nv_state == C_GPU_WORKING) nv_state = C_GPU_IDLE;
+    }
 }
 
-/* SYS_GPU: 0 = list the graphics cards, 1..3 = Nvidia stage 1, 2, 3a (all sudo) */
+/* --- The watchdog (from the kernel loop) --------------------------------------- */
+#define NV_QUIET_LOOK 15000                 /* ms without a word: look where it stands, then every 10 s */
+#define NV_QUIET_STOP 60000                 /* ... and stop it */
+#define NV_JOB_MAX    300000                /* longest a job may take at all */
+static u64 nv_started;
+static int nv_saved;                        /* so much of the report is on the stick */
+
+int gpu_driver_works(void) { return nv_state == C_GPU_WORKING; }
+
+static void nv_look(Frame *f) {             /* in the worker's own timer tick (worker_look) */
+    nv_say("The driver has been quiet for %lu s. It stands here:", (time_ms() - nv_last) / 1000);
+    module_trace(f, nv_stack, NV_STACK_PAGES, nv_line);
+}
+
+void gpu_service(void) {
+    static u64 next_look, next_save;
+    u64 last = nv_last, now = time_ms(), quiet = now > last ? now - last : 0;   /* (in this order: the driver talks meanwhile) */
+    if (nv_state == C_GPU_WORKING && nv_inside) {
+        if (quiet < NV_QUIET_LOOK) next_look = 0;
+        else if (now >= next_look) { next_look = now + 10000; worker_look(nv_worker, nv_look); }
+        if (quiet >= NV_QUIET_STOP || now - nv_started >= NV_JOB_MAX) {
+            worker_stop(nv_worker);
+            nv_state = C_GPU_OFF;
+            gfx_close(0);
+            nv_say("The driver hangs: stopped after %lu s. Colibri keeps running; restart the PC to try again.", (now - nv_started) / 1000);
+            toast("The graphics card's driver got stuck and was stopped. Everything else goes on. The report is in " NV_REPORT_FILE);
+        }
+    }
+    /* the report onto the stick while it grows: even if the whole PC stopped, the last lines are there */
+    if (nv_len == nv_saved || (nv_state == C_GPU_WORKING && now < next_save)) return;
+    if (!nv_len) return;                    /* nothing said yet: keep the old report */
+    next_save = now + 2000;
+    nv_saved = nv_len;
+    node_put(NV_REPORT_FILE, nv_text, (u64)nv_saved);
+}
+
+/* SYS_GPU (what: C_GPU_... in sdk/abi.h) */
 int gpu_syscall(int what, char *user_out, int max, int sudo) {
-    static char text[16384];
+    static char list[2048];
+    const char *text = list;
     int n;
     if (max <= 0) return -C_EINVAL;
-    if (what == 0) n = gpus_list(text, sizeof(text));
-    else if (what >= 1 && what <= 3) {
+    switch (what) {
+    case C_GPU_LIST: n = gpus_list(list, sizeof(list)); break;
+    case C_GPU_REPORT: text = nv_text; n = nv_len; break;
+    case C_GPU_STATE: return nv_state;
+    case C_GPU_NVIDIA: case C_GPU_NVIDIA_START: case C_GPU_NVIDIA_SCREENS: case C_GPU_NVIDIA_HANG: case C_GPU_NVIDIA_CRASH:
         if (!sudo) return -C_EPERM;
-        text[0] = 0;
-        n = what == 1 ? nv_stage1(text, sizeof(text)) : what == 2 ? nv_stage2(text, sizeof(text))
-                                                       : nv_stage3(text, sizeof(text));
-        if (n > 0 && !node_put(NV_REPORT_FILE, text, (u64)n))      /* too long for a photo */
-            klog("Nvidia: the whole report is in " NV_REPORT_FILE " (%d bytes)", n);
-    } else return -C_EINVAL;
+        if (nv_state == C_GPU_WORKING) return -C_EBUSY;
+        if (nv_state == C_GPU_OFF) return 0;                /* its report says why, and what to do */
+        if (!nv_worker && !(nv_worker = worker_start("Nvidia driver", nv_work))) return -C_ENOMEM;
+        nv_len = nv_saved = 0;
+        nv_text[0] = 0;
+        nv_started = nv_last = time_ms();
+        nv_state = C_GPU_WORKING;
+        nv_job = what;
+        worker_wake(nv_worker);
+        return 0;
+    default: return -C_EINVAL;
+    }
     if (n >= max) n = max - 1;
-    memcpy(user_out, text, n);
+    memcpy(user_out, text, (u64)n);
     user_out[n] = 0;
     return n;
 }

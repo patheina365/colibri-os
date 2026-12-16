@@ -1078,31 +1078,45 @@ static void wifi_password_entered(const char *pw) {
     out(COL_ERROR, "Not connected after 20 s (wrong password? \"wifi\" shows the state).");
 }
 
-/* graphics cards; "sudo gpu nvidia" tries the Nvidia driver (stage 1), "... start" starts
-   the card (stage 2), "... screens" also lists the screens on it (stage 3a, only reads) */
+/* graphics cards; "sudo gpu nvidia" lets the Nvidia driver recognise the card, "... start" also
+   starts it, "... screens" also lists the screens on it (only reads). The driver works on its
+   own beside everything else; here its report is shown line by line as it comes. */
+static void gpu_line(const char *line) {
+    out(strstr(line, "failed") || strstr(line, "stop") || strstr(line, "crash") || strstr(line, "hang") ? COL_ERROR :
+        strstr(line, "done") ? COL_GREEN : COL_TEXT, "%s", line);
+}
 static void b_gpu(void) {
+    static const struct { const char *name; int what; } jobs[] = {
+        {"", C_GPU_NVIDIA}, {"start", C_GPU_NVIDIA_START}, {"screens", C_GPU_NVIDIA_SCREENS},
+        {"hangtest", C_GPU_NVIDIA_HANG}, {"crashtest", C_GPU_NVIDIA_CRASH}};
     static char text[16384];
-    int nvidia = argc_ > 1 && !strcmp(argv_[1], "nvidia"), n;
-    int stage = !nvidia ? 0 : argc_ < 3 ? 1 : !strcmp(argv_[2], "start") ? 2 : !strcmp(argv_[2], "screens") ? 3 : -1;
-    char *line;
-    if (stage < 0) { out(COL_ERROR, "gpu nvidia: start or screens?"); return; }
-    if (nvidia) {
-        out(COL_DIM, stage == 1 ? "Loading the Nvidia driver and letting it recognise the card ..."
-                                : "Loading the Nvidia driver and starting the card's control processor (can take a minute) ...");
-        draw_now();
-    }
-    n = c_gpu(stage, text, sizeof(text));
+    int nvidia = argc_ > 1 && !strcmp(argv_[1], "nvidia"), what = nvidia ? -1 : C_GPU_LIST, shown = 0, state, n;
+    for (int i = 0; nvidia && i < 5; i++) if (!strcmp(argc_ > 2 ? argv_[2] : "", jobs[i].name)) what = jobs[i].what;
+    if (what < 0) { out(COL_ERROR, "gpu nvidia: start or screens?"); return; }
+    n = c_gpu(what, text, sizeof(text));
     if (n == -C_EPERM) { out(COL_ERROR, "gpu: the Nvidia driver test needs the password -- sudo gpu nvidia"); return; }
-    if (n < 0) { out(COL_ERROR, "gpu: failed (%d)", n); return; }
-    for (line = text; *line;) {
-        char *end = strchr(line, '\n');
-        if (end) *end = 0;
-        out(strstr(line, "failed") || strstr(line, "stop") ? COL_ERROR : strstr(line, "done") ? COL_GREEN : COL_TEXT, "%s", line);
-        if (!end) break;
-        line = end + 1;
+    if (n == -C_EBUSY) out(COL_YELLOW, "The driver is still at work. This is what it says:");
+    else if (n < 0) { out(COL_ERROR, "gpu: failed (%d)", n); return; }
+    if (!nvidia) {
+        out_lines(text);
+        out(COL_DIM, "sudo gpu nvidia: recognise the card  --  ... start: also start it  --  ... screens: list its screens");
+        return;
     }
-    if (nvidia) out(COL_DIM, "The whole report is also on the stick: \\COLIBRI\\SYSTEM\\nvidia-report.txt");
-    else out(COL_DIM, "sudo gpu nvidia: recognise the card  --  ... start: also start it  --  ... screens: list its screens");
+    if (what != C_GPU_NVIDIA) out(COL_DIM, "This can take a minute. The picture may stand still for a few seconds.");
+    do {                                                /* (first the state, then the text: at the end nothing is missed) */
+        char *end;
+        state = c_gpu(C_GPU_STATE, text, sizeof(text));
+        n = c_gpu(C_GPU_REPORT, text, sizeof(text));
+        if (n < 0) break;
+        while (shown < n && (end = strchr(text + shown, '\n')) != 0) {
+            *end = 0;
+            gpu_line(text + shown);
+            shown = (int)(end - text) + 1;
+        }
+        draw_now();
+        if (state == C_GPU_WORKING) usleep(150000);
+    } while (state == C_GPU_WORKING);
+    out(COL_DIM, "The whole report is also in /system/nvidia-report.txt");
 }
 
 /* drives: SSDs, hard disks, USB sticks -- with their parts and free space.

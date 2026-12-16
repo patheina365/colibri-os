@@ -56,6 +56,7 @@ u32 *gfx_buffer(void);
 /* grey picture (0..255) in one colour; a2 (w2 x h2 pixels) is used on Retina screens */
 void gfx_mask(int x, int y, int w1, int h1, const u8 *a1, int w2, int h2, const u8 *a2, Color c);
 void gfx_present(void);
+void gfx_close(int on);          /* 1 = write nothing to the screen until gfx_close(0) */
 void gfx_invalidate_all(void);
 void gfx_pixel_begin(void);     /* crash screen + emergency console: draw small ... */
 void gfx_pixel_end(void);       /* ... then fill the screen with big pixels */

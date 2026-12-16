@@ -25,6 +25,7 @@ int colibri_vfmt(char *out, int max, const char *f, va_list va);
 void colibri_say(const char *line);
 NvU64 colibri_now_ns(void);
 void colibri_wait_us(NvU64 us);              /* busy wait; the card's interrupts are still served */
+void colibri_between(void);                  /* between two calls: the core's own queued work and timers */
 int colibri_gpu(nv_gpu_info_t *info);        /* the card stage 1 found: 1 = there is one */
 int colibri_gpu_open(void);                  /* stage 2 (if it has not run yet): 1 = the card runs */
 void rm_kernel_rmapi_op(void *sp, void *ops); /* Nvidia's core: one RM call for NVKMS */
@@ -216,6 +217,7 @@ void nvkms_event_queue_changed(nvkms_per_open_handle_t *o, NvBool available) {
 static void kms_pump(void) {
     int round, i, busy;
     for (round = 0; round < 64; round++) {
+        colibri_between();
         busy = timers_due();
         for (i = 0; i < OPENS; i++)
             if (opens[i] && opens[i]->events && opens[i]->device) {

@@ -12,12 +12,14 @@
 
    The module is a position-independent ELF file on the stick
    (/drivers/nvidia/nvidia.mod). The kernel loads it, applies its relocations
-   and calls nvmod_entry() on a stack of its own, with interrupts off. */
+   and calls it from a worker thread of its own (kernel/nvidia.c), on a big stack,
+   with interrupts on: the rest of Colibri goes on beside it. Only ever one thread
+   is inside the module. */
 #ifndef COLIBRI_NV_BRIDGE_H
 #define COLIBRI_NV_BRIDGE_H
 
 #define SYSV __attribute__((sysv_abi))
-#define NVMOD_VERSION 6
+#define NVMOD_VERSION 7
 
 typedef unsigned char nvb_u8;
 typedef unsigned int nvb_u32;
@@ -47,6 +49,8 @@ typedef struct {
        also while interrupts are off (it then waits in the processor). */
     nvb_u32 (SYSV *msi_on)(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn);
     nvb_u32 (SYSV *msi_check)(nvb_u32 vector);
+    /* 1 = write nothing to the card's memory (the picture) until close_screen(0) */
+    void (SYSV *close_screen)(nvb_u32 on);
 } NvColibri;
 
 /* One graphics card, as Colibri found it on the PCI bus */
@@ -59,20 +63,22 @@ typedef struct {
     nvb_u32 fb_w, fb_h, fb_pitch;           /* pitch in bytes */
 } NvPciGpu;
 
-/* What the module offers Colibri */
+/* What the module offers Colibri. What it does and finds goes out through log(),
+   line by line: those lines are also the report of "sudo gpu nvidia". */
 typedef struct {
     nvb_u32 version;
     /* stage 1: start Nvidia's core and let it recognise the card (nothing
-       is switched on or changed on the card -- it only reads).
-       Writes a short report (lines with \n) into out; 0 = recognised. */
-    int (SYSV *probe)(const NvPciGpu *gpu, char *out, int out_len);
+       is switched on or changed on the card -- it only reads). 0 = recognised. */
+    int (SYSV *probe)(const NvPciGpu *gpu);
     /* stage 2: start the card's control processor (GSP) with Nvidia's firmware, the way
        Linux does when the card is first opened. Needs stage 1 first. 0 = it runs. */
-    int (SYSV *start)(char *out, int out_len);
+    int (SYSV *start)(void);
     /* stage 3a: start Nvidia's display part (NVKMS, kms.c) and list the screens on the
        card -- sockets, what is plugged in, the monitor's name and its modes. Only reads:
        the picture stays the firmware's. Needs stage 2 first. 0 = it answered. */
-    int (SYSV *screens)(char *out, int out_len);
+    int (SYSV *screens)(void);
+    /* Tests of Colibri's safety nets, no card needed: 0 = hang (with the screen closed), 1 = crash */
+    int (SYSV *test)(nvb_u32 what);
 } NvModule;
 
 typedef const NvModule *(SYSV *NvModEntry)(const NvColibri *colibri);

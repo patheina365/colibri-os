@@ -184,13 +184,14 @@ void klog(const char *f, ...) {
     char line[256];
     va_list va;
     int i, n;
-    u64 t;
+    u64 t, fl;
     ticks_update();
     t = ticks;
     n = format(line, 32, "[%5lu.%03lu] ", t / 1000, t % 1000);
     va_start(va, f);
     vformat(line + n, sizeof(line) - n - 1, f, va);
     va_end(va);
+    fl = irq_save();                        /* one line at a time, whoever writes */
     for (i = 0; line[i]; i++) {
         log_ring[log_pos++ % LOG_SIZE] = line[i];
         if (line[i] == '\n') serial_putc('\r');
@@ -199,6 +200,7 @@ void klog(const char *f, ...) {
     log_ring[log_pos++ % LOG_SIZE] = '\n';
     serial_putc('\r');
     serial_putc('\n');
+    irq_restore(fl);
 }
 
 u64 klog_size(void) { return log_pos; }

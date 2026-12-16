@@ -91,6 +91,8 @@ typedef struct Thread {
     int running;                        /* runs on core running-1 right now (0 = not) */
     int idle;                           /* a core's "nothing to do" thread */
     int pin;                            /* only on core pin-1 (0 = any) */
+    void (*look)(Frame *f);             /* worker_look: called once at its next switch */
+    ModuleRun *guard;                   /* it is inside a driver module: a fault there ends in module_catch */
 } Thread;
 
 static Process *procs;
@@ -357,16 +359,16 @@ u64 *process_pml4(int pid) {
 }
 
 /* Kernel thread (runs in the kernel, but takes turns like a program) */
-static Thread *kthread_start(const char *name, void (*fn)(void)) {
+static Thread *kthread_start(const char *name, void (*fn)(void)) {    /* 0 = no room */
     Process *p = proc_alloc_slot();
     Thread *t;
-    if (!p) panic("No free process slots");
+    if (!p) return 0;
     p->pid = next_pid++;
     p->kernel = 1;
     proc_set_name(p, name);
     p->pml4 = kernel_pml4();
     t = thread_new(p, p->pid);
-    if (!t) panic("No free thread slots");
+    if (!t) return 0;                           /* (the slot is still free: PS_FREE) */
     first_frame(t, (u64)fn, t->kstack + KSTACK_SIZE - sizeof(Frame) - 8, 0);
     p->state = PS_READY;
     t->state = TS_READY;
@@ -420,6 +422,7 @@ void processes_init(void) {
     }
 
     idle_thread = kthread_start("Idle", idle_loop);
+    if (!idle_thread) panic("No room for the first thread");
     idle_thread->idle = 1;
     idle_thread->pin = 1;
     this_cpu()->idle = idle_thread;
@@ -504,6 +507,11 @@ Frame *schedule(Frame *f) {
     if (!prev->idle) c->busy += spent;
     c->last_switch = ticks;
     prev->running = 0;                  /* (we hold the kernel lock: nobody takes it before we leave its stack) */
+    if (prev->look) {                   /* someone wants to know where it stands (worker_look) */
+        void (*look)(Frame *) = prev->look;
+        prev->look = 0;
+        look(f);
+    }
 
     if (c->id == 0) {
         if (ticks >= next_balance) { next_balance = ticks + 1000; cores_rebalance(); }
@@ -686,6 +694,40 @@ void kernel_wait(u64 until) {
 }
 
 void kernel_wake(void) { kernel_work = 1; }
+
+/* --- A driver's worker (see kernel.h) ------------------------------------------- */
+ModuleRun **thread_guard(void) {
+    static ModuleRun *early;                    /* before there are threads: never set */
+    return cur ? &cur->guard : &early;
+}
+struct Thread *worker_start(const char *name, void (*fn)(void)) {
+    u64 f = irq_save();
+    Thread *t = kthread_start(name, fn);
+    if (t) t->pin = smp_online;                 /* the last core (pin = core + 1); with one core it takes turns there */
+    irq_restore(f);
+    return t;
+}
+void worker_sleep(u64 ms) {
+    u64 f = irq_save();
+    cur->wake = ms ? ticks + ms : 0;
+    cur->state = TS_WAITING;
+    yield_cpu();
+    irq_restore(f);
+}
+void worker_wake(struct Thread *t) {
+    u64 f = irq_save();
+    t->state = TS_READY;
+    smp_wake(t->pin - 1);
+    irq_restore(f);
+}
+void worker_look(struct Thread *t, void (*fn)(Frame *f)) { t->look = fn; }
+void worker_stop(struct Thread *t) {
+    u64 f = irq_save();
+    t->wake = 0;
+    t->state = TS_WAITING;                      /* (nobody wakes it; its stack stays, the driver may point into it) */
+    smp_wake(t->pin - 1);
+    irq_restore(f);
+}
 
 int process_post_event(int pid, CEvent *e) {
     Process *p = proc_find(pid);

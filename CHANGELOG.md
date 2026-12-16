@@ -14,6 +14,22 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.4.6.0 — 16.12.2026
+
+Mittlere Änderung: Der Nvidia-Treiber kann Colibri nicht mehr einfrieren.
+
+- **Eigener Arbeiter:** Der Treiber läuft für sich auf dem letzten
+  Prozessorkern. Maus, Fenster und Programme gehen daneben weiter. Nur das Bild
+  steht kurz still, während die Karte startet (Nvidias Treiber verlangt das).
+- **Wächter:** Sagt der Treiber 15 Sekunden lang nichts, steht im Bericht, an
+  welcher Stelle er gerade ist. Nach 60 Sekunden wird er angehalten, und
+  Colibri läuft weiter.
+- **Bericht:** Das Terminal zeigt ihn Zeile für Zeile, während der Treiber
+  arbeitet. Er wird laufend nach `/system/nvidia-report.txt` gesichert.
+- **Schnellerer Start:** Treiber und Firmware von Nvidia (rund 90 MB) werden
+  erst gelesen, wenn `sudo gpu nvidia` sie braucht.
+- Zum Testen ohne Karte: `sudo gpu nvidia hangtest` und `crashtest`.
+
 ## 0.4.5.1 — 16.12.2026
 
 Kleine Änderung: Colibri ist öffentlich.
