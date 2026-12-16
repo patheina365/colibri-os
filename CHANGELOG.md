@@ -14,6 +14,26 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.4.8.0 — 16.12.2026
+
+Mittlere Änderung: Das System ist geschützt.
+
+- Alles in `/system` (auch die Schriften), `/apps` und `/drivers` lässt sich
+  nur noch mit sudo ändern. Lesen darf weiterhin jeder.
+- Remote Login: Die Liste der erlaubten Computer liegt jetzt im geschützten
+  Bereich. Kein Programm kann sich selbst dort eintragen. Einstellungen →
+  Remote Login zeigt sie; „Remove“ wirft einen Computer sofort hinaus, auch
+  wenn er gerade angemeldet ist. Computer aus 0.4.7 müssen einmal neu
+  hinzugefügt werden.
+- Den eigenen geheimen SSH-Schlüssel können nur noch `ssh` und `ssh-keygen`
+  lesen.
+- Behoben: Über SSH war das sudo-Passwort beim Tippen zu sehen.
+- Über SSH kennt Colibri jetzt die Fenstergröße des anderen Computers.
+- Birdwatcher: Die Programme bleiben an ihrem Platz, nur die Zahlen ändern
+  sich. Ein Klick auf eine Überschrift sortiert neu.
+- Browser: Jeder Benutzer hat eigene Lesezeichen. Die alten werden übernommen.
+- Installer: Nach einem Klick erscheint die nächste Seite sofort.
+
 ## 0.4.7.1 — 16.12.2026
 
 Kleine Änderung.

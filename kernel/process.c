@@ -1185,35 +1185,55 @@ static i64 sys_read(int fd, u64 buf, u64 n) {
     return n;
 }
 
-/* Installed programs live in /apps, the system's own (desktop, taskbar,
-   setup, installer) in /system/core: only with sudo can a program change
-   them (the Installer asks for the password) -- so no program can quietly
-   replace another one. */
-static int apps_locked(const char *path) {
-    Node *n = node_find(path);
-    if (!n) {                                         /* new: look at the folder it goes into */
-        char parent[256];
-        int last = 0;
-        for (int i = 0; path[i] && i < 255; i++) if (path[i] == '/' && path[i + 1]) last = i;
-        memcpy(parent, path, last);
-        parent[last] = 0;
-        n = node_find(last ? parent : "/");
-    }
-    return n && node_in_apps(n) && current->sudo_until <= ticks;
+/* --- What programs may not touch --------------------------------------------------
+   Everything asks here before it opens, writes, moves or deletes a file (path: whole, as
+   fetch_path makes it).
+   1. The system -- /system, /apps and /drivers with all in them, and the folders /users and
+      /users/<name> themselves -- changes only with sudo. Reading is free.
+   2. Secrets (passwords, keys) no program even opens, not with sudo either: the kernel uses
+      them itself; the SSH keys only the SSH programs.
+   3. /system/ssh belongs to the SSH service alone. */
+static int below(const char *path, const char *folder) {   /* path is this folder or in it */
+    int l = (int)strlen(folder);
+    return lower_eq_n(path, folder, l) && (!path[l] || path[l] == '/');
+}
+static int path_system(const char *path) {
+    const char *p;
+    if (below(path, "/system") || below(path, "/apps") || below(path, "/drivers")) return 1;
+    if (!below(path, "/users")) return 0;
+    p = path + 6;                                       /* "/users", "/users/name" -- but not what is in it */
+    if (*p) for (p++; *p && *p != '/'; p++) ;
+    return !*p;
 }
 
-/* Files with passwords and keys: the kernel uses them itself, no program opens, moves or
-   deletes them, not even with sudo. What lies in /system/ssh belongs to the SSH service. */
+/* the person's own SSH key (and its ".tmp" while it is written): for signing in elsewhere */
+static const char *user_key(int i, char *out, int max) {
+    format(out, max, "/users/%s/documents/.ssh/id_ed25519", users_name(i));
+    return out;
+}
 static int path_secret(const char *path) {
     static const char *const secret[] = {PREFS_FILE, PREFS_BACKUP, USERS_FILE, OLD_KEY_FILE, WIFI_FILE, 0};
-    int l = (int)strlen(path);
-    for (int i = 0; secret[i]; i++) if (l == (int)strlen(secret[i]) && lower_eq_n(path, secret[i], l)) return 1;
-    return lower_eq_n(path, SSH_KEY_FILE, sizeof(SSH_KEY_FILE)) && !ssh_is_service(current->pid);
+    char key[96];
+    for (int i = 0; secret[i]; i++) if (below(path, secret[i])) return 1;
+    if (lower_eq_n(path, C_SSH_KEY_FILE, sizeof(C_SSH_KEY_FILE) - 1)) return !ssh_is_service(current->pid);
+    for (int i = 0; i < users_count(); i++) {
+        int l = (int)strlen(user_key(i, key, sizeof(key)));
+        if (lower_eq_n(path, key, l) && strcmp(path + l, ".pub"))
+            return strcmp(current->path, "/system/bin/ssh") && strcmp(current->path, "/system/bin/ssh-keygen");
+    }
+    return 0;
 }
-static int path_locked(const char *path) {               /* writing, moving, deleting: not here */
-    if (path_secret(path) || lower_eq_n(path, "/system", 8)) return 1;      /* (nor the folder they are in) */
-    if (lower_eq_n(path, "/system/ssh", 11) && (!path[11] || path[11] == '/')) return !ssh_is_service(current->pid);
-    return apps_locked(path);
+static int path_locked(const char *path) {               /* writing, making, deleting: not here */
+    if (path_secret(path)) return 1;
+    if (below(path, "/system/ssh")) return !ssh_is_service(current->pid);
+    return path_system(path) && current->sudo_until <= ticks;
+}
+/* moving: a folder must not take a secret along to a place where nobody looks after it */
+static int path_fixed(const char *path) {
+    char key[96];
+    if (path_locked(path) || below("/system", path) || below("/users", path)) return 1;
+    for (int i = 0; i < users_count(); i++) if (node_find(user_key(i, key, sizeof(key))) && below(key, path)) return 1;
+    return 0;
 }
 
 static i64 file_open(const char *path, int flags);
@@ -1567,7 +1587,7 @@ Frame *syscall_dispatch(Frame *f) {
         if (!user_ok(b, (u64)n)) { ret = -C_EFAULT; break; }
         net_service();
         ret = net_tcp_send(current->pid, (int)a, (const u8 *)b, n);
-        if (ret == 0 && n > 0) {                        /* buffer full: wait a bit */
+        if (ret == 0 && n > 0 && !d) {                  /* buffer full: wait a bit */
             if (!current->net_deadline) current->net_deadline = ticks + 30000;
             if (ticks < current->net_deadline) return net_wait(f, nr);
             ret = -C_ETIMEDOUT;
@@ -1603,9 +1623,9 @@ Frame *syscall_dispatch(Frame *f) {
         break;
     case SYS_TCP_UNLISTEN: net_tcp_unlisten(current->pid, (int)a); ret = 0; break;
     case SYS_SSH: {
-        char code[8] = "";
+        char code[80] = "";                             /* (or a key, C_SSH_FORGET) */
         if (a == C_SSH_INFO && !user_ok(b, sizeof(CSsh))) { ret = -C_EFAULT; break; }
-        if (a == C_SSH_CHECK_CODE && !fetch_string(b, code, sizeof(code))) { ret = -C_EFAULT; break; }
+        if ((a == C_SSH_CHECK_CODE || a == C_SSH_FORGET) && !fetch_string(b, code, sizeof(code))) { ret = -C_EFAULT; break; }
         ret = ssh_syscall(current->pid, (int)a, (CSsh *)b, code, current->sudo_until > ticks);
         break;
     }
@@ -1889,7 +1909,7 @@ Frame *syscall_dispatch(Frame *f) {
         Node *node;
         if ((fp_r = fetch_path(a, from, sizeof(from))) <= 0 || (fp_r = fetch_path(b, to, sizeof(to))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
         if (!(node = node_find(from))) { ret = -C_ENOENT; break; }
-        if (path_locked(from) || path_locked(to)) { ret = -C_EPERM; break; }
+        if (path_fixed(from) || path_locked(to)) { ret = -C_EPERM; break; }
         ret = node_rename(node, to);
         break;
     }

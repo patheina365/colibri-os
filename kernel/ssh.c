@@ -32,6 +32,35 @@ void ssh_service(void) {
     ssh_pid = process_start(SSHD);
 }
 
+/* Lines out of the list of computers that may sign in: the one with this key, or (key = 0)
+   all of this user. sshd ends their open sessions by itself. */
+void ssh_forget(const char *user, const char *key) {
+    Node *n = node_find(C_SSH_LIST_FILE);
+    int ul = (int)strlen(user), kl = key ? (int)strlen(key) : 0, gone = 0;
+    u64 k = 0, size;
+    u8 *keep;
+    if (!n || !n->size) return;
+    size = n->size;
+    if (!(keep = (u8 *)pages_alloc((size + PAGE_SIZE - 1) / PAGE_SIZE))) return;
+    for (u64 i = 0; i < size; ) {
+        const char *line = (const char *)n->data + i;
+        u64 l = 0;
+        int hit;
+        while (i + l < size && line[l] != '\n') l++;
+        hit = l > (u64)ul && line[ul] == '\t' && !memcmp(line, user, (u64)ul);
+        if (hit && key) {                               /* "user<tab>ssh-ed25519 KEY note" */
+            u64 at = (u64)ul + 1 + 12;
+            hit = kl > 0 && at + (u64)kl <= l && !memcmp(line + at, key, (u64)kl) && (at + (u64)kl == l || line[at + (u64)kl] == ' ');
+        }
+        if (i + l < size) l++;                          /* with its line end */
+        if (hit) gone++;
+        else { memcpy(keep + k, line, l); k += l; }
+        i += l;
+    }
+    if (gone) { node_put(C_SSH_LIST_FILE, keep, k); klog("SSH: %d computer%s of %s may no longer sign in", gone, gone == 1 ? "" : "s", user); }
+    pages_free((u64)keep, (size + PAGE_SIZE - 1) / PAGE_SIZE);
+}
+
 /* SYS_SSH (what: C_SSH_... in sdk/abi.h) */
 i64 ssh_syscall(int pid, int what, CSsh *out, const char *code, int sudo) {
     switch (what) {
@@ -64,6 +93,9 @@ i64 ssh_syscall(int pid, int what, CSsh *out, const char *code, int sudo) {
         ssh_tries = CODE_TRIES;
         return 0;
     }
+    case C_SSH_FORGET:                                      /* taking a right away is always allowed */
+        ssh_forget(users_name(users_current()), code);
+        return 0;
     case C_SSH_CHECK_CODE: {                                /* only the service asks */
         int wrong = 0;
         if (!ssh_is_service(pid)) return -C_EPERM;

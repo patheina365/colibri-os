@@ -44,6 +44,7 @@ static CSysInfo info;
 static int busy_tenths;             /* the whole processor, 1/10 % */
 static CCoreInfo cores;             /* each core: how busy, who has it */
 static int ncores;
+static int resort = 3;              /* > 0: the program list is sorted again (counts down with every look; the first look has no processor numbers yet) */
 
 static int cpu_hist[HIST], mem_hist[HIST], temp_hist[HIST], nhist;   /* percent, percent, 1/10 degrees */
 static CHwSensor sensors[16];
@@ -84,6 +85,7 @@ static void measure(void) {
     unsigned long long now, span;
     int idle = -1;
 
+    if (resort) resort--;
     memcpy(before, procs, sizeof(procs));
     nbefore = nprocs;
     c_sysinfo(&info);
@@ -163,7 +165,7 @@ static void graph(int x, int y, int w, int h, const int *hist, int top, CColor c
 /* --- Programs -------------------------------------------------------------------- */
 enum { SORT_CPU, SORT_MEMORY, SORT_NAME };
 static int sort_by = SORT_CPU, scroll, selected_pid = -1;   /* -1 = nothing (the kernel itself is pid 0) */
-static int order[64];
+static int order[64];               /* the rows: index in procs */
 static enum { ASK_NONE, ASK_SURE, ASK_PASSWORD } asking;
 static char password[64];
 static char message[120];
@@ -182,6 +184,26 @@ static int cmp(const void *a, const void *b) {
     if (sort_by == SORT_MEMORY) return procs[j].memory > procs[i].memory ? 1 : procs[j].memory < procs[i].memory ? -1 : 0;
     if (cpu_tenths[j] != cpu_tenths[i]) return cpu_tenths[j] - cpu_tenths[i];
     return name_cmp(procs[i].name, procs[j].name);
+}
+
+/* The rows stay where they are while the numbers change -- a list that sorts itself every
+   second cannot be read or clicked. By processor and memory it is sorted once: when
+   Birdwatcher opens and at a click on the heading. What ended leaves, what is new comes
+   at the end. By name it is always in order (names do not change). */
+static int build_rows(void) {
+    static int kept[64], nkept;
+    int rows = 0;
+    for (int k = 0; k < nkept; k++)
+        for (int i = 0; i < nprocs; i++) if (procs[i].pid == kept[k]) order[rows++] = i;
+    for (int i = 0; i < nprocs; i++) {
+        int there = procs[i].system && !strcmp(procs[i].name, "Idle");      /* idle time is not a program */
+        for (int k = 0; k < nkept && !there; k++) there = procs[i].pid == kept[k];
+        if (!there) order[rows++] = i;
+    }
+    if (resort || !nkept || sort_by == SORT_NAME) qsort(order, rows, sizeof(int), cmp);
+    nkept = rows;
+    for (int k = 0; k < rows; k++) kept[k] = procs[order[k]].pid;
+    return rows;
 }
 
 static CProcess *selected(void) {
@@ -243,13 +265,13 @@ static void header(int x, int y, const char *label, int key, int right_aligned) 
     int lx = right_aligned ? x - w : x;
     CColor c = sort_by == key ? c_theme.accent : c_theme.text_dim;
     c_text(&win, lx, y, label, C_FONT_BOLD, c);
-    if (ui.clicked && ui.my >= y - 4 && ui.my < y + 22 && ui.mx >= lx - 4 && ui.mx < lx + w + 4) { sort_by = key; scroll = 0; }
+    if (ui.clicked && ui.my >= y - 4 && ui.my < y + 22 && ui.mx >= lx - 4 && ui.mx < lx + w + 4) { sort_by = key; resort = 1; scroll = 0; }
 }
 
 static void programs_page(int top) {
     int x = CX, w = win.w - CX - 24, right = x + w - 12, bottom = win.h - (asking ? 84 : 16) - (message[0] ? 28 : 0);
     int c_cpu = right - 250, c_mem = right - 130, c_kind = right;
-    int list_top = top + 30, visible, rows = 0;
+    int list_top = top + 30, visible, rows;
     char t[64];
 
     header(x + 12, top + 4, "Program", SORT_NAME, 0);
@@ -258,8 +280,7 @@ static void programs_page(int top) {
     c_text_right(&win, c_kind, top + 4, "Kind", C_FONT_BOLD, c_theme.text_dim);
     c_fill(&win, x, list_top - 4, w, 1, c_theme.line);
 
-    for (int i = 0; i < nprocs; i++) if (!(procs[i].system && !strcmp(procs[i].name, "Idle"))) order[rows++] = i;   /* idle time is not a program */
-    qsort(order, rows, sizeof(int), cmp);
+    rows = build_rows();
     visible = (bottom - list_top) / ROW;
     if (scroll > rows - visible) scroll = rows - visible;
     if (scroll < 0) scroll = 0;

@@ -1,0 +1,176 @@
+{
+  "Colibri: a whole program": {
+    "prefix": "colibri-program",
+    "description": "A window with its event loop: the start of every program. Place: an empty file.",
+    "body": [
+      "#include <colibri.h>",
+      "",
+      "static CWindow win;",
+      "static CUi ui;",
+      "",
+      "/* draws the whole window, again and again */",
+      "static void draw(void) {",
+      "    c_fill(&win, 0, 0, win.w, win.h, c_theme.background);",
+      "    c_text(&win, 20, 20, \"${2:Hello!}\", C_FONT_LARGE, c_theme.text);",
+      "    $0",
+      "}",
+      "",
+      "int main(void) {",
+      "    CEvent e;",
+      "    if (c_window_open(&win, 500, 360, \"${1:My App}\", WINDOW_TRANSPARENT | WINDOW_RESIZABLE) < 0) return 1;",
+      "    draw();",
+      "    c_present(&win);",
+      "    for (;;) {",
+      "        if (c_event(&e, 500)) {                 /* wait for a key, the mouse ... (500 ms: the text cursor blinks) */",
+      "            if (e.type == EV_CLOSE) return 0;   /* the red button */",
+      "            if (e.type == EV_RESIZE) c_window_resize(&win, e.x, e.y);",
+      "            c_ui_event(&ui, &e);",
+      "        }",
+      "        draw();",
+      "        c_ui_end(&ui);",
+      "        c_present(&win);",
+      "    }",
+      "}"
+    ]
+  },
+  "Colibri: button": {
+    "prefix": "colibri-button",
+    "description": "A button: what is in the braces happens on a click. Place: inside draw().",
+    "body": [
+      "if (c_button(&win, &ui, ${2:20}, ${3:70}, ${4:140}, C_BUTTON_H, \"${1:Click me}\", ${5:1})) {     /* x, y, width ... 1 = coloured */",
+      "    $0",
+      "}"
+    ]
+  },
+  "Colibri: text field": {
+    "prefix": "colibri-textfield",
+    "description": "A field to type in: what is in the braces happens on Enter. Place: inside draw().",
+    "body": [
+      "static char ${1:name}[256];                      /* what was typed; every field needs its own number (here ${2:1}) */",
+      "if (c_textfield(&win, &ui, ${2:1}, ${3:20}, ${4:120}, ${5:300}, ${1:name}, sizeof(${1:name}), \"${6:Type something ...}\")) {",
+      "    $0",
+      "}"
+    ]
+  },
+  "Colibri: menu": {
+    "prefix": "colibri-menu",
+    "description": "The menu at the top of the screen. colibri-open and colibri-save answer to its items 1 and 2. Place: in main(), below c_window_open.",
+    "body": [
+      "static const CMenuItem menu[] = {               /* menu, item, keys shown, number */",
+      "    {\"File\", \"Open...\", \"Ctrl+O\", 1},",
+      "    {\"File\", \"Save...\", \"Ctrl+S\", 2},",
+      "    {\"File\", \"-\", \"\", 0},                       /* a line */",
+      "    {\"File\", \"${1:Something else}\", \"\", 3},     /* chosen: e.type == EV_MENU and e.x == 3 */",
+      "};",
+      "c_menu_set(&win, menu, sizeof(menu) / sizeof(menu[0]));",
+      "$0"
+    ]
+  },
+  "Colibri: Open window": {
+    "prefix": "colibri-open",
+    "description": "The system window for choosing a file (Ctrl+O or menu item 1). Place: in main(), below the EV_CLOSE line.",
+    "body": [
+      "if ((e.type == EV_MENU && e.x == 1) || (e.type == EV_KEY && (e.mods & MOD_CTRL) && e.key == 'o')) {",
+      "    char path[256];",
+      "    if (c_open_dialog(&win, \"Open\", \"${1:txt md}\", path, sizeof(path))) {       /* the endings to show */",
+      "        ${0:c_notify(path);}                    /* path is the chosen file */",
+      "    }",
+      "    continue;",
+      "}"
+    ]
+  },
+  "Colibri: Save window": {
+    "prefix": "colibri-save",
+    "description": "The system window for saving a file, and saving it safely (Ctrl+S or menu item 2). Place: in main(), below the EV_CLOSE line.",
+    "body": [
+      "if ((e.type == EV_MENU && e.x == 2) || (e.type == EV_KEY && (e.mods & MOD_CTRL) && e.key == 's')) {",
+      "    char path[256];",
+      "    const char text[] = \"${2:What goes into the file}\";",
+      "    if (c_save_dialog(&win, \"Save\", \"${1:Note.txt}\", path, sizeof(path))) {     /* the suggested name */",
+      "        if (c_save_file(path, text, sizeof(text) - 1) == 0) c_notify(\"Saved.\");",
+      "        else c_notify(\"Could not save the file.\");",
+      "    }",
+      "    continue;",
+      "}"
+    ]
+  },
+  "Colibri: notification": {
+    "prefix": "colibri-notify",
+    "description": "A message at the top right of the screen. Place: inside any braces.",
+    "body": [
+      "c_notify(\"${1:Done!}\");"
+    ]
+  },
+  "Colibri: a whole office program": {
+    "prefix": "colibri-office",
+    "description": "The office look of PowerBird: tabs, ribbon, File menu, document, status bar. Place: an empty file.",
+    "body": [
+      "#include <colibri.h>",
+      "",
+      "static CWindow win;",
+      "static CUi ui, no_clicks;                       /* no_clicks: for everything behind an open menu */",
+      "static COffice of;",
+      "static int tab;                                 /* the chosen tab */",
+      "static const char *message;                     /* shown in the status bar */",
+      "enum { FILE_MENU = 1 };",
+      "",
+      "static void draw_ribbon(void) {",
+      "    static const char *const tabs[] = {\"Home\", \"Insert\"};",
+      "    int x = C_OFFICE_LEFT, start = x;",
+      "    if (c_office_tabs(&of, tabs, 2, &tab)) c_office_popup_open(&of, FILE_MENU, 12, 36);",
+      "    if (c_office_quick(&of, C_OFFICE_ICON_SAVE, 0)) message = \"Saved\";",
+      "    if (tab == 0) {",
+      "        if (c_office_button(&of, x, C_OFFICE_ROW1, 54, C_OFFICE_BIG_H, \"Paste\", C_OFFICE_ICON_PASTE, 0)) message = \"Paste\";",
+      "        x += 58;",
+      "        if (c_office_button(&of, x, C_OFFICE_ROW1, 74, C_OFFICE_SMALL_H, \"Cut\", C_OFFICE_ICON_CUT, 0)) message = \"Cut\";",
+      "        if (c_office_button(&of, x, C_OFFICE_ROW2, 74, C_OFFICE_SMALL_H, \"Copy\", C_OFFICE_ICON_COPY, 0)) message = \"Copy\";",
+      "        x = c_office_group(&of, start, x + 78, \"Clipboard\");    /* x: where the next group starts */",
+      "        $0",
+      "    }",
+      "}",
+      "",
+      "static void draw_document(void) {",
+      "    int h = win.h - C_OFFICE_TOP - C_OFFICE_STATUS_H;",
+      "    c_round_rect(&win, 40, C_OFFICE_TOP + 20, win.w - 80, h - 40, 8, c_theme.surface);",
+      "    c_text(&win, 64, C_OFFICE_TOP + 40, \"Your document\", C_FONT_LARGE, c_theme.text);",
+      "}",
+      "",
+      "static void draw_menus(void) {                  /* last: they lie on top of everything */",
+      "    if (c_office_popup(&of, &ui) == FILE_MENU) {",
+      "        c_office_popup_frame(&of, 230, 2 * 34 + 12);",
+      "        if (c_office_menu_item(&of, 0, 34, \"New\", \"Ctrl+N\", 0)) message = \"New\";",
+      "        if (c_office_menu_item(&of, 1, 34, \"Open...\", \"Ctrl+O\", 0)) message = \"Open\";",
+      "    }",
+      "    c_office_popup_end(&of, &ui);",
+      "}",
+      "",
+      "static void draw(void) {",
+      "    c_fill(&win, 0, 0, win.w, win.h, c_theme.background);",
+      "    c_office_input(&of, of.popup ? &no_clicks : &ui);",
+      "    draw_document();",
+      "    draw_ribbon();",
+      "    c_office_status(&of, \"Page 1 of 1\", 0, message, \"100 %\");",
+      "    draw_menus();",
+      "}",
+      "",
+      "int main(void) {",
+      "    CEvent e;",
+      "    if (c_window_open(&win, 900, 600, \"${1:My Office App}\", WINDOW_RESIZABLE) < 0) return 1;",
+      "    c_window_min_size(&win, 640, 400);",
+      "    c_office_init(&of, &win, &ui, C_RGB(${2:10, 132, 255}));     /* your program's colour: red, green, blue */",
+      "    draw();",
+      "    c_present(&win);",
+      "    for (;;) {",
+      "        if (c_event(&e, 500)) {",
+      "            if (e.type == EV_CLOSE) return 0;",
+      "            if (e.type == EV_RESIZE) c_window_resize(&win, e.x, e.y);",
+      "            c_ui_event(&ui, &e);",
+      "        }",
+      "        draw();",
+      "        c_ui_end(&ui);",
+      "        c_present(&win);",
+      "    }",
+      "}"
+    ]
+  }
+}

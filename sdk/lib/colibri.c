@@ -48,6 +48,7 @@ int c_tcp_send(int h, const void *buf, int len) {
     }
     return 0;
 }
+int c_tcp_send_some(int h, const void *buf, int len) { return (int)c_syscall(SYS_TCP_SEND, h, (long)buf, len, 1, 0); }
 int c_tcp_recv(int h, void *buf, int max, int timeout_ms) { return (int)c_syscall(SYS_TCP_RECV, h, (long)buf, max, timeout_ms, 0); }
 void c_tcp_close(int h) { c_syscall(SYS_TCP_CLOSE, h, 0, 0, 0, 0); }
 int c_tcp_listen(int port) { return (int)c_syscall(SYS_TCP_LISTEN, port, 0, 0, 0, 0); }
@@ -59,6 +60,7 @@ int c_tcp_accept(int listener, unsigned *ip, int *port) {
 }
 void c_tcp_unlisten(int listener) { c_syscall(SYS_TCP_UNLISTEN, listener, 0, 0, 0, 0); }
 int c_ssh(int what, CSsh *info) { return (int)c_syscall(SYS_SSH, what, (long)info, 0, 0, 0); }
+int c_ssh_forget(const char *key) { return (int)c_syscall(SYS_SSH, C_SSH_FORGET, (long)key, 0, 0, 0); }
 int c_ssh_check_code(const char *code) { return (int)c_syscall(SYS_SSH, C_SSH_CHECK_CODE, (long)code, 0, 0, 0); }
 int c_cores(CCoreInfo *info) { return (int)c_syscall(SYS_CORES, 0, (long)info, 0, 0, 0); }
 int c_cores_request(int n) { return (int)c_syscall(SYS_CORES, 1, n, 0, 0, 0); }

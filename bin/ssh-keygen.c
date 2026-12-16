@@ -7,8 +7,8 @@
      ssh-keygen -l FILE          the fingerprints of the keys in FILE (a .pub, authorized_keys) */
 #include "sshproto.h"
 
-#define MINE     "/documents/.ssh/id_ed25519"
-#define MINE_PUB "/documents/.ssh/id_ed25519.pub"
+#define MINE     SSH_ID
+#define MINE_PUB SSH_ID ".pub"
 
 static int fingerprints(const char *path) {
     FILE *f = fopen(path, "r");
@@ -42,7 +42,6 @@ int main(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "-f")) force = 1;
     else if (argc >= 2) { fail("not understood: %s  (ssh-keygen, ssh-keygen -f, ssh-keygen -l FILE)", argv[1]); return 2; }
     if (exists(MINE) && !force) { fail("you have a key already (%s). To replace it: ssh-keygen -f", MINE); return 1; }
-    mkdir("/documents/.ssh", 0700);
     c_whoami(me, sizeof(me));
     snprintf(comment, sizeof(comment), "%s@colibri", me);
     if (!ssh_make_secret(MINE, MINE_PUB, comment, pub)) { fail("could not write %s", MINE); return 1; }

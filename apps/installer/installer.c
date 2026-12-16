@@ -411,8 +411,11 @@ int main(int argc, char **argv) {
             if (e.type == EV_KEY && e.key == K_ESC && step != S_WORK) return 0;
         }
         if (step == S_WORK) work();
-        draw();
-        c_ui_end(&ui);
+        for (int was = -1; was != step; ) {           /* a button led to another page: show that one at once */
+            was = step;
+            draw();
+            c_ui_end(&ui);
+        }
         c_present(&win);
     }
 }

@@ -217,9 +217,11 @@ int c_tcp_accept(int listener, unsigned *ip, int *port);      /* who did: a conn
 void c_tcp_unlisten(int listener);
 int c_ssh(int what, CSsh *info);        /* signing in from another computer: C_SSH_... (info only for C_SSH_INFO) */
 int c_ssh_check_code(const char *code); /* only the SSH service */
+int c_ssh_forget(const char *key);      /* this computer may no longer sign in (key: "AAAA..." from C_SSH_LIST_FILE) */
 int c_dns_lookup(const char *name, unsigned *ip, int timeout_ms);   /* 0 = ok; also takes "1.2.3.4" */
 int c_tcp_connect(unsigned ip, int port, int timeout_ms);            /* handle >= 0, or < 0 */
 int c_tcp_send(int h, const void *buf, int len);                     /* sends all of it; < 0 = error */
+int c_tcp_send_some(int h, const void *buf, int len);                /* sends what goes right now: bytes taken, 0 = try later, < 0 error */
 int c_tcp_recv(int h, void *buf, int max, int timeout_ms);           /* > 0 bytes, 0 = nothing in time, -1 = closed, < -1 error */
 void c_tcp_close(int h);
 int c_cores(CCoreInfo *info);                                        /* the cores: how busy, who runs where (returns how many) */

@@ -263,6 +263,7 @@ i64 users_delete(const char *name, int files_too) {
         Node *d = node_find(p);
         if (d) { remove_tree(d); node_delete(d); }
     }
+    ssh_forget(users[i].name, 0);                              /* (a new user of this name starts without them) */
     klog("Users: %s deleted%s", users[i].name, files_too ? " with all files" : " (files kept)");
     for (int k = i; k < user_n - 1; k++) users[k] = users[k + 1];
     user_n--;

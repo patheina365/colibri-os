@@ -517,7 +517,7 @@ static Frame *linux_syscall(Frame *f) {
     }
     case 77: {                                                                      /* ftruncate */
         OpenFile *o = fd_get((int)a);
-        if (!o || !o->node || o->node->is_dir) { ret = -C_EBADF; break; }
+        if (!o || !o->node || o->node->is_dir || (o->flags & 3) == C_O_RDONLY) { ret = -C_EBADF; break; }     /* (opened for reading only) */
         node_truncate(o->node, b);
         files_changed(o->node);
         ret = 0;

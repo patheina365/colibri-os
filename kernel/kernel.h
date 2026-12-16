@@ -464,10 +464,9 @@ void sha256(const u8 *data, u64 n, u8 out[32]);
 i64 sudo_call(u64 *until, const char *pw, const char *new_pw);
 int sudo_has_password(void);
 extern const char *const personal_files[];   /* reset.c: the person's own files (0 at the end) */
-#define SSH_KEY_FILE "/system/ssh/host.key"        /* this PC's own SSH key: only the service reads it */
-#define SSH_PRINT_FILE "/system/ssh/fingerprint.txt"   /* ... and what others see of it */
 void ssh_service(void);             /* ssh.c: from the shell keeper */
 int ssh_is_service(int pid);
+void ssh_forget(const char *user, const char *key);     /* key = 0: every computer of this user */
 i64 ssh_syscall(int pid, int what, CSsh *out, const char *code, int sudo);
 #define BOOT_NOTE_FILE "/system/bootentry.todo"   /* install.c -> boot.c: make the boot menu entry */
 int install_syscall(int what, int option, u64 size_mb, char *out, int max);

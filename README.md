@@ -16,7 +16,8 @@ drives; "Replace ..." erases what is named there.
 - **Apps:** Files, Text Editor, Terminal, Settings, Calculator, Birdwatcher (programs and
   sensors), PlayBird (game menu) and a Browser of its own with HTML, CSS and some JavaScript
 - **Office apps**, as separate downloads: PowerBird (slides), PageBird (text), CountBird (tables)
-- **Several users**, each with their own files, rights and password; `sudo` for system changes
+- **Several users**, each with their own files, rights and password; the system itself
+  (`/system`, `/apps`, `/drivers`) changes only with `sudo`
 - **All processor cores**, separate memory for every program; a program that crashes ends alone
 - **Drives:** USB sticks, NVMe SSDs and SATA drives; saving survives a power cut
 - **Updates** from a USB stick, without losing accounts, files or settings

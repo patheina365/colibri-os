@@ -4,8 +4,9 @@
    (kernel/ssh.c; off from the start), and again if it ends. Port 22.
 
    Who may sign in: the person who is signed in at this PC right now, and only with a key.
-   There is no signing in with the password. The keys: one "ssh-ed25519 AAAA... comment" line
-   each in /documents/.ssh/authorized_keys.
+   There is no signing in with the password. The keys stand in C_SSH_LIST_FILE, a line each
+   ("user<tab>ssh-ed25519 AAAA... note"); no other program can write there. Settings shows
+   them and can take one out (kernel/ssh.c, ssh_forget): its sessions end at once.
    A new computer gets in once with the code from Settings: it signs in the normal way
    (ssh NAME@address), types the code where ssh asks for a password, and the key it offered
    before is remembered. From then on the key is enough.
@@ -16,14 +17,15 @@
    person at the PC, never more: sudo asks for the password like there. No port forwarding,
    no agent, no X11, no sftp. Every sign-in shows a notice on the screen. */
 #include "sshproto.h"
+#include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <termios.h>
 
 #define MAX_CONN     4
 #define AUTH_SECONDS 60
 #define HELLO_SECONDS 15                   /* versions and key exchange */
 #define AUTH_TRIES   6
 #define PORT         22
-#define KEYS         "/documents/.ssh/authorized_keys"
 #define UPLOAD_MAX   (SSH_WINDOW + SSH_MAX)     /* what may wait for a program that reads slowly */
 
 typedef struct {
@@ -31,12 +33,15 @@ typedef struct {
     int used, hello_done, authed, tries;
     int offered;                                /* a key was offered that is not known here yet ... */
     uint8_t offered_key[32];                    /* ... the first one: with the right code it is remembered */
+    uint8_t key[32]; long key_checked;          /* what it signed in with: still in the list? */
     int saw_key, told_code;                     /* (told the same way for a wrong name: it is not given away) */
     char name[40];
     unsigned ip;
     long started;
+    unsigned long long refuse_at;               /* a wrong code: the answer comes only then (ms), no fast guessing */
     /* the one session (channel) */
     int ch_open, ch_peer, started_shell, pty;
+    struct winsize size;                        /* the other side's window (with a pty) */
     uint32_t peer_window, peer_max, my_used;
     int pid, fd_in, fd_out, fd_err, out_done, err_done, exited, code, closing;
     uint8_t *wait; int wait_n, in_end;          /* for the program, not taken by it yet; then: no more comes */
@@ -51,13 +56,13 @@ static void host_key(void) {
     char fp[64];
     FILE *f;
     mkdir("/system/ssh", 0755);
-    if (!ssh_load_secret(SSH_HOST_KEY, host_secret, host_pub) &&
-        (!ssh_make_secret(SSH_HOST_KEY, 0, 0, 0) || !ssh_load_secret(SSH_HOST_KEY, host_secret, host_pub))) {
+    if (!ssh_load_secret(C_SSH_KEY_FILE, host_secret, host_pub) &&
+        (!ssh_make_secret(C_SSH_KEY_FILE, 0, 0, 0) || !ssh_load_secret(C_SSH_KEY_FILE, host_secret, host_pub))) {
         fail("cannot make this PC's key -- not starting");
         exit(1);
     }
     ssh_fingerprint(host_pub, fp);
-    if ((f = fopen(SSH_HOST_PRINT, "w"))) { fprintf(f, "%s\n", fp); fclose(f); }
+    if ((f = fopen(C_SSH_PRINT_FILE, "w"))) { fprintf(f, "%s\n", fp); fclose(f); }
 }
 
 /* --- the person's program ---------------------------------------------------------------------- */
@@ -92,11 +97,21 @@ static void drop(Conn *c, const char *why) {
     c->fd_in = c->fd_out = c->fd_err = -1;
 }
 
+static void set_winsize(Conn *c) {
+    if (!c->pty || !c->size.ws_col) return;
+    if (c->fd_in >= 0) ioctl(c->fd_in, TIOCSWINSZ, &c->size);
+    if (c->fd_out >= 0) ioctl(c->fd_out, TIOCSWINSZ, &c->size);
+}
+
 static int start_child(Conn *c, const char *cmd) {
     int in[2], out[2], err[2];
     const char *argv[3] = {"/system/bin/sh", "-c", cmd};
     CSpawn sp;
     if (pipe(in) < 0 || pipe(out) < 0 || pipe(err) < 0) return -1;
+    if (c->pty) {                                   /* the programs see a terminal (and can hide what is typed: passwords) */
+        ioctl(in[1], TIOC_COLIBRI_TTY, 0);
+        ioctl(out[0], TIOC_COLIBRI_TTY, 0);
+    }
     memset(&sp, 0, sizeof(sp));
     sp.path = argv[0];
     sp.argv = argv;
@@ -109,6 +124,7 @@ static int start_child(Conn *c, const char *cmd) {
     close(in[0]); close(out[1]); close(err[1]);
     if (c->pid < 0) { close(in[1]); close(out[0]); close(err[0]); return -1; }
     c->fd_in = in[1]; c->fd_out = out[0]; c->fd_err = err[0];
+    set_winsize(c);
     if (c->pty) { close(c->fd_err); c->fd_err = -1; c->err_done = 1; }
     fcntl(c->fd_in, F_SETFL, O_NONBLOCK);
     fcntl(c->fd_out, F_SETFL, O_NONBLOCK);
@@ -125,7 +141,13 @@ static void send_data(Conn *c, int ext, const uint8_t *p, int n) {
     ssh_send(c->s, &o);
     c->peer_window -= (uint32_t)n;
 }
-static void echo(Conn *c, const char *t) { send_data(c, 0, (const uint8_t *)t, (int)strlen(t)); }
+/* shows what was typed -- not while a program asks for a password (it switched ECHO off) */
+static void echo(Conn *c, const uint8_t *p, int n) {
+    struct termios t;
+    if (tcgetattr(c->fd_in, &t) == 0 && !(t.c_lflag & ECHO)) return;
+    send_data(c, 0, p, n);
+}
+static void say(Conn *c, const char *t) { send_data(c, 0, (const uint8_t *)t, (int)strlen(t)); }
 
 static void give_window(Conn *c, int n) {           /* so much more may come */
     SshOut o;
@@ -163,23 +185,23 @@ static void typed(Conn *c, const uint8_t *p, int n) {
         if (c->esc) { if (c->esc == 1 && ch == '[') c->esc = 2; else if (c->esc == 1 || (ch >= 0x40 && ch <= 0x7e)) c->esc = 0; continue; }
         if (ch == 0x1b) { c->esc = 1; continue; }                        /* arrow keys and such: not yet */
         if (ch == '\r' || ch == '\n') {
-            echo(c, "\r\n");
+            echo(c, (const uint8_t *)"\r\n", 2);
             c->line[c->line_n++] = '\n';
             write(c->fd_in, c->line, (size_t)c->line_n);
             c->line_n = 0;
         } else if (ch == 0x7f || ch == 0x08) {
-            if (c->line_n) { c->line_n--; echo(c, "\b \b"); }
+            if (c->line_n) { c->line_n--; echo(c, (const uint8_t *)"\b \b", 3); }
         } else if (ch == 0x03) {                                         /* Ctrl+C */
-            echo(c, "^C\r\n");
+            say(c, "^C\r\n");
             c->line_n = 0;
             if (!stop_running(c)) write(c->fd_in, "\n", 1);              /* nothing running: a new prompt */
         } else if (ch == 0x04) {                                         /* Ctrl+D on an empty line: the end */
             if (!c->line_n) { close(c->fd_in); c->fd_in = -1; }
         } else if (ch == 0x15) {                                         /* Ctrl+U: the line away */
-            while (c->line_n) { c->line_n--; echo(c, "\b \b"); }
+            while (c->line_n) { c->line_n--; echo(c, (const uint8_t *)"\b \b", 3); }
         } else if ((ch >= 0x20 || ch == '\t') && c->line_n < (int)sizeof(c->line) - 2) {
             c->line[c->line_n++] = (char)ch;
-            send_data(c, 0, &ch, 1);
+            echo(c, &ch, 1);
         }
     }
 }
@@ -188,7 +210,7 @@ static void typed(Conn *c, const uint8_t *p, int n) {
 static void pump(Conn *c, int *fd, int *done, int ext) {
     static uint8_t buf[SSH_CHUNK], crlf[SSH_CHUNK * 2];
     int room, n;
-    if (*fd < 0 || *done) return;
+    if (*fd < 0 || *done || c->s->out_n > SSH_OUT_MAX / 2) return;      /* (the line is full: the program waits) */
     room = (int)(c->peer_window < c->peer_max ? c->peer_window : c->peer_max);
     if (room > SSH_CHUNK) room = SSH_CHUNK;
     if (c->pty) room /= 2;                              /* each \n may become \r\n */
@@ -201,6 +223,13 @@ static void pump(Conn *c, int *fd, int *done, int ext) {
         for (int i = 0; i < n; i++) { if (buf[i] == '\n') crlf[m++] = '\r'; crlf[m++] = buf[i]; }
         send_data(c, ext, crlf, m);
     } else send_data(c, ext, buf, n);
+}
+
+static void read_size(Conn *c, SshIn *i) {          /* columns, rows (and both in pixels: not needed) */
+    uint32_t cols = si_u32(i), rows = si_u32(i);
+    if (i->bad || !cols || cols > 1000 || rows > 1000) return;
+    c->size.ws_col = (unsigned short)cols;
+    c->size.ws_row = (unsigned short)rows;
 }
 
 static void channel_reply(Conn *c, int want, int ok) {
@@ -223,25 +252,27 @@ static void finish_channel(Conn *c) {
 }
 
 /* --- signing in ---------------------------------------------------------------------------------- */
-static int key_allowed(const uint8_t pub[32]) {
+static int key_allowed(const char *user, const uint8_t pub[32]) {
     char line[600];
     uint8_t k[32];
-    FILE *f = fopen(KEYS, "r");
+    size_t ul = strlen(user);
+    FILE *f = fopen(C_SSH_LIST_FILE, "r");
     int ok = 0;
     if (!f) return 0;
     while (!ok && fgets(line, sizeof(line), f))
-        if (line[0] != '#' && ssh_parse_pub_line(line, k) && !crypto_verify32(k, pub)) ok = 1;
+        if (!strncmp(line, user, ul) && line[ul] == '\t' && ssh_parse_pub_line(line + ul + 1, k) && !crypto_verify32(k, pub)) ok = 1;
     fclose(f);
     return ok;
 }
-static int key_remember(const uint8_t pub[32], unsigned ip) {
-    char line[200], note[60];
+static int key_remember(const char *user, const uint8_t pub[32], unsigned ip) {
+    char line[200], note[60], day[24];
+    time_t now = time(0);
     FILE *f;
-    mkdir("/documents/.ssh", 0700);
-    if (!(f = fopen(KEYS, "a"))) return 0;
-    snprintf(note, sizeof(note), "added-from-%s", c_ip_text(ip));
+    if (!(f = fopen(C_SSH_LIST_FILE, "a"))) return 0;
+    strftime(day, sizeof(day), "%d.%m.%Y", localtime(&now));
+    snprintf(note, sizeof(note), "added %s from %s", day, c_ip_text(ip));
     ssh_pub_line(pub, note, line, sizeof(line));
-    fprintf(f, "%s\n", line);
+    fprintf(f, "%s\t%s\n", user, line);
     return fclose(f) == 0;
 }
 
@@ -269,10 +300,11 @@ static void auth_fail(Conn *c) {
     ssh_send(c->s, &o);
 }
 
-static void auth_ok(Conn *c, const char *how) {
+static void auth_ok(Conn *c, const uint8_t key[32], const char *how) {
     char t[120];
     uint8_t b = SSH_MSG_USERAUTH_SUCCESS;
     c->authed = 1;
+    memcpy(c->key, key, 32);
     ssh_send_raw(c->s, &b, 1);
     fprintf(stderr, "SSH: %s signed in from %s (%s)\n", c->name, c_ip_text(c->ip), how);
     snprintf(t, sizeof(t), "%s is signed in from another computer (%s)", c->name, c_ip_text(c->ip));
@@ -298,7 +330,7 @@ static void userauth(Conn *c) {
         if (i.bad) { drop(c, "broken sign-in"); return; }
         if (!ssh_is(alg, an, "ssh-ed25519") || !ssh_blob_key(blob, bn, pub)) { c->tries--; auth_fail(c); return; }   /* another kind of key */
         c->saw_key = 1;
-        if (!known || !key_allowed(pub)) {
+        if (!known || !key_allowed(me, pub)) {
             if (known && !c->offered) { c->offered = 1; memcpy(c->offered_key, pub, 32); }
             if (!has_sig) c->tries--;                    /* asking "is this key fine?" is no try */
             auth_fail(c);
@@ -321,7 +353,7 @@ static void userauth(Conn *c) {
             int ok = d && ssh_auth_data(c->s, user, blob, bn, d) && !g.bad && ssh_is(galg, gan, "ssh-ed25519") && gn == 64 &&
                      !crypto_ed25519_check(sig, pub, d->b, (size_t)d->n);
             free(d);
-            if (ok) auth_ok(c, "key");
+            if (ok) auth_ok(c, pub, "key");
             else auth_fail(c);
         }
         return;
@@ -334,9 +366,10 @@ static void userauth(Conn *c) {
         digits[n] = 0;
         right = !i.bad && !change && known && c->offered && n == 6 && c_ssh_check_code(digits) == 0;
         memset(code, 0, sizeof(code));
-        if (right && key_remember(c->offered_key, c->ip)) { auth_ok(c, "code, its key is remembered"); return; }
+        if (right && key_remember(me, c->offered_key, c->ip)) { auth_ok(c, c->offered_key, "code, its key is remembered"); return; }
         if (!c->saw_key) banner(c, "First make a key on your computer: ssh-keygen -t ed25519\r\n");
-        usleep(1000 * 1000);                             /* no fast guessing */
+        c->refuse_at = c_millis() + 1000;                /* (serve() answers then; the others go on meanwhile) */
+        return;
     }
     auth_fail(c);
 }
@@ -347,12 +380,7 @@ static void connection_msg(Conn *c) {
     SshOut o;
     int t = c->s->msg[0];
     switch (t) {
-    case SSH_MSG_GLOBAL_REQUEST: {
-        int l;
-        si_string(&i, &l);
-        if (si_u8(&i)) { uint8_t b = SSH_MSG_REQUEST_FAILURE; ssh_send_raw(c->s, &b, 1); }
-        return;
-    }
+    case SSH_MSG_GLOBAL_REQUEST: ssh_refuse_global(c->s); return;
     case SSH_MSG_CHANNEL_OPEN: {
         int l;
         const uint8_t *type = si_string(&i, &l);
@@ -378,7 +406,14 @@ static void connection_msg(Conn *c) {
         si_text(&i, type, sizeof(type));
         want = si_u8(&i);
         if (i.bad) { drop(c, "broken request"); return; }
-        if (!strcmp(type, "pty-req")) { c->pty = !c->started_shell; channel_reply(c, want, 1); }
+        if (!strcmp(type, "pty-req")) {
+            char term[40];
+            si_text(&i, term, sizeof(term));
+            read_size(c, &i);
+            if (i.bad) { drop(c, "broken request"); return; }
+            c->pty = !c->started_shell;
+            channel_reply(c, want, 1);
+        } else if (!strcmp(type, "window-change")) { read_size(c, &i); set_winsize(c); }
         else if (!strcmp(type, "shell") || !strcmp(type, "exec")) {
             cmd[0] = 0;
             if (!strcmp(type, "exec")) si_text(&i, cmd, sizeof(cmd));
@@ -407,6 +442,12 @@ static void connection_msg(Conn *c) {
 
 static void serve(Conn *c) {
     int r = 0;
+    if (ssh_flush(c->s) < 0) { drop(c, 0); return; }
+    if (c->refuse_at) {
+        if (c_millis() < c->refuse_at) return;
+        c->refuse_at = 0;
+        auth_fail(c);
+    }
     if (!c->hello_done) {                           /* the greeting: never wait for it, the others go on */
         int h = ssh_hello_step(c->s, 0);
         if (h == 0 && now_s() - c->started > HELLO_SECONDS) { ssh_fail(c->s, "no greeting in time"); h = -1; }
@@ -417,7 +458,7 @@ static void serve(Conn *c) {
         if (h <= 0) return;
         c->hello_done = 1;
     }
-    while (c->used && (r = ssh_read(c->s, 0)) > 0) {
+    while (c->used && !c->refuse_at && (r = ssh_read(c->s, 0)) > 0) {
         int t = c->s->msg[0];
         if (!c->authed) {
             if (t == SSH_MSG_SERVICE_REQUEST) {
@@ -434,6 +475,10 @@ static void serve(Conn *c) {
     if (c->used && r < 0) drop(c, 0);
     if (!c->used) return;
     if (!c->authed && now_s() - c->started > AUTH_SECONDS) { drop(c, "too slow to sign in"); return; }
+    if (c->authed && now_s() != c->key_checked) {        /* taken out of the list meanwhile: out */
+        c->key_checked = now_s();
+        if (!key_allowed(c->name, c->key)) { drop(c, "this computer may no longer sign in here"); return; }
+    }
     if (c->started_shell && !c->closing) {
         to_program(c);
         pump(c, &c->fd_out, &c->out_done, 0);

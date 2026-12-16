@@ -778,6 +778,37 @@ static void remote_code_draw(void) {
                  "The code works once and for 5 minutes. Whoever types it may sign in to this PC from then on, so do not show "
                  "it to anyone you do not trust.", "Show Code", C_SSH_NEW_CODE);
 }
+/* the computers that may sign in as the one who is signed in here, the newest first */
+static void remote_list(int y) {
+    static char lines[32][200];
+    char me[40], text[96];
+    size_t ml;
+    FILE *f = fopen(C_SSH_LIST_FILE, "r");
+    int n = 0, show, sy;
+    if (!f) return;
+    if (c_whoami(me, sizeof(me)) != 0) me[0] = 0;
+    ml = strlen(me);
+    while (n < 32 && fgets(lines[n], sizeof(lines[0]), f))          /* "user<tab>ssh-ed25519 KEY note" */
+        if (!strncmp(lines[n], me, ml) && lines[n][ml] == '\t' && strlen(lines[n]) > ml + 13) {
+            lines[n][strcspn(lines[n], "\r\n")] = 0;
+            memmove(lines[n], lines[n] + ml + 13, strlen(lines[n] + ml + 13) + 1);
+            n++;
+        }
+    fclose(f);
+    if (!n) return;
+    show = (win.h - 16 - y - 30) / C_ROW_H;
+    if (show > n) show = n;
+    if (show < 1) return;
+    sy = c_group(&win, CX, y, CW, n > show ? "COMPUTERS THAT MAY SIGN IN (THE NEWEST)" : "COMPUTERS THAT MAY SIGN IN", show);
+    for (int i = 0; i < show; i++) {
+        char *key = lines[n - 1 - i], *note = strchr(key, ' ');
+        if (note) *note++ = 0;
+        snprintf(text, sizeof(text), "%s   ·   ...%s", note ? note : "", strlen(key) > 8 ? key + strlen(key) - 8 : key);
+        text[0] = text[0] == 'a' ? 'A' : text[0];
+        c_group_row(&win, CX, sy + i * C_ROW_H, CW, i, text, "");
+        if (c_button(&win, &ui, CX + CW - 16 - 90, sy + i * C_ROW_H + 7, 90, 30, "Remove", 0)) c_ssh_forget(key);
+    }
+}
 static void remote(int y) {
     CSsh s;
     CNetInfo n;
@@ -794,7 +825,7 @@ static void remote(int y) {
     }
     if (s.on) {
         char print[80] = "";
-        FILE *f = fopen("/system/ssh/fingerprint.txt", "r");
+        FILE *f = fopen(C_SSH_PRINT_FILE, "r");
         if (f) { if (fgets(print, sizeof(print), f)) print[strcspn(print, "\r\n")] = 0; fclose(f); }
         if (c_whoami(me, sizeof(me)) != 0) snprintf(me, sizeof(me), "NAME");
         if (n.state == 3) snprintf(t, sizeof(t), strchr(me, ' ') ? "ssh \"%s\"@%s" : "ssh %s@%s", me, c_ip_text(n.ip));
@@ -814,10 +845,10 @@ static void remote(int y) {
     y = sy + (s.on ? 4 : 1) * C_ROW_H + 10;
     c_text_wrap(&win, CX + 4, y, CW - 8, s.on ?
                 "The other computer needs a key (ssh-keygen -t ed25519). The first time, compare what ssh shows there with "
-                "\"SHA256:...\" above, this PC's key. Computers you added stand in documents/.ssh/authorized_keys: delete a line there and that "
-                "computer is out." :
+                "\"SHA256:...\" above, this PC's key." :
                 "With this, someone with an SSH program on another computer can sign in here: look at files, copy them, start "
                 "commands. Nobody can sign in with your password, only with a key you allowed.", C_FONT_NORMAL, c_theme.text_dim);
+    remote_list(y + (s.on ? 2 : 3) * (c_font_height(C_FONT_NORMAL) + 4) + 16);
 }
 
 /* --- Apps --------------------------------------------------------------------- */

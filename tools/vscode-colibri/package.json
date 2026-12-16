@@ -1,0 +1,69 @@
+{
+  "name": "colibri",
+  "displayName": "Colibri OS",
+  "description": "Write programs for Colibri OS: new program, building blocks, build, and run in the test PC.",
+  "version": "1.0.0",
+  "publisher": "colibri-os",
+  "private": true,
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages", "Snippets"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:c"],
+  "contributes": {
+    "commands": [
+      { "command": "colibri.newProgram", "title": "New Program", "category": "Colibri", "icon": "$(new-folder)" },
+      { "command": "colibri.build", "title": "Build", "category": "Colibri", "icon": "$(tools)" },
+      { "command": "colibri.run", "title": "Run in the test PC", "category": "Colibri", "icon": "$(play)" }
+    ],
+    "menus": {
+      "editor/title": [
+        { "command": "colibri.build", "group": "navigation@1", "when": "colibri.program" },
+        { "command": "colibri.run", "group": "navigation@2", "when": "colibri.program" }
+      ]
+    },
+    "snippets": [{ "language": "c", "path": "./snippets.json" }],
+    "taskDefinitions": [
+      {
+        "type": "colibri",
+        "required": ["what", "program"],
+        "properties": {
+          "what": { "type": "string", "enum": ["build", "run"], "description": "Build it, or run it in the test PC" },
+          "program": { "type": "string", "description": "The program's folder" }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "colibri",
+        "owner": "colibri",
+        "source": "Colibri",
+        "fileLocation": "absolute",
+        "pattern": {
+          "regexp": "^(/.+?):(\\d+):(\\d+): (?:fatal )?(error|warning): (.+)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      }
+    ],
+    "configuration": {
+      "title": "Colibri OS",
+      "properties": {
+        "colibri.sdkFolder": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "The Colibri SDK to use. Empty: the one your program lies in, else the one that came with this extension."
+        },
+        "colibri.systemFolder": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Colibri OS for the test PC: the unpacked Colibri OS zip, a folder with EFI and COLIBRI in it. Empty: the one built in the ColibriOS folder."
+        }
+      }
+    }
+  }
+}

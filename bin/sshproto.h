@@ -43,8 +43,11 @@ enum {
 #define SSH_MAX       35000               /* the largest message either side may send */
 #define SSH_CHUNK     16384               /* data per message we send */
 #define SSH_WINDOW    (1u << 20)          /* how much the other side may send before we say "more" */
-#define SSH_HOST_KEY  "/system/ssh/host.key"
-#define SSH_HOST_PRINT "/system/ssh/fingerprint.txt"
+/* the person's own folder for it */
+#define SSH_DIR       "/documents/.ssh"
+#define SSH_ID        SSH_DIR "/id_ed25519"          /* their key (secret), and .pub */
+#define SSH_KNOWN     SSH_DIR "/known_hosts"         /* keys of computers they signed in to */
+#define SSH_OUT_MAX   (256 * 1024)                   /* server: what may wait to be sent */
 
 static void ssh_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
 static uint32_t ssh_get32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -62,13 +65,15 @@ static void so_u8(SshOut *o, int v) { uint8_t b = (uint8_t)v; so_bytes(o, &b, 1)
 static void so_u32(SshOut *o, uint32_t v) { uint8_t b[4]; ssh_put32(b, v); so_bytes(o, b, 4); }
 static void so_string(SshOut *o, const void *p, int n) { so_u32(o, (uint32_t)n); so_bytes(o, p, n); }
 static void so_cstr(SshOut *o, const char *s) { so_string(o, s, (int)strlen(s)); }
-/* a 32-byte number (big-endian) as an SSH "mpint" */
-static void so_mpint32(SshOut *o, const uint8_t k[32]) {
-    int i = 0;
+/* a 32-byte number (big-endian) as an SSH "mpint": how many bytes (at most 37) */
+static int ssh_mpint32(const uint8_t k[32], uint8_t out[40]) {
+    int i = 0, n = 4;
     while (i < 32 && !k[i]) i++;
-    if (i < 32 && (k[i] & 0x80)) { so_u32(o, (uint32_t)(33 - i)); so_u8(o, 0); }
-    else so_u32(o, (uint32_t)(32 - i));
-    so_bytes(o, k + i, 32 - i);
+    if (i < 32 && (k[i] & 0x80)) out[n++] = 0;
+    memcpy(out + n, k + i, (size_t)(32 - i));
+    n += 32 - i;
+    ssh_put32(out, (uint32_t)(n - 4));
+    return n;
 }
 
 /* --- reading a message: any slip marks it bad, nothing reads past the end ------------ */
@@ -119,6 +124,15 @@ static int ssh_key_blob(const uint8_t pub[32], uint8_t out[64]) {
     o.n = 0; o.full = 0;
     so_cstr(&o, "ssh-ed25519");
     so_string(&o, pub, 32);
+    memcpy(out, o.b, (size_t)o.n);
+    return o.n;
+}
+/* ... and a signature (83 bytes) */
+static int ssh_sig_blob(const uint8_t sig[64], uint8_t out[100]) {
+    SshOut o;
+    o.n = 0; o.full = 0;
+    so_cstr(&o, "ssh-ed25519");
+    so_string(&o, sig, 64);
     memcpy(out, o.b, (size_t)o.n);
     return o.n;
 }
@@ -185,28 +199,26 @@ static int ssh_load_secret(const char *path, uint8_t secret[64], uint8_t pub[32]
     crypto_wipe(seed, sizeof(seed));
     return ok;
 }
-/* a new key: the secret file (only the seed) and, if pub_path, the public line. 1 = written */
+/* a new key: the secret file (only the seed) and, if pub_path, the public line. 1 = both are
+   written; 0 = not (a key that was there before is still whole) */
 static int ssh_make_secret(const char *path, const char *pub_path, const char *comment, uint8_t pub_out[32]) {
-    uint8_t seed[32], keep[32], secret[64], pub[32];
-    char line[200];
-    FILE *f;
+    uint8_t seed[32], secret[64], pub[32];
+    char text[120], line[200];
+    int n = snprintf(text, sizeof(text), "colibri-ssh-key 1\n"), ok;
     c_random_bytes(seed, 32);
-    memcpy(keep, seed, 32);
-    crypto_ed25519_key_pair(secret, pub, seed);
+    for (int i = 0; i < 32; i++) n += snprintf(text + n, sizeof(text) - (size_t)n, "%02x", seed[i]);
+    text[n++] = '\n';
+    crypto_ed25519_key_pair(secret, pub, seed);              /* wipes the seed */
     crypto_wipe(secret, sizeof(secret));
-    if (!(f = fopen(path, "w"))) { crypto_wipe(keep, 32); return 0; }
-    fprintf(f, "colibri-ssh-key 1\n");
-    for (int i = 0; i < 32; i++) fprintf(f, "%02x", keep[i]);
-    fprintf(f, "\n");
-    fclose(f);
-    crypto_wipe(keep, 32);
-    if (pub_path && (f = fopen(pub_path, "w"))) {
-        ssh_pub_line(pub, comment, line, sizeof(line));
-        fprintf(f, "%s\n", line);
-        fclose(f);
+    ok = c_save_file(path, text, (size_t)n) == 0;
+    crypto_wipe(text, sizeof(text));
+    if (ok && pub_path) {
+        ssh_pub_line(pub, comment, line, sizeof(line) - 1);
+        strcat(line, "\n");
+        ok = c_save_file(pub_path, line, strlen(line)) == 0;
     }
     if (pub_out) memcpy(pub_out, pub, 32);
-    return 1;
+    return ok;
 }
 
 /* --- one connection -------------------------------------------------------------------- */
@@ -225,16 +237,21 @@ typedef struct {
     char vline[300];           int vline_n, got_version;   /* the other side's version line, while it comes in */
     uint8_t eph_secret[32], eph_public[32];
     uint8_t host_secret[64], host_pub[32];     /* server: its own key; client: the server's key */
+    uint8_t *out; int out_n;                   /* server: to be sent (ssh_flush), so a slow reader never holds it up */
     char err[160];
 } Ssh;
 
 static Ssh *ssh_new(int handle, int server) {
     Ssh *s = calloc(1, sizeof(Ssh));
-    if (s) { s->h = handle; s->server = server; }
+    if (!s) return 0;
+    s->h = handle;
+    s->server = server;
+    if (server && !(s->out = malloc(SSH_OUT_MAX))) { free(s); return 0; }
     return s;
 }
 static void ssh_free(Ssh *s) {
     if (!s) return;
+    free(s->out);
     crypto_wipe(s, sizeof(*s));
     free(s);
 }
@@ -242,6 +259,25 @@ static void ssh_free(Ssh *s) {
 static int ssh_fail(Ssh *s, const char *why) {
     if (!s->err[0]) snprintf(s->err, sizeof(s->err), "%s", why);
     return -1;
+}
+
+/* server: send what waits, as much as goes right now */
+static int ssh_flush(Ssh *s) {
+    int n;
+    if (!s->out_n) return 0;
+    n = c_tcp_send_some(s->h, s->out, s->out_n);
+    if (n < 0) return ssh_fail(s, "the connection broke");
+    memmove(s->out, s->out + n, (size_t)(s->out_n - n));
+    s->out_n -= n;
+    return 0;
+}
+/* the client waits until it is sent, the server never does */
+static int ssh_wire(Ssh *s, const void *p, int n) {
+    if (!s->server) return c_tcp_send(s->h, p, n) < 0 ? ssh_fail(s, "the connection broke") : 0;
+    if (s->out_n + n > SSH_OUT_MAX) return ssh_fail(s, "the other side takes nothing any more");
+    memcpy(s->out + s->out_n, p, (size_t)n);
+    s->out_n += n;
+    return ssh_flush(s);
 }
 
 static int ssh_send_raw(Ssh *s, const uint8_t *payload, int n) {
@@ -267,7 +303,7 @@ static int ssh_send_raw(Ssh *s, const uint8_t *payload, int n) {
         total += 16;
     }
     s->seq_out++;
-    return c_tcp_send(s->h, pk, total) < 0 ? ssh_fail(s, "the connection broke") : 0;
+    return ssh_wire(s, pk, total);
 }
 static int ssh_send(Ssh *s, const SshOut *o) { return o->full ? ssh_fail(s, "a message too large") : ssh_send_raw(s, o->b, o->n); }
 
@@ -389,7 +425,7 @@ static int ssh_got_kexinit(Ssh *s) {
 static void ssh_exchange_hash(Ssh *s, const uint8_t *key_s, int key_s_n, const uint8_t q_c[32], const uint8_t q_s[32],
                               const uint8_t k[32], uint8_t h[32]) {
     br_sha256_context c;
-    SshOut *m = malloc(sizeof(SshOut));
+    uint8_t m[40];
     const char *vc = s->server ? s->v_peer : SSH_VERSION, *vs = s->server ? SSH_VERSION : s->v_peer;
     br_sha256_init(&c);
     ssh_hash_string(&c, vc, (int)strlen(vc));
@@ -399,23 +435,19 @@ static void ssh_exchange_hash(Ssh *s, const uint8_t *key_s, int key_s_n, const u
     ssh_hash_string(&c, key_s, key_s_n);
     ssh_hash_string(&c, q_c, 32);
     ssh_hash_string(&c, q_s, 32);
-    m->n = 0; m->full = 0;
-    so_mpint32(m, k);
-    br_sha256_update(&c, m->b, (size_t)m->n);
+    br_sha256_update(&c, m, (size_t)ssh_mpint32(k, m));
     br_sha256_out(&c, h);
-    free(m);
+    crypto_wipe(m, sizeof(m));
 }
 
 /* both sides, after H: the next keys (they start with NEWKEYS) */
 static void ssh_next_keys(Ssh *s, const uint8_t k[32], const uint8_t h[32]) {
-    SshOut *m = malloc(sizeof(SshOut));
-    m->n = 0; m->full = 0;
-    so_mpint32(m, k);
+    uint8_t m[40];
+    int n = ssh_mpint32(k, m);
     if (!s->have_sid) { memcpy(s->sid, h, 32); s->have_sid = 1; }
-    ssh_derive(m->b, m->n, h, s->server ? 'C' : 'D', s->sid, s->next_in);
-    ssh_derive(m->b, m->n, h, s->server ? 'D' : 'C', s->sid, s->next_out);
-    crypto_wipe(m->b, (size_t)m->n);
-    free(m);
+    ssh_derive(m, n, h, s->server ? 'C' : 'D', s->sid, s->next_in);
+    ssh_derive(m, n, h, s->server ? 'D' : 'C', s->sid, s->next_out);
+    crypto_wipe(m, sizeof(m));
 }
 
 static int ssh_send_newkeys(Ssh *s) {
@@ -433,7 +465,7 @@ static int ssh_server_ecdh(Ssh *s) {
     SshIn i = si_of(s->msg + 1, s->msg_n - 1);
     int ql;
     const uint8_t *q_c = si_string(&i, &ql);
-    uint8_t k[32], h[32], blob[64], sig[64], zero[32] = {0};
+    uint8_t k[32], h[32], blob[64], sig[64], sigblob[100], zero[32] = {0};
     int bn;
     SshOut *o;
     if (i.bad || ql != 32) return ssh_fail(s, "a broken key exchange message");
@@ -449,12 +481,7 @@ static int ssh_server_ecdh(Ssh *s) {
     so_start(o, SSH_MSG_KEX_ECDH_REPLY);
     so_string(o, blob, bn);
     so_string(o, s->eph_public, 32);
-    {   SshOut *sg = malloc(sizeof(SshOut));
-        sg->n = 0; sg->full = 0;
-        so_cstr(sg, "ssh-ed25519");
-        so_string(sg, sig, 64);
-        so_string(o, sg->b, sg->n);
-        free(sg); }
+    so_string(o, sigblob, ssh_sig_blob(sig, sigblob));
     ssh_next_keys(s, k, h);
     crypto_wipe(k, 32);
     if (ssh_send(s, o) < 0) { free(o); return -1; }
@@ -561,7 +588,7 @@ static int ssh_read(Ssh *s, int timeout_ms) {
 static int ssh_hello_start(Ssh *s) {
     char line[80];
     snprintf(line, sizeof(line), "%s\r\n", SSH_VERSION);
-    return c_tcp_send(s->h, line, (int)strlen(line)) < 0 ? ssh_fail(s, "the connection broke") : 0;
+    return ssh_wire(s, line, (int)strlen(line));
 }
 static int ssh_hello_step(Ssh *s, int wait_ms) {
     /* the other side's version line ("SSH-2.0-..."); a server may send other lines first */
@@ -624,6 +651,15 @@ static void ssh_disconnect(Ssh *s, int code, const char *why) {
     so_cstr(&o, why);
     so_cstr(&o, "");
     ssh_send(s, &o);
+}
+
+/* GLOBAL_REQUEST (keep-alives, forwarding ...): we offer none of it */
+static void ssh_refuse_global(Ssh *s) {
+    SshIn i = si_of(s->msg + 1, s->msg_n - 1);
+    uint8_t no = SSH_MSG_REQUEST_FAILURE;
+    int l;
+    si_string(&i, &l);
+    if (si_u8(&i)) ssh_send_raw(s, &no, 1);
 }
 
 /* what a user signs to sign in with a key (RFC 4252, 7) */

@@ -123,39 +123,39 @@ static int find_command(const char *name, char *path, int max) {
 /* One pipeline: words[from..to) without ; && || -- returns its status */
 static int run_pipeline(char **w, int count) {
     char *argv[MAX_STAGES][MAX_WORDS];
-    int argc[MAX_STAGES], stages = 0, i, pids[MAX_STAGES], status = 0;
+    int argc[MAX_STAGES], stages = 0, i, pids[MAX_STAGES] = {0}, status = 0;
     int in_fd = 0, out_fd = 1, opened_in = -1, opened_out = -1;
     char path[300];
 
     memset(argc, 0, sizeof(argc));
     for (i = 0; i < count; i++) {
         if (is_op(w[i], "|")) {
-            if (!argc[stages]) { fail("nothing before |"); return 2; }
-            if (++stages >= MAX_STAGES) { fail("at most %d commands in a row", MAX_STAGES); return 2; }
+            if (!argc[stages]) { fail("nothing before |"); status = 2; goto done; }
+            if (++stages >= MAX_STAGES) { fail("at most %d commands in a row", MAX_STAGES); status = 2; goto done; }
             continue;
         }
         if (is_op(w[i], ">") || is_op(w[i], ">>") || is_op(w[i], "<")) {
             char p[300];
             int out = w[i][1] == '>';
-            if (i + 1 >= count || any_op(w[i + 1])) { fail("a file name is missing after %s", w[i] + 1); return 2; }
+            if (i + 1 >= count || any_op(w[i + 1])) { fail("a file name is missing after %s", w[i] + 1); status = 2; goto done; }
             full_path(w[++i], p, sizeof(p));
             if (out) {
                 if (opened_out >= 0) close(opened_out);
                 opened_out = open(p, O_WRONLY | O_CREAT | (w[i - 1][2] == '>' ? O_APPEND : O_TRUNC));
-                if (opened_out < 0) { fail("%s: cannot write there", w[i]); return 1; }
+                if (opened_out < 0) { fail("%s: cannot write there", w[i]); status = 1; goto done; }
                 out_fd = opened_out;
             } else {
                 if (opened_in >= 0) close(opened_in);
                 opened_in = open(p, O_RDONLY);
-                if (opened_in < 0) { fail_missing(w[i]); return 1; }
+                if (opened_in < 0) { fail_missing(w[i]); status = 1; goto done; }
                 in_fd = opened_in;
             }
             continue;
         }
-        if (any_op(w[i])) { fail("%s is not allowed here", w[i] + 1); return 2; }
+        if (any_op(w[i])) { fail("%s is not allowed here", w[i] + 1); status = 2; goto done; }
         if (argc[stages] < MAX_WORDS - 1) argv[stages][argc[stages]++] = w[i];
     }
-    if (!argc[stages]) { if (stages) fail("nothing after |"); return stages ? 2 : 0; }
+    if (!argc[stages]) { if (stages) { fail("nothing after |"); status = 2; } goto done; }
     stages++;
 
     /* built in: only alone (they change the shell itself) */
@@ -165,15 +165,15 @@ static int run_pipeline(char **w, int count) {
         if (!strcmp(a[0], "cd")) {
             char p[300];
             full_path(argc[0] > 1 ? a[1] : "~", p, sizeof(p));
-            if (chdir(p) < 0) { fail_missing(argc[0] > 1 ? a[1] : "~"); return 1; }
-            return 0;
+            if (chdir(p) < 0) { fail_missing(argc[0] > 1 ? a[1] : "~"); status = 1; }
+            goto done;
         }
         if (!strcmp(a[0], "exit")) exit(argc[0] > 1 ? atoi(a[1]) : last_status);
-        if (!strcmp(a[0], "clear")) { printf("\033[2J\033[H"); fflush(stdout); return 0; }
+        if (!strcmp(a[0], "clear")) { printf("\033[2J\033[H"); fflush(stdout); goto done; }
         if (!strcmp(a[0], "history")) {
             int total = history_n < 32 ? history_n : 32;
             for (i = 0; i < total; i++) printf("%4d  %s\n", history_n - total + i + 1, history[(history_n - total + i) % 32]);
-            return 0;
+            goto done;
         }
         if (!strcmp(a[0], "help")) {
             DIR *d = opendir("/system/bin");
@@ -189,7 +189,7 @@ static int run_pipeline(char **w, int count) {
             if (col % 6) printf("\n");
             if (d) closedir(d);
             printf("Joined:  a | b   a > file   a >> file   a < file   a ; b   a && b   a || b\n");
-            return 0;
+            goto done;
         }
     }
 
@@ -197,20 +197,19 @@ static int run_pipeline(char **w, int count) {
         argv[i][argc[i]] = 0;
         if (!find_command(argv[i][0], path, sizeof(path))) {
             fail("%s: command not found (help lists them)", argv[i][0]);
-            if (opened_in >= 0) close(opened_in);
-            if (opened_out >= 0) close(opened_out);
-            return 127;
+            status = 127;
+            goto done;
         }
     }
     {
-        int mid[MAX_STAGES][2], prev = in_fd;
+        int mid[MAX_STAGES][2], prev = in_fd, broken = 0;
         for (i = 0; i < stages; i++) {
             CSpawn sp;
             int next_in = -1;
             memset(&sp, 0, sizeof(sp));
             find_command(argv[i][0], path, sizeof(path));
             if (i < stages - 1) {
-                if (pipe(mid[i]) < 0) { fail("no pipe left"); status = 1; break; }
+                if (pipe(mid[i]) < 0) { fail("no pipe left"); stages = i; broken = 1; break; }      /* (those before it see the end of their pipe) */
                 sp.fd_out = mid[i][1];
                 next_in = mid[i][0];
             } else sp.fd_out = out_fd;
@@ -229,12 +228,15 @@ static int run_pipeline(char **w, int count) {
             if (prev != in_fd) close(prev);
             prev = next_in;
         }
+        if (prev >= 0 && prev != in_fd) close(prev);
         for (i = 0; i < stages; i++) {
             int st = 0;
             if (pids[i] > 0 && waitpid(pids[i], &st, 0) == pids[i]) status = (st >> 8) & 255;
             else if (!pids[i]) status = 126;
         }
+        if (broken) status = 1;                        /* (so "a | b && c" does not run c) */
     }
+done:
     if (opened_in >= 0) close(opened_in);
     if (opened_out >= 0) close(opened_out);
     return status;

@@ -113,13 +113,15 @@ def make_package(manifest, app_id, folder, dst, kind=0):
     return len(header) + len(body)
 
 
+left_out = []                             # programs that did not build (main says so at the end)
+
+
 def build_apps(sdk):
     if not os.path.exists(LLD):
         print("  (ld.lld missing -- apps are not built)")
         return
     src_root = os.path.join(HERE, "apps")
     dst_root = os.path.join(STICK, "COLIBRI", "APPS")
-    failed = []
     for name in sorted(os.listdir(src_root)):
         folder = os.path.join(src_root, name)
         if not os.path.isdir(folder):
@@ -144,7 +146,7 @@ def build_apps(sdk):
                  "--gc-sections", "-e", "_start", "-o", program] + objects + sdk)
         except SystemExit as e:
             print("  App        %-14s FAILED, left out (%s)" % (name, e))
-            failed.append(name)
+            left_out.append(name)
             continue
         manifest = os.path.join(folder, "package.json")
         if os.path.exists(manifest):          # comes as an installer package instead
@@ -286,6 +288,7 @@ def build_commands(sdk):
                  "--gc-sections", "-e", "_start", "-o", prog, o, common] + (crypto if ssh else []) + sdk)
         except SystemExit as e:
             print("  Command    %-14s FAILED, left out (%s)" % (name, e))
+            left_out.append(name)
             continue
         for n in [name] + aliases.get(name, []):
             shutil.copy(prog, os.path.join(dst, n))
@@ -606,6 +609,8 @@ def main():
     build_licenses()
     build_release_list()                  # last: it lists everything above
     print("Done.  " + os.path.relpath(STICK, HERE) + "/")
+    if left_out:                          # usable for trying things, but nothing to give away (tools/release.py stops)
+        sys.exit("Not complete, left out: " + ", ".join(left_out))
 
 
 if __name__ == "__main__":

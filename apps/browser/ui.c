@@ -26,7 +26,9 @@
 #define HIST 64
 #define JOBS 6
 #define SEARCH_URL "https://html.duckduckgo.com/html/?q="
-#define BOOKMARK_FILE "/system/browser/bookmarks.txt"
+#define BOOKMARK_DIR  "/documents/.browser"               /* each person has their own */
+#define BOOKMARK_FILE BOOKMARK_DIR "/bookmarks.txt"
+#define BOOKMARK_OLD  "/system/browser/bookmarks.txt"     /* where they were up to 0.4.7 */
 
 /* --- Colours of the browser itself (light / dark) ----------------------------- */
 typedef struct {
@@ -289,6 +291,7 @@ static void free_images(Image *im) {
 static void load_bookmarks(void) {
     size_t n;
     char *d = read_file(BOOKMARK_FILE, &n);
+    if (!d) d = read_file(BOOKMARK_OLD, &n);
     nbooks = 0;
     if (!d) {
         /* first start: a few useful places */
@@ -319,7 +322,7 @@ static void load_bookmarks(void) {
 }
 
 static void save_bookmarks(void) {
-    mkdir("/system/browser", 0755);
+    mkdir(BOOKMARK_DIR, 0755);
     FILE *f = fopen(BOOKMARK_FILE, "w");
     if (!f) { c_notify("Browser: could not save the bookmarks"); return; }
     for (int i = 0; i < nbooks; i++) fprintf(f, "%s\t%s\n", books[i].url, books[i].title);

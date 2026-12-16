@@ -9,8 +9,6 @@
 #include "sshproto.h"
 #include <sys/wait.h>
 
-#define KNOWN "/documents/.ssh/known_hosts"
-
 static Ssh *s;
 static int ch_peer = -1;
 static uint32_t peer_window, peer_max = SSH_CHUNK, my_used;
@@ -37,12 +35,7 @@ static int wait_for(int a, int b, int c, int timeout_ms) {
         if (r <= 0) return r < 0 ? -1 : 0;
         t = s->msg[0];
         if (t == a || t == b || t == c) return t;
-        if (t == SSH_MSG_GLOBAL_REQUEST) {
-            SshIn i = si_of(s->msg + 1, s->msg_n - 1);
-            int l;
-            si_string(&i, &l);
-            if (si_u8(&i)) { uint8_t m = SSH_MSG_REQUEST_FAILURE; ssh_send_raw(s, &m, 1); }
-        }
+        if (t == SSH_MSG_GLOBAL_REQUEST) ssh_refuse_global(s);
         if (t == SSH_MSG_CHANNEL_WINDOW_ADJUST) {       /* OpenSSH lets us send only now, not when the session opens */
             SshIn i = si_of(s->msg + 1, s->msg_n - 1);
             si_u32(&i);
@@ -65,7 +58,7 @@ static int check_host(const char *host, int port) {
     FILE *f;
     int found = 0, same = 0;
     if (port == 22) snprintf(name, sizeof(name), "%s", host); else snprintf(name, sizeof(name), "[%s]:%d", host, port);
-    if ((f = fopen(KNOWN, "r"))) {
+    if ((f = fopen(SSH_KNOWN, "r"))) {
         while (fgets(line, sizeof(line), f)) {
             char h[280];
             if (sscanf(line, "%279s", h) != 1 || strcmp(h, name)) continue;
@@ -80,15 +73,15 @@ static int check_host(const char *host, int port) {
         fprintf(stderr, "%s!!! The key of %s has CHANGED.%s\n"
                         "Someone may be listening in between -- or the computer was set up again.\n"
                         "Its key now: %s\nNot connecting. If the change is right, remove its line in %s.\n",
-                col(C_WARN), name, col(C_OFF), fp, KNOWN);
+                col(C_WARN), name, col(C_OFF), fp, SSH_KNOWN);
         return 0;
     }
     fprintf(stderr, "%s is new to this PC. Its key: %s\n"
                     "Compare that with the key the computer itself shows (there: ssh-keygen -l on its host key).\n", name, fp);
     if (!ask_yes("Trust it and remember it?")) return 0;
-    mkdir("/documents/.ssh", 0700);
+    mkdir(SSH_DIR, 0700);
     ssh_pub_line(s->host_pub, 0, want, sizeof(want));
-    if ((f = fopen(KNOWN, "a"))) { fprintf(f, "%s %s\n", name, want); fclose(f); }
+    if ((f = fopen(SSH_KNOWN, "a"))) { fprintf(f, "%s %s\n", name, want); fclose(f); }
     return 1;
 }
 
@@ -98,11 +91,11 @@ static int auth_key(const char *user, const char *keyfile) {
     int bn, r, sn;
     if (!ssh_load_secret(keyfile, secret, pub)) return 0;
     bn = ssh_key_blob(pub, blob);
-    o = malloc(sizeof(SshOut));
+    if (!(o = malloc(sizeof(SshOut)))) { crypto_wipe(secret, sizeof(secret)); return 0; }
     ssh_auth_data(s, user, blob, bn, o);
     crypto_ed25519_sign(sig, secret, o->b, (size_t)o->n);
     crypto_wipe(secret, sizeof(secret));
-    {   SshOut g; g.n = 0; g.full = 0; so_cstr(&g, "ssh-ed25519"); so_string(&g, sig, 64); memcpy(sigblob, g.b, (size_t)g.n); sn = g.n; }
+    sn = ssh_sig_blob(sig, sigblob);
     so_start(o, SSH_MSG_USERAUTH_REQUEST);
     so_cstr(o, user); so_cstr(o, "ssh-connection"); so_cstr(o, "publickey");
     so_u8(o, 1); so_cstr(o, "ssh-ed25519"); so_string(o, blob, bn); so_string(o, sigblob, sn);
@@ -141,7 +134,7 @@ static void send_window(void) {
 }
 
 int main(int argc, char **argv) {
-    const char *keyfile = "/documents/.ssh/id_ed25519", *target = 0;
+    const char *keyfile = SSH_ID, *target = 0;
     char user[64], host[200], cmd[1024] = "";
     int port = 22, h, code = 0, stdin_open = 1;
     unsigned ip;
@@ -213,11 +206,7 @@ int main(int argc, char **argv) {
                 ssh_disconnect(s, 11, "bye");
                 c_tcp_close(s->h);
                 return code;
-            } else if (t == SSH_MSG_GLOBAL_REQUEST) {
-                int l;
-                si_string(&in, &l);
-                if (si_u8(&in)) { uint8_t m = SSH_MSG_REQUEST_FAILURE; ssh_send_raw(s, &m, 1); }
-            }
+            } else if (t == SSH_MSG_GLOBAL_REQUEST) ssh_refuse_global(s);
             continue;
         }
         if (stdin_open && peer_window > 0) {

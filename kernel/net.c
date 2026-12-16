@@ -610,6 +610,7 @@ static void dns_tick(void) {
 #define TCP_HALF_MAX 6              /* connections others are still opening: never all places */
 #define TCP_HALF_PER_SRC 3
 #define TCP_BUF 65536
+enum { TCP_FIN = 1, TCP_SYN = 2, TCP_RST = 4, TCP_PSH = 8, TCP_ACK = 16 };
 enum { T_FREE, T_SYN_SENT, T_OPEN, T_CLOSED, T_RESET, T_SYN_RCVD };
 typedef struct {
     int state, pid, closing;           /* closing: the program is done, finish politely */
@@ -629,11 +630,11 @@ static u16 next_port = 49152;
 
 static void tcp_seg(Tcp *c, int flags, u32 seq, const u8 *data, int len) {
     u8 *t = frame_out + 34;
-    int hl = flags & 0x02 ? 24 : 20;
+    int hl = flags & TCP_SYN ? 24 : 20;
     u32 free = TCP_BUF - c->rlen;
     if (free > 65535) free = 65535;
     put16(t, c->lport); put16(t + 2, c->rport);
-    put32(t + 4, seq); put32(t + 8, (flags & 0x10) ? c->rcv_nxt : 0);
+    put32(t + 4, seq); put32(t + 8, (flags & TCP_ACK) ? c->rcv_nxt : 0);
     t[12] = (u8)((hl / 4) << 4); t[13] = (u8)flags;
     put16(t + 14, (u16)free); put16(t + 16, 0); put16(t + 18, 0);
     if (hl == 24) { t[20] = 2; t[21] = 4; put16(t + 22, 1460); }   /* MSS */
@@ -642,7 +643,7 @@ static void tcp_seg(Tcp *c, int flags, u32 seq, const u8 *data, int len) {
     c->last_wnd = free;
     ip_send(c->rip, 6, hl + len);
 }
-static void tcp_ack(Tcp *c) { tcp_seg(c, 0x10, c->nxt, 0, 0); }
+static void tcp_ack(Tcp *c) { tcp_seg(c, TCP_ACK, c->nxt, 0, 0); }
 
 /* send what the window allows */
 static void tcp_output(Tcp *c) {
@@ -655,12 +656,12 @@ static void tcp_output(Tcp *c) {
         u32 n = c->slen - inflight;
         if (n > c->mss) n = c->mss;
         if (n > wnd - inflight) n = wnd - inflight;
-        tcp_seg(c, 0x18, c->nxt, c->sbuf + inflight, (int)n);
+        tcp_seg(c, TCP_PSH | TCP_ACK, c->nxt, c->sbuf + inflight, (int)n);
         if (c->una == c->nxt) c->rto_at = ticks + c->rto;
         c->nxt += n; inflight += n;
     }
     if (c->closing && !c->fin_out && c->slen == inflight && c->state == T_OPEN) {
-        tcp_seg(c, 0x11, c->nxt, 0, 0);                 /* FIN */
+        tcp_seg(c, TCP_FIN | TCP_ACK, c->nxt, 0, 0);                 /* FIN */
         c->nxt++; c->fin_out = 1;
         if (c->rto_at == 0 || c->una + 1 == c->nxt) c->rto_at = ticks + c->rto;
     }
@@ -697,23 +698,23 @@ static void tcp_in(u32 src, u8 *t, int len) {
     for (int i = 0; i < TCP_MAX; i++)
         if (tcps[i].state && tcps[i].rip == src && tcps[i].rport == sport && tcps[i].lport == dport) c = &tcps[i];
     if (!c) {                                           /* (anything else to nobody: no answer at all) */
-        if ((flags & 0x17) == 0x02) tcp_knock(src, t, hl, sport, dport, seq);
+        if ((flags & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN) tcp_knock(src, t, hl, sport, dport, seq);
         return;
     }
     c->quiet_since = ticks;
-    if (flags & 0x04) {                                 /* RST: only with the right numbers, a guessed one is ignored */
-        if (c->state == T_SYN_SENT ? ((flags & 0x10) && ack == c->nxt) : seq == c->rcv_nxt) c->state = T_RESET;
+    if (flags & TCP_RST) {                                 /* RST: only with the right numbers, a guessed one is ignored */
+        if (c->state == T_SYN_SENT ? ((flags & TCP_ACK) && ack == c->nxt) : seq == c->rcv_nxt) c->state = T_RESET;
         else if (c->state != T_SYN_SENT && seq - c->rcv_nxt < TCP_BUF) tcp_ack(c);      /* close: say where we are */
         return;
     }
     if (c->state == T_SYN_RCVD) {                       /* someone connects to us: the third step */
-        if ((flags & 0x12) == 0x02) { tcp_seg(c, 0x12, c->iss, 0, 0); return; }         /* their SYN again: the answer again */
-        if (!(flags & 0x10) || ack != c->iss + 1) return;
+        if ((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) { tcp_seg(c, TCP_SYN | TCP_ACK, c->iss, 0, 0); return; }         /* their SYN again: the answer again */
+        if (!(flags & TCP_ACK) || ack != c->iss + 1) return;
         c->una = ack; c->state = T_OPEN; c->tries = 0; c->rto = 1000; c->rto_at = 0;
-        if (!listen_queue(c)) { tcp_seg(c, 0x14, c->nxt, 0, 0); tcp_free(c); return; }
+        if (!listen_queue(c)) { tcp_seg(c, TCP_RST | TCP_ACK, c->nxt, 0, 0); tcp_free(c); return; }
     }
     if (c->state == T_SYN_SENT) {
-        if ((flags & 0x12) != 0x12 || ack != c->iss + 1) return;
+        if ((flags & (TCP_SYN | TCP_ACK)) != (TCP_SYN | TCP_ACK) || ack != c->iss + 1) return;
         c->una = c->nxt = ack;
         c->rcv_nxt = seq + 1;
         c->peer_wnd = get16(t + 14);
@@ -723,7 +724,7 @@ static void tcp_in(u32 src, u8 *t, int len) {
         tcp_output(c);
         return;
     }
-    if (flags & 0x10) {                                 /* ACK: drop what arrived */
+    if (flags & TCP_ACK) {                                 /* ACK: drop what arrived */
         u32 acked = ack - c->una, sent = c->nxt - c->una;
         if (acked && acked <= sent) {
             u32 data = acked;
@@ -737,13 +738,13 @@ static void tcp_in(u32 src, u8 *t, int len) {
         }
         c->peer_wnd = get16(t + 14);
     }
-    if (dlen > 0 || (flags & 0x01)) {
+    if (dlen > 0 || (flags & TCP_FIN)) {
         if (seq == c->rcv_nxt && !c->fin_in) {
             u32 room = TCP_BUF - c->rlen, n = (u32)dlen;
             if (n > room) n = room;
             for (u32 k = 0; k < n; k++) c->rbuf[(c->rhead + c->rlen + k) % TCP_BUF] = t[hl + k];
             c->rlen += n; c->rcv_nxt += n;
-            if ((flags & 0x01) && n == (u32)dlen) { c->rcv_nxt++; c->fin_in = 1; }
+            if ((flags & TCP_FIN) && n == (u32)dlen) { c->rcv_nxt++; c->fin_in = 1; }
         }
         tcp_ack(c);                                     /* (also repeats the ack for out-of-order) */
     }
@@ -757,12 +758,12 @@ static void tcp_tick(void) {
         if (c->state == T_SYN_RCVD) {                   /* half open: the answer again, give up after 4 */
             if (ticks < c->rto_at) continue;
             if (++c->tries > 4) { tcp_free(c); continue; }
-            tcp_seg(c, 0x12, c->iss, 0, 0);
+            tcp_seg(c, TCP_SYN | TCP_ACK, c->iss, 0, 0);
             c->rto_at = ticks + (1000u << c->tries);
             continue;
         }
         if (c->listener) {                              /* waits to be accepted */
-            if (ticks - c->born > 30000 || c->state == T_RESET) { tcp_seg(c, 0x14, c->nxt, 0, 0); tcp_drop_queued(c); tcp_free(c); }
+            if (ticks - c->born > 30000 || c->state == T_RESET) { tcp_seg(c, TCP_RST | TCP_ACK, c->nxt, 0, 0); tcp_drop_queued(c); tcp_free(c); }
             continue;
         }
         if (!c->pid) {                                  /* program is gone: free when finished */
@@ -774,9 +775,9 @@ static void tcp_tick(void) {
             if (++c->tries > 8) { c->state = T_RESET; klog("Net: connection to port %u timed out", c->rport); continue; }
             c->rto = c->rto < 8000 ? c->rto * 2 : 16000;
             c->rto_at = ticks + c->rto;
-            if (c->state == T_SYN_SENT) { tcp_seg(c, 0x02, c->iss, 0, 0); continue; }
+            if (c->state == T_SYN_SENT) { tcp_seg(c, TCP_SYN, c->iss, 0, 0); continue; }
             /* go back: send again from the first unacked byte */
-            if (c->fin_out && c->slen == 0) { tcp_seg(c, 0x11, c->una, 0, 0); continue; }
+            if (c->fin_out && c->slen == 0) { tcp_seg(c, TCP_FIN | TCP_ACK, c->una, 0, 0); continue; }
             c->nxt = c->una; c->fin_out = 0;
             tcp_output(c);
         }
@@ -799,7 +800,7 @@ int net_tcp_open(int pid, u32 ip, int port) {
     c->rto = 1000; c->rto_at = ticks + 1000; c->tries = 0;
     c->born = c->quiet_since = ticks;
     c->mss = 536;
-    tcp_seg(c, 0x02, c->iss, 0, 0);                     /* SYN */
+    tcp_seg(c, TCP_SYN, c->iss, 0, 0);                     /* SYN */
     return (int)(c - tcps);
 }
 static Tcp *tcp_get(int pid, int h) {
@@ -895,7 +896,7 @@ int net_tcp_accept(int pid, int l, u32 *ip, u32 *port) {
 void net_tcp_unlisten(int pid, int l) {
     if (l < 0 || l >= LISTEN_MAX || listens[l].pid != pid) return;
     for (int i = 0; i < TCP_MAX; i++)                   /* connections nobody took: hang up */
-        if (tcps[i].state && tcps[i].listener == l + 1) { tcp_seg(&tcps[i], 0x14, tcps[i].nxt, 0, 0); tcp_free(&tcps[i]); }
+        if (tcps[i].state && tcps[i].listener == l + 1) { tcp_seg(&tcps[i], TCP_RST | TCP_ACK, tcps[i].nxt, 0, 0); tcp_free(&tcps[i]); }
     listens[l].pid = 0; listens[l].n = 0;
 }
 
@@ -923,7 +924,7 @@ static void tcp_knock(u32 src, const u8 *t, int hl, u16 sport, u16 dport, u32 se
     c->peer_wnd = get16(t + 14); c->mss = tcp_mss_of(t, hl);
     c->rto = 1000; c->rto_at = ticks + 1000;
     c->born = c->quiet_since = ticks;
-    tcp_seg(c, 0x12, c->iss, 0, 0);                     /* SYN + ACK */
+    tcp_seg(c, TCP_SYN | TCP_ACK, c->iss, 0, 0);                     /* SYN + ACK */
 }
 
 void net_process_gone(int pid) {
@@ -931,7 +932,7 @@ void net_process_gone(int pid) {
     for (int i = 0; i < TCP_MAX; i++)
         if (tcps[i].state && tcps[i].pid == pid) {
             Tcp *c = &tcps[i];
-            if (c->state == T_OPEN || c->state == T_SYN_SENT) tcp_seg(c, 0x14, c->nxt, 0, 0);   /* RST */
+            if (c->state == T_OPEN || c->state == T_SYN_SENT) tcp_seg(c, TCP_RST | TCP_ACK, c->nxt, 0, 0);   /* RST */
             c->pid = 0; c->state = T_RESET;
         }
 }

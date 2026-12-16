@@ -110,7 +110,7 @@
 #define SYS_NET_INFO        531 /* (CNetInfo *) */
 #define SYS_DNS             532 /* (name, unsigned *ip, timeout ms) waits for the answer */
 #define SYS_TCP_CONNECT     533 /* (ip, port, timeout ms) -> handle */
-#define SYS_TCP_SEND        534 /* (h, buf, len) -> bytes taken (waits while the buffer is full) */
+#define SYS_TCP_SEND        534 /* (h, buf, len, 1 = do not wait) -> bytes taken (waits while the buffer is full, else 0) */
 #define SYS_TCP_RECV        535 /* (h, buf, max, timeout ms) -> bytes, 0 = none in time, -1 = closed */
 #define SYS_TCP_CLOSE       536 /* (h) */
 #define SYS_TCP_LISTEN      591 /* (port) -> listen handle: others may connect to this PC there (only the SSH service, or with sudo) */
@@ -352,9 +352,13 @@ typedef struct {
 } CBattery;
 
 /* signing in from another computer (SYS_SSH) */
+#define C_SSH_KEY_FILE   "/system/ssh/host.key"          /* this PC's own key: only the service reads it */
+#define C_SSH_LIST_FILE  "/system/ssh/allowed.txt"       /* who may sign in: lines "user<tab>ssh-ed25519 KEY note"; only the service writes it */
+#define C_SSH_PRINT_FILE "/system/ssh/fingerprint.txt"   /* ... and what others see of it */
 enum { C_SSH_INFO,              /* (CSsh *) */
        C_SSH_ON, C_SSH_OFF,     /* on needs sudo, off does not */
        C_SSH_NEW_CODE,          /* sudo: a code that lets one new computer in (5 minutes) */
+       C_SSH_FORGET,            /* (key: the "AAAA..." part) this computer may no longer sign in as the signed-in user */
        C_SSH_CHECK_CODE };      /* (code, 6 digits) only the service: 0 right, -C_EACCES wrong, -C_ENOENT there is none */
 typedef struct {
     int on, running;
