@@ -24,6 +24,7 @@
 /* the driver's softc starts like this (if_iwxvar.h: struct iwx_softc) */
 struct iwx_softc_start { struct device sc_dev; struct ieee80211com sc_ic; };
 #include "bridge.h"
+#include "signoff.h"
 
 static const WfColibri *C;
 
@@ -850,6 +851,55 @@ static void *sc;                                    /* the driver's softc (struc
 static struct ieee80211com *ic;
 static int up;
 
+/* --- "You are signed off": true or not (signoff.h) --------------------------------------------- */
+static Signoff signoff;
+static int signoff_heard, signoff_reason;
+static unsigned long dbg_signoffs, dbg_fakes, dbg_rejoins;
+static int set_flags_up(void);
+
+/* Every frame from the card comes through here on its way to net80211 (build.py: if_iwx.c is
+   compiled with ieee80211_inputm = glue_inputm). */
+void glue_inputm(struct ifnet *ifp, struct mbuf *m, struct ieee80211_node *ni, struct ieee80211_rxinfo *rxi, struct mbuf_list *ml) {
+    struct ieee80211_frame *wh = mtod(m, struct ieee80211_frame *);
+    if (ic && m->m_len >= (int)sizeof(*wh) + 2 && ic->ic_state == IEEE80211_S_RUN && ic->ic_bss &&
+        (wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_MGT) {
+        int kind = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK, plain = !(wh->i_fc[1] & IEEE80211_FC1_PROTECTED);
+        if ((kind == IEEE80211_FC0_SUBTYPE_DEAUTH || kind == IEEE80211_FC0_SUBTYPE_DISASSOC) &&
+            !memcmp(wh->i_addr2, ic->ic_bss->ni_macaddr, 6)) {
+            const uint8_t *body = (const uint8_t *)&wh[1] + (plain ? 0 : IEEE80211_CCMP_HDRLEN);
+            int reason = body + 2 <= (const uint8_t *)wh + m->m_len ? body[0] | body[1] << 8 : 0;
+            dbg_signoffs++;
+            if (reason != signoff_reason || !plain) printf("WiFi: the router signs this PC off (reason %d%s)\n", reason, plain ? ", not encrypted" : "");
+            signoff_reason = reason;
+            if (plain && (ic->ic_bss->ni_flags & IEEE80211_NODE_RXMGMTPROT) && !IEEE80211_IS_MULTICAST(wh->i_addr1)) signoff_heard = 1;
+        }
+    }
+    ieee80211_inputm(ifp, m, ni, rxi, ml);
+}
+
+static void signoff_check(void) {
+    struct ieee80211_node *ni = ic ? ic->ic_bss : 0;
+    int query, heard = signoff_heard;
+    signoff_heard = 0;
+    if (!ni || ic->ic_state != IEEE80211_S_RUN) {
+        if (ni && signoff.asking) timeout_del(&ni->ni_sa_query_to);      /* (joining writes over the node: no clock may run in it) */
+        signoff.asking = 0;
+        return;
+    }
+    query = ni->ni_flags & IEEE80211_NODE_SA_QUERY ? QUERY_RUNS : ni->ni_flags & IEEE80211_NODE_SA_QUERY_FAILED ? QUERY_FAILED : QUERY_ANSWERED;
+    switch (signoff_step(&signoff, C->time_ns() / 1000000, heard, query, dbg_rx_uni)) {
+    case SIGNOFF_ASK: ieee80211_sa_query_request(ic, ni); break;
+    case SIGNOFF_FAKE: dbg_fakes++; ni->ni_flags &= ~IEEE80211_NODE_SA_QUERY_FAILED; break;
+    case SIGNOFF_REJOIN:
+        dbg_rejoins++;
+        timeout_del(&ni->ni_sa_query_to);
+        printf("WiFi: the router does not know this PC any more (reason %d) -- joining again\n", signoff_reason);
+        the_if->if_flags &= ~IFF_UP;                /* like do_connect: name and key are still set */
+        set_flags_up();
+        break;
+    }
+}
+
 /* the poll loop: the card, due timeouts, queued tasks */
 static void do_poll(void) {
     if (broken || !sc) return;
@@ -857,6 +907,7 @@ static void do_poll(void) {
     if (intr_fn) intr_fn(intr_arg);
     run_timeouts();
     run_tasks();
+    signoff_check();
     if (the_if && the_if->if_watchdog && the_if->if_timer > 0) {     /* about once a second */
         static uint64_t last;
         uint64_t now = C->time_ns();
@@ -1077,6 +1128,8 @@ static int do_debug(char *out, int len) {
     if (ni) n += snprintf(out + n, len - n, ", router %s\n", ether_sprintf(ni->ni_macaddr));
     n += snprintf(out + n, len - n, "Bursts (Block Ack) asked by the router: %lu, %s; keys: %lu own, %lu group\n",
                   dbg_addba, allow_bursts ? "allowed" : "said no", dbg_keys_pair, dbg_keys_group);
+    n += snprintf(out + n, len - n, "Signed off by the router: %lu times, last reason %d; %lu were no real ones, joined again %lu times\n",
+                  dbg_signoffs, signoff_reason, dbg_fakes, dbg_rejoins);
     return n;
 }
 

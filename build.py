@@ -316,7 +316,7 @@ def build_wifi():
     folder = os.path.join(BUILD, "wifi")
     os.makedirs(folder, exist_ok=True)
     mod = os.path.join(folder, "wifi.mod")
-    inputs = [os.path.join(obsd, f) for f in files] + [os.path.join(src, "glue.c"), os.path.join(src, "bridge.h"),
+    inputs = [os.path.join(obsd, f) for f in files] + [os.path.join(src, "glue.c"), os.path.join(src, "bridge.h"), os.path.join(src, "signoff.h"),
                                                        os.path.join(src, "compat", "bsd.h")]
     if not os.path.exists(mod) or max(os.path.getmtime(f) for f in inputs) > os.path.getmtime(mod):
         llvm = "/opt/homebrew/opt/llvm/bin/"
@@ -333,7 +333,8 @@ def build_wifi():
         for f in files + ["glue.c"]:
             c = os.path.join(src, f) if f == "glue.c" else os.path.join(obsd, f)
             o = os.path.join(folder, f.replace("/", "_")[:-2] + ".o")
-            r = subprocess.run(cc + ["-c", "-o", o, c])
+            hook = ["-Dieee80211_inputm=glue_inputm"] if f.endswith("if_iwx.c") else []       # glue.c sees every frame first
+            r = subprocess.run(cc + hook + ["-c", "-o", o, c])
             if r.returncode:
                 sys.exit("Failed: WiFi " + f)
             objects.append(o)

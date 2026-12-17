@@ -14,6 +14,15 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.5.1.1 — 17.12.2026
+
+Kleine Änderung.
+
+- WLAN: Der PC blieb manchmal „verbunden“, obwohl der Router ihn längst
+  abgemeldet hatte. Dann ging nichts mehr, bis man neu verband. Jetzt fragt
+  Colibri beim Router nach und verbindet sich von selbst neu.
+- `wifi debug` zeigt, wie oft der Router den PC abgemeldet hat und warum.
+
 ## 0.5.1.0 — 17.12.2026
 
 Mittlere Änderung: Der Bildschirm live auf dem Mac.
