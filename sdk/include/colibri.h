@@ -217,6 +217,13 @@ int c_tcp_accept(int listener, unsigned *ip, int *port);      /* who did: a conn
 void c_tcp_unlisten(int listener);
 int c_ssh(int what, CSsh *info);        /* signing in from another computer: C_SSH_... (info only for C_SSH_INFO) */
 int c_ssh_check_code(const char *code); /* only the SSH service */
+/* the computers one signs in to with ssh, by name (/documents/.ssh/config, the usual format) */
+#define C_SSH_HOSTS_FILE "/documents/.ssh/config"
+typedef struct { char name[48], user[48], host[128]; int port; } CSshHost;
+int c_ssh_hosts(CSshHost *list, int max);                        /* -> how many */
+int c_ssh_host_save(const char *old, const CSshHost *h);         /* old: the name it had until now, or 0 */
+int c_ssh_host_delete(const char *name);
+int c_ssh_name_ok(const char *name);                             /* letters, digits, - _ . */
 int c_ssh_forget(const char *key);      /* this computer may no longer sign in (key: "AAAA..." from C_SSH_LIST_FILE) */
 int c_dns_lookup(const char *name, unsigned *ip, int timeout_ms);   /* 0 = ok; also takes "1.2.3.4" */
 int c_tcp_connect(unsigned ip, int port, int timeout_ms);            /* handle >= 0, or < 0 */
@@ -370,6 +377,48 @@ void c_group_row(CWindow *win, int x, int y, int w, int index, const char *label
 /* Background colour of sidebars (glass-aware) */
 CColor c_sidebar_color(void);
 
+/* --- A terminal screen ------------------------------------------------------------
+   What programs draw with control codes (like xterm), with colours and the lines that
+   scrolled away. Two ways:
+   - c_term_start runs a program in it (it sees a terminal as its 0, 1, 2). Then in your loop:
+     c_term_event for every event, c_term_run often (0 = it has ended), c_term_draw.
+   - you have the bytes yourself: c_term_feed; keys and answers come out of c_term_take.
+   Ctrl+Shift+C / V copy and paste, Shift+Page Up and the wheel go back in the history. */
+typedef struct CTerm CTerm;
+CTerm *c_term_new(int cols, int rows);                  /* 0 = no memory */
+void c_term_free(CTerm *t);
+void c_term_resize(CTerm *t, int cols, int rows);
+void c_term_cell(int *w, int *h);                       /* one character, in points */
+void c_term_draw(CTerm *t, CWindow *win, int x, int y, CColor text, CColor ground, int active);   /* ground: already filled by you */
+int c_term_event(CTerm *t, const CEvent *e, int x, int y);   /* x, y: where it is drawn. 1 = it was for the screen */
+void c_term_scroll(CTerm *t, int lines);                /* > 0: back in the history */
+int c_term_marked(CTerm *t);                            /* is text marked? */
+void c_term_copy(CTerm *t);
+void c_term_paste(CTerm *t);
+void c_term_feed(CTerm *t, const char *bytes, int n);
+int c_term_take(CTerm *t, char *out, int max);          /* what the program should get; -> bytes */
+void c_term_sent(CTerm *t, int n);
+int c_term_lines(CTerm *t);                             /* lines of text so far (leaves nano's screen) ... */
+int c_term_line(CTerm *t, int line, char *out, int max);   /* ... and one of them */
+int c_term_start(CTerm *t, const char *path, const char *const *argv, int argc);   /* -> pid, < 0 = no */
+int c_term_run(CTerm *t, int *changed);                 /* 1 = it runs; changed: draw again */
+int c_term_code(CTerm *t);                              /* how it ended (0 = fine) */
+void c_term_stop(CTerm *t);
+int c_term_raw(int fd);                                 /* does the program behind this terminal want every key at once? */
+
+/* One line being typed, byte by byte as a terminal sends it (arrows, Home, End, Delete,
+   Ctrl+A/E/U, up/down = the lines before). show gets what the screen must print; visible = 0
+   for passwords: nothing is shown and the line is not kept. */
+#define C_LINE_PAST 24
+typedef struct {
+    char line[1024];
+    int n, at, done, esc, num;
+    char past[C_LINE_PAST][200];
+    int past_n, past_at;
+} CLineEdit;
+enum { C_LINE_MORE, C_LINE_READY, C_LINE_STOP, C_LINE_END };   /* READY: line, n bytes with its "\n"; STOP: Ctrl+C; END: Ctrl+D */
+int c_line_type(CLineEdit *e, int byte, int visible, void (*show)(void *who, const char *t, int n), void *who);
+
 /* --- Files: icons and opening (shared by Files, Desktop, Taskbar) ------------- */
 void c_draw_folder_icon(CWindow *win, int x, int y, int size);
 void c_draw_file_icon(CWindow *win, int x, int y, int size, const char *name);
@@ -440,6 +489,7 @@ int c_open_path(const char *path);
 #define C_SHORTCUT ".shortcut"
 int c_shortcut_make(const char *app, const char *folder, char *name, int max);
 int c_shortcut_app(const char *path, char *app, int max);
+int c_is_system_path(const char *path);                    /* (whole path) part of the system: changing it needs sudo */
 void c_shown_name(const char *file, char *out, int max);    /* a file's name as people see it: "Settings.shortcut" -> "Settings" */
 void c_app_title(const char *app, char *out, int max);  /* the name an app shows: "texteditor" -> "Text Editor" */
 

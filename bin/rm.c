@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
             continue;
         }
         if (is_dir(p) && !recursive) { fail("%s is a folder -- rm -r %s deletes it with everything in it", argv[i], argv[i]); bad = 1; continue; }
-        if (is_system_path(p)) {                                /* part of Colibri: sudo, then "really?" */
+        if (c_is_system_path(p)) {                                /* part of Colibri: sudo, then "really?" */
             char question[700];
             if (!have_sudo()) { fail("%s is part of the system -- use sudo rm %s", p, argv[i]); bad = 1; continue; }
             snprintf(question, sizeof(question), "Are you really sure? %s will be deleted for good%s.\nDelete it? (y/n): ", p,
@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
             else if (errno == EPERM) fail("%s is part of the system -- use sudo rm %s", p, argv[i]);
             else fail("%s could not be deleted", argv[i]);
             bad = 1;
-        } else if (is_system_path(p)) printf("%sDeleted %s.%s\n", col(C_OK), p, col(C_OFF));
+        } else if (c_is_system_path(p)) printf("%sDeleted %s.%s\n", col(C_OK), p, col(C_OFF));
     }
     return bad;
 }

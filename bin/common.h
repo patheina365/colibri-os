@@ -25,7 +25,6 @@ void fail_missing(const char *name);    /* "name: does not exist" -- or "someone
 void full_path(const char *p, char *out, int max);   /* absolute, . and .. worked out */
 int is_dir(const char *p);
 int exists(const char *p);
-int is_system_path(const char *full);   /* /apps or /system: changing it needs sudo */
 long now_s(void);                       /* seconds since the start (never jumps) */
 int have_sudo(void);                    /* this command runs with sudo */
 int ask_yes(const char *question);      /* question on stderr, answer from stdin: 1 = yes */

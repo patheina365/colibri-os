@@ -1197,7 +1197,7 @@ static int below(const char *path, const char *folder) {   /* path is this folde
     int l = (int)strlen(folder);
     return lower_eq_n(path, folder, l) && (!path[l] || path[l] == '/');
 }
-static int path_system(const char *path) {
+static int path_system(const char *path) {               /* (the SDK's c_is_system_path says the same: change both) */
     const char *p;
     if (below(path, "/system") || below(path, "/apps") || below(path, "/drivers")) return 1;
     if (!below(path, "/users")) return 0;
@@ -1208,7 +1208,7 @@ static int path_system(const char *path) {
 
 /* the person's own SSH key (and its ".tmp" while it is written): for signing in elsewhere */
 static const char *user_key(int i, char *out, int max) {
-    format(out, max, "/users/%s/documents/.ssh/id_ed25519", users_name(i));
+    format(out, max, "/users/%s" C_SSH_USER_KEY, users_name(i));
     return out;
 }
 static int path_secret(const char *path) {
@@ -1219,7 +1219,8 @@ static int path_secret(const char *path) {
     for (int i = 0; i < users_count(); i++) {
         int l = (int)strlen(user_key(i, key, sizeof(key)));
         if (lower_eq_n(path, key, l) && strcmp(path + l, ".pub"))
-            return strcmp(current->path, "/system/bin/ssh") && strcmp(current->path, "/system/bin/ssh-keygen");
+            return strcmp(current->path, "/system/bin/ssh") && strcmp(current->path, "/system/bin/ssh-keygen") &&
+                   strcmp(current->path, "/system/bin/scp") && strcmp(current->path, "/system/bin/ssh-copy-id");
     }
     return 0;
 }

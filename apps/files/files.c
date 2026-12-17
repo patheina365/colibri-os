@@ -389,7 +389,7 @@ static void draw(void) {
         char del_path[300];
         int sys, ok = 0, rx, ry, rw, a;
         join(del_path, sizeof(del_path), cwd, list[selected].name);
-        sys = del_need_pw || !strncmp(del_path, "/apps/", 6) || !strncmp(del_path, "/system/", 8);
+        sys = del_need_pw || c_is_system_path(del_path);
         snprintf(t, sizeof(t), "Delete “%s”?", list[selected].name);
         a = c_ask_room(&win, &ui, t, list[selected].folder ? "Deletes the folder and everything in it." : "This cannot be undone.",
                        "Delete", 0, sys ? 90 : 0, &rx, &ry, &rw);

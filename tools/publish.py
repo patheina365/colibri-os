@@ -13,7 +13,7 @@ One hit stops it.
 """
 import io, json, pathlib, re, shutil, subprocess, sys, tarfile, zipfile
 
-from release import OFFICE, release_notes
+from release import EXTRA, release_notes
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPO = "colibri-os"
@@ -39,7 +39,7 @@ def main():
     tag = f"v{v}"
     source = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=ROOT, check=True, capture_output=True).stdout
     desktop = ROOT / f"releases.nosync/build-{v}/output/USB-Stick/COLIBRI/DESKTOP"
-    downloads = [ROOT / f"releases.nosync/Colibri-{v}.zip"] + [desktop / n for n in OFFICE]
+    downloads = [ROOT / f"releases.nosync/Colibri-{v}.zip"] + [desktop / n for n in EXTRA]
 
     words = [out("git", "config", "user.email"), out("git", "config", "user.name"), str(pathlib.Path.home())]
     hits = []

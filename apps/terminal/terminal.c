@@ -204,13 +204,9 @@ static int exists(const char *p) { struct stat s; return stat(p, &s) == 0; }
 /* "taskbar.app" or "Taskbar" that is not there as written: the app folder
    "taskbar" -- but only in the folder meant (the current one), never anywhere else */
 
-static int is_system_part(const char *p) {
-    return !strncmp(p, "/apps/", 6) || !strncmp(p, "/system/", 8) || !strcmp(p, "/apps") || !strcmp(p, "/system");
-}
-
 /* sudo rule: changing a part of the system needs sudo, everything else does not */
 static int needs_sudo(const char *who, const char *p, const char *arg) {
-    if (!is_system_part(p) || in_sudo) return 0;
+    if (!c_is_system_path(p) || in_sudo) return 0;
     out(COL_ERROR, "%s: %s is part of the system -- use sudo %s %s", who, p, who, arg);
     return 1;
 }
@@ -321,6 +317,9 @@ static void b_help(void) {
     out(COL_TEXT, "  settings [get|set|delete] [key] [value]   the settings store");
     out(COL_YELLOW, "Network:");
     out(COL_TEXT, "  wifi scan / wifi connect NAME   WiFi: find networks, join one");
+    out(COL_TEXT, "  ssh user@address      sign in to another computer (ssh alone: the saved ones, and how)");
+    out(COL_TEXT, "  scp file name:        copy a file there; scp name:file copies one here");
+    out(COL_TEXT, "  remote                let other computers sign in here: on, off, code, remove");
     out(COL_TEXT, "  nslookup name         the address behind a name");
     out(COL_TEXT, "  traceroute name       every router on the way there");
     out(COL_TEXT, "  curl http://...       fetch a web page as text (no https yet; -O saves it)");
@@ -1395,12 +1394,25 @@ static int sudo_program(const char *line) {
 
 static int job_pids[6], job_n, job_in = -1, job_out = -1, job_err = -1, job_running, job_keyboard, job_echo = 1;
 static char job_part[2][1024];          /* a line not finished yet: [0] stdout, [1] stderr (e.g. "Password: ") */
-static int job_plen[2];
+static int job_plen[2], job_cr[2];
+static CTerm *screen;                   /* the program wants every key (ssh, nano over there): the whole window is its screen */
 static int job_skip_nl[2];              /* after a hidden password: the program's own "\n" is not a new line */
 static char *job_feed;                  /* bytes for stdin from a built-in command before it ("history | grep x") */
 static int job_feed_len, job_feed_pos;
 static void draw(void);
 static void key(int t, int mods);
+
+/* a prompt without its colour codes */
+static void plain(const char *t, char *out, int max) {
+    int k = 0;
+    while (*t && k < max - 1) {
+        if (*t == 27) {
+            if (*++t == '[') for (t++; *t && (*t < 0x40 || *t > 0x7e); t++) ;
+            if (*t) t++;
+        } else out[k++] = *t++;
+    }
+    out[k] = 0;
+}
 
 /* one finished line from the program: colours from "\033[..m" codes */
 static void job_line(const char *t, int is_err) {
@@ -1437,7 +1449,8 @@ static void job_bytes(const char *b, int n, int is_err) {
     char *part = job_part[is_err];
     int *pl = &job_plen[is_err];
     for (int i = 0; i < n; i++) {
-        if (b[i] == '\r') continue;
+        if (b[i] == '\r') { job_cr[is_err] = 1; continue; }
+        if (job_cr[is_err]) { job_cr[is_err] = 0; if (b[i] != '\n') *pl = 0; }      /* ("\\r12 %": the line begins again) */
         if (job_skip_nl[is_err]) { job_skip_nl[is_err] = 0; if (b[i] == '\n' && !*pl) continue; }
         if (b[i] == '\n' || *pl >= (int)sizeof(job_part[0]) - 1) {
             part[*pl] = 0;
@@ -1452,6 +1465,7 @@ static void job_bytes(const char *b, int n, int is_err) {
 
 static void job_winsize(void) {
     struct winsize w;
+    if (screen) c_term_resize(screen, (win.w - 2 * MARGIN) / cw, (win.h - 2 * MARGIN) / lh);
     w.ws_row = (unsigned short)((win.h - 2 * MARGIN) / lh);
     w.ws_col = (unsigned short)((win.w - 2 * MARGIN) / cw);
     w.ws_xpixel = w.ws_ypixel = 0;
@@ -1462,6 +1476,19 @@ static void job_winsize(void) {
 
 static void job_stop(void) {
     for (int i = 0; i < job_n; i++) if (job_pids[i] > 0) c_kill(job_pids[i]);
+}
+
+/* its screen begins or is over: then what it showed stays, like any other output */
+static void job_screen(int on) {
+    if (on && !screen) screen = c_term_new((win.w - 2 * MARGIN) / cw, (win.h - 2 * MARGIN) / lh);
+    else if (!on && screen) {
+        char t[1024];
+        int n = c_term_lines(screen);
+        for (int i = 0; i < n; i++) { c_term_line(screen, i, t, sizeof(t)); add_line(COL_TEXT, t); }
+        c_term_free(screen);
+        screen = 0;
+        scroll = 0;
+    }
 }
 
 /* a key while a command runs: Enter hands the typed line to it */
@@ -1478,7 +1505,8 @@ static void job_key(int t, int mods) {
     if (t == K_ENTER) {
         char shown[1200];
         int is_err = job_plen[1] > 0;
-        snprintf(shown, sizeof(shown), "%s%s", job_part[is_err], job_echo ? input : "");
+        plain(job_part[is_err], shown, sizeof(shown) - sizeof(input));
+        if (job_echo) strcat(shown, input);
         add_line(COL_TEXT, shown);
         job_plen[is_err] = 0;
         job_part[is_err][0] = 0;
@@ -1554,7 +1582,8 @@ static void job_run(char ***avs, int *acs, int n, int out_file) {
             int *fd = k ? &job_err : &job_out;
             if (*fd < 0) continue;
             n2 = (int)read(*fd, buf, sizeof(buf));
-            if (n2 > 0) { job_bytes(buf, n2, k); busy = 1; }
+            if (n2 > 0 && job_keyboard && job_in >= 0) job_screen(c_term_raw(job_in));      /* (asked after reading: it switched before it wrote) */
+            if (n2 > 0) { if (screen) c_term_feed(screen, buf, n2); else job_bytes(buf, n2, k); busy = 1; }
             else if (n2 == 0) { close(*fd); *fd = -1; }
         }
         if (job_feed && job_in >= 0) {                  /* hand over the lines from before */
@@ -1582,17 +1611,21 @@ static void job_run(char ***avs, int *acs, int n, int out_file) {
         if (job_in >= 0 && job_keyboard) {
             struct termios t;
             job_echo = tcgetattr(job_in, &t) < 0 || (t.c_lflag & ECHO);
+            job_screen(c_term_raw(job_in));
+            if (screen && (n2 = c_term_take(screen, buf, sizeof(buf))) > 0) { write(job_in, buf, n2); busy = 1; }
         }
         while (c_event(&e, busy ? 0 : 15)) {
             if (e.type == EV_CLOSE) { job_stop(); exit(0); }
             if (e.type == EV_RESIZE) { c_window_resize(&win, e.x, e.y); job_winsize(); }
+            busy = 1;
+            if (screen) { c_term_event(screen, &e, MARGIN, MARGIN); continue; }
             if (e.type == EV_KEY) job_key(e.key, e.mods);
             if (e.type == EV_WHEEL) scroll += e.wheel * 3;
-            busy = 1;
         }
         draw();
         c_present(&win);
     }
+    job_screen(0);
     for (int k = 0; k < 2; k++) if (job_plen[k]) { job_part[k][job_plen[k]] = 0; job_line(job_part[k], k); job_plen[k] = 0; }
     if (job_in >= 0) { close(job_in); job_in = -1; }
     if (job_feed) { free(job_feed); job_feed = 0; }
@@ -1863,7 +1896,7 @@ static void run_one(char *line) {
         FILE *d;
         resolve(redir, f, sizeof(f));
         if (is_dir(f)) out(COL_ERROR, "%s is a folder -- give a file name, e.g. %s/list.txt", redir, redir);
-        else if (is_system_part(f) && !in_sudo) out(COL_ERROR, "%s is part of the system -- use sudo", f);
+        else if (c_is_system_path(f) && !in_sudo) out(COL_ERROR, "%s is part of the system -- use sudo", f);
         else if (!(d = fopen(f, append ? "a" : "w"))) out(COL_ERROR, "cannot write %s", redir);
         else {
             for (int i = 0; i < cap_n; i++) fprintf(d, "%s\n", cap[i]);
@@ -2003,13 +2036,14 @@ static void draw(void) {
     else if (pw_mode == PW_CONFIRM) snprintf(prompt, sizeof(prompt), "Sure? (y/n): ");
     else if (pw_mode == PW_RESET) snprintf(prompt, sizeof(prompt), "Type RESET to erase everything of yours: ");
     else if (pw_mode == PW_WIFI) snprintf(prompt, sizeof(prompt), "WiFi password for %s: ", wifi_name);
-    else if (job_running) snprintf(prompt, sizeof(prompt), "%s", job_part[job_plen[1] > 0]);   /* what the program asks */
+    else if (job_running) plain(job_part[job_plen[1] > 0], prompt, sizeof(prompt));   /* what the program asks */
     else snprintf(prompt, sizeof(prompt), "%s $ ", cwd);
     pl = c_utf8_count(prompt, -1);
     el = c_utf8_count(input, -1);
     input_rows = (pl + el) / cols + 1;
 
     c_fill(&win, 0, 0, win.w, win.h, bg);
+    if (screen) { c_term_draw(screen, &win, MARGIN, MARGIN, COL_TEXT, bg, 1); return; }
 
     /* bottom to top: first the input, then the output */
     for (i = 0; i < count; i++) { int n = c_utf8_count(lines[i].t, -1); total += n ? (n + cols - 1) / cols : 1; }

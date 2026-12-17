@@ -267,7 +267,7 @@ def build_commands(sdk):
     os.makedirs(dst, exist_ok=True)
     common = os.path.join(obj_dir, "common.o")
     run(APP_FLAGS + ["-I" + src, "-c", "-o", common, os.path.join(src, "common.c")])
-    aliases = {"rm": ["rmdir"], "cp": ["mv"], "head": ["tail"], "true": ["false"], "ls": ["dir"]}
+    aliases = {"rm": ["rmdir"], "cp": ["mv"], "head": ["tail"], "true": ["false"], "ls": ["dir"], "ssh": ["scp", "ssh-copy-id"]}
     crypto = []                                         # only for the SSH programs (bin/sshproto.h)
     for f in ("monocypher.c", "monocypher-ed25519.c", "sha256.c"):
         o = os.path.join(obj_dir, f[:-2] + ".o")

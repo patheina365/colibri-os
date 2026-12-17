@@ -788,12 +788,13 @@ static void remote_list(int y) {
     if (!f) return;
     if (c_whoami(me, sizeof(me)) != 0) me[0] = 0;
     ml = strlen(me);
-    while (n < 32 && fgets(lines[n], sizeof(lines[0]), f))          /* "user<tab>ssh-ed25519 KEY note" */
-        if (!strncmp(lines[n], me, ml) && lines[n][ml] == '\t' && strlen(lines[n]) > ml + 13) {
-            lines[n][strcspn(lines[n], "\r\n")] = 0;
-            memmove(lines[n], lines[n] + ml + 13, strlen(lines[n] + ml + 13) + 1);
-            n++;
-        }
+    while (n < 32 && fgets(lines[n], sizeof(lines[0]), f)) {        /* (a line: see C_SSH_LIST_FILE) */
+        char *key = lines[n] + ml + 1 + C_SSH_TYPE_LEN;
+        if (strncmp(lines[n], me, ml) || lines[n][ml] != '\t' || strncmp(lines[n] + ml + 1, C_SSH_KEY_TYPE, C_SSH_TYPE_LEN)) continue;
+        memmove(lines[n], key, strlen(key) + 1);
+        lines[n][strcspn(lines[n], "\r\n")] = 0;
+        n++;
+    }
     fclose(f);
     if (!n) return;
     show = (win.h - 16 - y - 30) / C_ROW_H;

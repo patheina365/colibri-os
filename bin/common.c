@@ -49,10 +49,6 @@ void fail_missing(const char *name) {
     else fail("%s: does not exist", name);
 }
 
-int is_system_path(const char *p) {
-    return !strncmp(p, "/apps/", 6) || !strncmp(p, "/system/", 8) || !strcmp(p, "/apps") || !strcmp(p, "/system");
-}
-
 long now_s(void) { return (long)(c_millis() / 1000); }
 int have_sudo(void) { return c_sudo(0, 0) == 0; }
 

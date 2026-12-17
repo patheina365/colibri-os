@@ -1209,6 +1209,18 @@ void c_app_title(const char *app, char *out, int max) {
     fclose(f);
 }
 
+/* The same rule as the kernel's path_system (kernel/process.c), which has the last word:
+   this is for asking for the password before trying. */
+int c_is_system_path(const char *path) {
+    static const char *const places[] = {"/system", "/apps", "/drivers", "/users"};
+    for (int i = 0; i < 4; i++) {
+        size_t l = strlen(places[i]);
+        if (strncasecmp(path, places[i], l) || (path[l] && path[l] != '/')) continue;
+        return i < 3 || !path[l] || !strchr(path + l + 1, '/');      /* /users and /users/name, not what is in it */
+    }
+    return 0;
+}
+
 void c_shown_name(const char *file, char *out, int max) {
     snprintf(out, (size_t)max, "%s", file);
     if (c_ends_with(out, C_SHORTCUT) && strlen(out) > strlen(C_SHORTCUT)) out[strlen(out) - strlen(C_SHORTCUT)] = 0;

@@ -353,7 +353,10 @@ typedef struct {
 
 /* signing in from another computer (SYS_SSH) */
 #define C_SSH_KEY_FILE   "/system/ssh/host.key"          /* this PC's own key: only the service reads it */
-#define C_SSH_LIST_FILE  "/system/ssh/allowed.txt"       /* who may sign in: lines "user<tab>ssh-ed25519 KEY note"; only the service writes it */
+#define C_SSH_LIST_FILE  "/system/ssh/allowed.txt"       /* who may sign in: lines "user<tab>" C_SSH_KEY_TYPE "KEY note"; only the service writes it */
+#define C_SSH_KEY_TYPE   "ssh-ed25519 "                  /* how a key's line starts (with the space) */
+#define C_SSH_TYPE_LEN   ((int)sizeof(C_SSH_KEY_TYPE) - 1)
+#define C_SSH_USER_KEY   "/documents/.ssh/id_ed25519"    /* the person's own secret key: only ssh and ssh-keygen read it (kernel/process.c) */
 #define C_SSH_PRINT_FILE "/system/ssh/fingerprint.txt"   /* ... and what others see of it */
 enum { C_SSH_INFO,              /* (CSsh *) */
        C_SSH_ON, C_SSH_OFF,     /* on needs sudo, off does not */

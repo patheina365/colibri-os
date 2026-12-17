@@ -13,7 +13,7 @@ medium, small changes. Ten small ones make a medium one.
 2. saves only VERSION, base.h and CHANGELOG.md, then builds a clean copy of what is saved
    in releases.nosync/build-<version> (other sessions' half-done work stays out)
 3. zips the finished stick contents (system only) to releases.nosync/Colibri-<version>.zip;
-   the office apps (PowerBird, PageBird, CountBird) go up as their own files
+   the apps to install (PowerBird, PageBird, CountBird, SSH) go up as their own files
 4. makes a git commit and a tag v<version>
 5. pushes to GitHub (the repository this folder belongs to) and puts the ZIP up as a release
 
@@ -23,9 +23,9 @@ tools/publish.py then puts the finished version into the public repository.
 import json, pathlib, re, shutil, subprocess, sys, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-# The stick gets only the system. The office apps are their own downloads
+# The stick gets only the system. These apps are their own downloads
 # (attached to the release); test packages (testvirus, crashtest) stay out.
-OFFICE = ("POWERBIRD.COLIBRI", "PAGEBIRD.COLIBRI", "COUNTBIRD.COLIBRI")
+EXTRA = ("POWERBIRD.COLIBRI", "PAGEBIRD.COLIBRI", "COUNTBIRD.COLIBRI", "SSH.COLIBRI")
 
 
 def run(*cmd):
@@ -107,14 +107,14 @@ def main():
             if "FIRMWARE" in [x.upper() for x in f.relative_to(stick).parts[:-1]]:
                 continue        # Nvidia's firmware: their licence, never in a public release
             if f.parent.name.upper() == "DESKTOP" and f.parent.parent.name.upper() == "COLIBRI":
-                if f.name.upper() in OFFICE:
+                if f.name.upper() in EXTRA:
                     extras.append(str(f))
                 continue
             z.write(f, f.relative_to(stick))
     with zipfile.ZipFile(zpath) as z:
         if any("/FIRMWARE/" in n.upper() for n in z.namelist()):
             sys.exit("Nvidia firmware ended up in the ZIP -- stopping before anything is published")
-    print("stick contents:", zpath, "+", len(extras), "office apps")
+    print("stick contents:", zpath, "+", len(extras), "apps to install")
 
     run("git", "tag", "-a", f"v{v}", "-m", f"Colibri {v}")
     run("git", "push", "-q", "origin", "main", f"v{v}")

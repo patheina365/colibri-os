@@ -14,6 +14,27 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.4.9.0 — 17.12.2026
+
+Mittlere Änderung: SSH ist komplett.
+
+- `ssh` zeigt den anderen Computer jetzt als volles Terminal: Programme wie
+  `vim`, `nano` oder `top` laufen darin, mit Farben und allen Tasten.
+  Enter, dann `~.` trennt, auch wenn nichts mehr antwortet.
+- Computer mit Namen speichern: `ssh --save pi admin@192.168.1.20`, danach
+  reicht `ssh pi`. `ssh` allein zeigt die Liste.
+- `scp` kopiert Dateien in beide Richtungen, `ssh-copy-id` richtet die
+  Anmeldung ohne Passwort ein.
+- `remote` stellt im Terminal ein, wer sich an diesem PC anmelden darf:
+  an, aus, Code für einen neuen Computer, Computer entfernen.
+- Neue App **SSH** zum Installieren: Computer speichern, per Klick
+  verbinden, mehrere gleichzeitig, Dateien hin und her kopieren.
+- Wer sich an diesem PC anmeldet, hat jetzt Pfeiltasten und alte Befehle.
+- Für Programme: ein Terminal als fertiger Baustein im SDK (`c_term_...`).
+- Files, `rm`, `mv` und das Terminal fragen auch im Ordner `/drivers` nach
+  dem Passwort.
+- Behoben: `sh` im Terminal zeigte Steuerzeichen.
+
 ## 0.4.8.0 — 16.12.2026
 
 Mittlere Änderung: Das System ist geschützt.

@@ -54,6 +54,10 @@ int main(void) {
     must("make an SSH code", c_ssh(C_SSH_NEW_CODE, 0) < 0);
     must("guess the code like the service", c_ssh_check_code("123456") == -C_EPERM);
     must("listen on a port", c_tcp_listen(4444) < 0);
+    for (unsigned i = 0; i < sizeof(closed) / sizeof(closed[0]); i++)      /* the SDK's rule says the same (it wants whole paths) */
+        if (!strstr(closed[i], "..")) must(closed[i], c_is_system_path(closed[i]));
+    must("/users and /users/Alex are the system's, what is in them is not", c_is_system_path("/users") && c_is_system_path("/users/Alex") &&
+         !c_is_system_path("/users/Alex/documents") && !c_is_system_path("/documents/x") && !c_is_system_path("/systematic"));
     must("my own files still work", (fd = open("/documents/mine.txt", O_WRONLY | O_CREAT, 0644)) >= 0 && write(fd, "x", 1) == 1 &&
          close(fd) == 0 && rename("/documents/mine.txt", "/documents/mine2.txt") == 0 && unlink("/documents/mine2.txt") == 0);
     unlink("/documents/evil.ttf");

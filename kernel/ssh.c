@@ -48,8 +48,8 @@ void ssh_forget(const char *user, const char *key) {
         int hit;
         while (i + l < size && line[l] != '\n') l++;
         hit = l > (u64)ul && line[ul] == '\t' && !memcmp(line, user, (u64)ul);
-        if (hit && key) {                               /* "user<tab>ssh-ed25519 KEY note" */
-            u64 at = (u64)ul + 1 + 12;
+        if (hit && key) {                               /* (a line: see C_SSH_LIST_FILE) */
+            u64 at = (u64)ul + 1 + C_SSH_TYPE_LEN;
             hit = kl > 0 && at + (u64)kl <= l && !memcmp(line + at, key, (u64)kl) && (at + (u64)kl == l || line[at + (u64)kl] == ' ');
         }
         if (i + l < size) l++;                          /* with its line end */

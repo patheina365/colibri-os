@@ -47,7 +47,7 @@ KEYS = {" ": "spc", "\n": "ret", ".": "dot", ",": "comma", "-": "slash", "z": "y
         '"': "shift-2", ":": "shift-dot", ";": "shift-comma", "+": "bracket_right",
         "*": "shift-bracket_right", "=": "shift-0", "_": "shift-slash", "(": "shift-8",
         ")": "shift-9", "!": "shift-1", "?": "shift-minus", "%": "shift-5", "&": "shift-6",
-        "#": "backslash", "'": "shift-backslash", "|": "alt_r-less"}
+        "#": "backslash", "'": "shift-backslash", "|": "alt_r-less", "@": "alt_r-q", "~": "alt_r-bracket_right"}
 
 
 def key_for(c):

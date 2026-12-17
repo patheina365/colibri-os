@@ -32,6 +32,7 @@ enum {
     SSH_MSG_KEXINIT = 20, SSH_MSG_NEWKEYS = 21, SSH_MSG_KEX_ECDH_INIT = 30, SSH_MSG_KEX_ECDH_REPLY = 31,
     SSH_MSG_USERAUTH_REQUEST = 50, SSH_MSG_USERAUTH_FAILURE = 51, SSH_MSG_USERAUTH_SUCCESS = 52,
     SSH_MSG_USERAUTH_BANNER = 53, SSH_MSG_USERAUTH_PK_OK = 60,
+    SSH_MSG_USERAUTH_INFO_REQUEST = 60, SSH_MSG_USERAUTH_INFO_RESPONSE = 61,       /* (60 again: it depends on the method) */
     SSH_MSG_GLOBAL_REQUEST = 80, SSH_MSG_REQUEST_SUCCESS = 81, SSH_MSG_REQUEST_FAILURE = 82,
     SSH_MSG_CHANNEL_OPEN = 90, SSH_MSG_CHANNEL_OPEN_CONFIRMATION = 91, SSH_MSG_CHANNEL_OPEN_FAILURE = 92,
     SSH_MSG_CHANNEL_WINDOW_ADJUST = 93, SSH_MSG_CHANNEL_DATA = 94, SSH_MSG_CHANNEL_EXTENDED_DATA = 95,
@@ -45,7 +46,7 @@ enum {
 #define SSH_WINDOW    (1u << 20)          /* how much the other side may send before we say "more" */
 /* the person's own folder for it */
 #define SSH_DIR       "/documents/.ssh"
-#define SSH_ID        SSH_DIR "/id_ed25519"          /* their key (secret), and .pub */
+#define SSH_ID        C_SSH_USER_KEY                 /* their key (secret), and .pub (in SSH_DIR) */
 #define SSH_KNOWN     SSH_DIR "/known_hosts"         /* keys of computers they signed in to */
 #define SSH_OUT_MAX   (256 * 1024)                   /* server: what may wait to be sent */
 
@@ -164,8 +165,8 @@ static int ssh_parse_pub_line(const char *line, uint8_t pub[32]) {
     uint8_t blob[128];
     int n;
     while (*line == ' ' || *line == '\t') line++;
-    if (strncmp(line, "ssh-ed25519 ", 12)) return 0;
-    line += 12;
+    if (strncmp(line, C_SSH_KEY_TYPE, C_SSH_TYPE_LEN)) return 0;
+    line += C_SSH_TYPE_LEN;
     while (*line == ' ') line++;
     n = b64_decode(line, blob, sizeof(blob));
     return n > 0 && ssh_blob_key(blob, n, pub);
@@ -174,7 +175,13 @@ static void ssh_pub_line(const uint8_t pub[32], const char *comment, char *out, 
     uint8_t blob[64];
     char b[100];
     b64_encode(blob, ssh_key_blob(pub, blob), b);
-    snprintf(out, (size_t)max, "ssh-ed25519 %s%s%s", b, comment && *comment ? " " : "", comment ? comment : "");
+    snprintf(out, (size_t)max, C_SSH_KEY_TYPE "%s%s%s", b, comment && *comment ? " " : "", comment ? comment : "");
+}
+
+/* how known_hosts names a computer */
+static void ssh_known_name(const char *host, int port, char *out, int max) {
+    if (port == 22) snprintf(out, (size_t)max, "%s", host);
+    else snprintf(out, (size_t)max, "[%s]:%d", host, port);
 }
 
 /* A private key file of ours: "colibri-ssh-key 1" and the 32-byte seed in hex.

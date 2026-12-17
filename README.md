@@ -15,7 +15,8 @@ drives; "Replace ..." erases what is named there.
 - **Windows and desktop:** dock, menu bar, notifications, light and dark look, glass look
 - **Apps:** Files, Text Editor, Terminal, Settings, Calculator, Birdwatcher (programs and
   sensors), PlayBird (game menu) and a Browser of its own with HTML, CSS and some JavaScript
-- **Office apps**, as separate downloads: PowerBird (slides), PageBird (text), CountBird (tables)
+- **More apps**, as separate downloads: PowerBird (slides), PageBird (text), CountBird (tables) and SSH
+  (other computers in a window, several at once)
 - **Several users**, each with their own files, rights and password; the system itself
   (`/system`, `/apps`, `/drivers`) changes only with `sudo`
 - **All processor cores**, separate memory for every program; a program that crashes ends alone
@@ -23,8 +24,9 @@ drives; "Replace ..." erases what is named there.
 - **Updates** from a USB stick, without losing accounts, files or settings
 - **Network:** cable and Wi-Fi (Intel AX210)
 - **Linux programs:** some run unchanged, for example Java 21 (see [docs/SYSTEM-LAYER.md](docs/SYSTEM-LAYER.md))
-- **Remote login** over SSH, off from the start: only with a key, a new computer is added with a code from
-  Settings; the commands `ssh` and `ssh-keygen` for signing in elsewhere
+- **Remote login** over SSH, off from the start: only with a key, a new computer is added with a code
+  (Settings, or `remote` in the Terminal). The other way round: `ssh`, `scp`, `ssh-copy-id` and `ssh-keygen`,
+  with a full terminal, so `vim` or `top` over there work
 - **Emergency console** (F8) that can repair the system after a crash
 
 **Not there yet:** sound, graphics acceleration (the Nvidia driver can only start the
@@ -39,7 +41,7 @@ You need a PC with UEFI and an Intel or AMD 64-bit processor, and an **empty** U
    `COLIBRI` are at the top.
 3. Switch off "Secure Boot" in the PC's firmware settings, then pick the stick in its boot menu.
 
-To install an office app, copy its `.COLIBRI` file into the folder `COLIBRI/DESKTOP` on the
+To install one of the other apps, copy its `.COLIBRI` file into the folder `COLIBRI/DESKTOP` on the
 stick (create it if needed).
 
 If a PC restarts again and again while Colibri starts, put an empty file

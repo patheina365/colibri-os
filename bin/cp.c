@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
     }
     if (move) {
         if (rename(a, b) == 0) return 0;                /* the fast way: only the name changes */
-        if (errno == EPERM) { fail("%s is part of the system -- use sudo mv", is_system_path(a) ? a : b); return 1; }
+        if (errno == EPERM) { fail("%s is part of the system -- use sudo mv", c_is_system_path(a) ? a : b); return 1; }
         if (errno != EEXIST) { fail("failed"); return 1; }
         fail("%s already exists", dst);
         return 1;

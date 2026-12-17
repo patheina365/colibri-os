@@ -45,7 +45,7 @@ typedef struct {
     uint32_t peer_window, peer_max, my_used;
     int pid, fd_in, fd_out, fd_err, out_done, err_done, exited, code, closing;
     uint8_t *wait; int wait_n, in_end;          /* for the program, not taken by it yet; then: no more comes */
-    char line[1024]; int line_n, esc;
+    CLineEdit edit;                             /* with a terminal: the line being typed */
 } Conn;
 
 static Conn conns[MAX_CONN];
@@ -141,12 +141,12 @@ static void send_data(Conn *c, int ext, const uint8_t *p, int n) {
     ssh_send(c->s, &o);
     c->peer_window -= (uint32_t)n;
 }
-/* shows what was typed -- not while a program asks for a password (it switched ECHO off) */
-static void echo(Conn *c, const uint8_t *p, int n) {
+/* may what is typed be seen? Not while a program asks for a password (it switched ECHO off) */
+static int echo_on(Conn *c) {
     struct termios t;
-    if (tcgetattr(c->fd_in, &t) == 0 && !(t.c_lflag & ECHO)) return;
-    send_data(c, 0, p, n);
+    return tcgetattr(c->fd_in, &t) < 0 || (t.c_lflag & ECHO);
 }
+static void show(void *who, const char *t, int n) { if (n > 0) send_data(who, 0, (const uint8_t *)t, n); }
 static void say(Conn *c, const char *t) { send_data(c, 0, (const uint8_t *)t, (int)strlen(t)); }
 
 static void give_window(Conn *c, int n) {           /* so much more may come */
@@ -180,30 +180,16 @@ static void typed(Conn *c, const uint8_t *p, int n) {
         c->wait_n += n;
         return;
     }
-    for (int i = 0; i < n; i++) {
-        uint8_t ch = p[i];
-        if (c->esc) { if (c->esc == 1 && ch == '[') c->esc = 2; else if (c->esc == 1 || (ch >= 0x40 && ch <= 0x7e)) c->esc = 0; continue; }
-        if (ch == 0x1b) { c->esc = 1; continue; }                        /* arrow keys and such: not yet */
-        if (ch == '\r' || ch == '\n') {
-            echo(c, (const uint8_t *)"\r\n", 2);
-            c->line[c->line_n++] = '\n';
-            write(c->fd_in, c->line, (size_t)c->line_n);
-            c->line_n = 0;
-        } else if (ch == 0x7f || ch == 0x08) {
-            if (c->line_n) { c->line_n--; echo(c, (const uint8_t *)"\b \b", 3); }
-        } else if (ch == 0x03) {                                         /* Ctrl+C */
+    if (c_term_raw(c->fd_in)) { write(c->fd_in, p, (size_t)n); return; }     /* (ssh from here to a third computer) */
+    for (int i = 0; i < n && c->fd_in >= 0; i++)
+        switch (c_line_type(&c->edit, p[i], echo_on(c), show, c)) {
+        case C_LINE_READY: write(c->fd_in, c->edit.line, (size_t)c->edit.n); break;
+        case C_LINE_STOP:
             say(c, "^C\r\n");
-            c->line_n = 0;
             if (!stop_running(c)) write(c->fd_in, "\n", 1);              /* nothing running: a new prompt */
-        } else if (ch == 0x04) {                                         /* Ctrl+D on an empty line: the end */
-            if (!c->line_n) { close(c->fd_in); c->fd_in = -1; }
-        } else if (ch == 0x15) {                                         /* Ctrl+U: the line away */
-            while (c->line_n) { c->line_n--; echo(c, (const uint8_t *)"\b \b", 3); }
-        } else if ((ch >= 0x20 || ch == '\t') && c->line_n < (int)sizeof(c->line) - 2) {
-            c->line[c->line_n++] = (char)ch;
-            echo(c, &ch, 1);
+            break;
+        case C_LINE_END: close(c->fd_in); c->fd_in = -1; break;
         }
-    }
 }
 
 /* the program's output -> the other side, as far as its window allows */
@@ -220,7 +206,8 @@ static void pump(Conn *c, int *fd, int *done, int ext) {
     if (n < 0) return;                                  /* nothing now */
     if (c->pty) {
         int m = 0;
-        for (int i = 0; i < n; i++) { if (buf[i] == '\n') crlf[m++] = '\r'; crlf[m++] = buf[i]; }
+        int raw = c_term_raw(c->fd_in);              /* (then it says itself where the line begins) */
+        for (int i = 0; i < n; i++) { if (buf[i] == '\n' && !raw) crlf[m++] = '\r'; crlf[m++] = buf[i]; }
         send_data(c, ext, crlf, m);
     } else send_data(c, ext, buf, n);
 }

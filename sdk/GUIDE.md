@@ -529,6 +529,9 @@ For smooth movement, `c_ease(t)` turns 0 ... 1 into a soft start and stop.
 - `c_hardware(list, max)`: every device in the PC, its maker and its driver
 - `c_size_text(out, max, bytes)`: "1.4 MB"
 - `c_crc32(data, n)`: the zip/PNG checksum
+- `c_term_new`, `c_term_start`, `c_term_run`, `c_term_event`, `c_term_draw`: a terminal in your
+  window, with a program in it (`apps/ssh/ssh.c` is a small example)
+- `c_ssh_hosts(list, max)`: the computers saved for `ssh`
 
 ---
 
