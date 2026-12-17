@@ -38,13 +38,13 @@ card so far), Windows programs.
 
 You need a PC with UEFI and an Intel or AMD 64-bit processor, and an **empty** USB stick.
 
-1. Download `Colibri-<version>.zip` from the [releases](../../releases/latest).
-2. Format the stick as FAT32 and unpack the ZIP onto it, so that the folders `EFI` and
-   `COLIBRI` are at the top.
+1. Download **[the stick folder](../../archive/refs/heads/stick.zip)** (always the newest version; to look
+   at it first: the branch [stick](../../tree/stick)).
+2. Format the stick as FAT32 and copy the two folders `EFI` and `COLIBRI` from the ZIP onto it, at the top.
 3. Switch off "Secure Boot" in the PC's firmware settings, then pick the stick in its boot menu.
 
-To install one of the other apps, copy its `.COLIBRI` file into the folder `COLIBRI/DESKTOP` on the
-stick (create it if needed).
+The other apps lie on Colibri's desktop then: a double click installs them. Single versions and single
+apps are in the [releases](../../releases); an app's `.COLIBRI` file goes into `COLIBRI/DESKTOP` on the stick.
 
 If a PC restarts again and again while Colibri starts, put an empty file
 `COLIBRI/SYSTEM/onecore.txt` on the stick: Colibri then uses one processor core only. The log
