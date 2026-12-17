@@ -658,6 +658,30 @@ static int draw_battery(int x) {
 }
 
 /* --- Top bar -------------------------------------------------------------- */
+/* someone sees the screen (a film is made, it is streamed): a red sign and for how long; a click ends it */
+static int seen;                                        /* (then the clock there has to move: main) */
+static int draw_captures(int right) {
+    CCaptureUse u[C_CAPTURES];
+    char t[80];
+    int n = c_captures(u);
+    seen = 0;
+    for (int i = 0; i < n; i++) {
+        int w, hover;
+        if (u[i].state != C_CAPTURE_ON) continue;
+        seen = 1;
+        snprintf(t, sizeof(t), "%s  %d:%02d", strcmp(u[i].program, "capture") ? u[i].program : "Recording", u[i].seconds / 60, u[i].seconds % 60);
+        w = c_text_width(t, C_FONT_BOLD) + 40;
+        hover = c_ui_hover(&ui_top, right - w, 0, w, TOP_H);
+        c_round_rect(&top, right - w, 4, w, TOP_H - 8, (TOP_H - 8) / 2, hover ? C_RGB(200, 40, 32) : C_COLOR_BAD);
+        if (hover) c_round_rect(&top, right - w + 10, TOP_H / 2 - 4, 9, 9, 2, C_RGB(255, 255, 255));      /* a click stops it */
+        else c_circle(&top, right - w + 14, TOP_H / 2, 5, C_RGB(255, 255, 255));
+        c_text(&top, right - w + 27, 7, t, C_FONT_BOLD, C_RGB(255, 255, 255));
+        if (hover && ui_top.clicked) c_syscall(SYS_CAPTURE, C_CAP_STOP, u[i].handle, 0, 0, 0);
+        right -= w + 8;
+    }
+    return right;
+}
+
 static void draw_top(void) {
     char t[64];
     time_t now = time(0);
@@ -681,7 +705,8 @@ static void draw_top(void) {
     strftime(t, sizeof(t), "%a %b %d   %H:%M", localtime(&now));
     c_text(&top, top.w - 16 - c_text_width(t, C_FONT_BOLD), 7, t, C_FONT_BOLD, c_theme.text);
     right = draw_battery(top.w - 16 - c_text_width(t, C_FONT_BOLD) - 18);
-    if (wst.card || wnet.state) draw_wifi_icon(right - 22);
+    if (wst.card || wnet.state) { draw_wifi_icon(right - 22); right -= 40; }
+    draw_captures(right);
     if (hover_logo && ui_top.clicked) { drop_close(); menu_toggle(); }
 }
 
@@ -1113,7 +1138,7 @@ int main(void) {
             if (e.type == EV_REDRAW) apps_reload();
         }
         if (now_ms() - wifi_polled >= (wifi_open || join_name[0] ? 1000u : 3000u)) wifi_new = wifi_poll() | battery_poll();
-        if (!got && !wifi_new && tm->tm_min == last_minute && !animating) continue;   /* nothing new: no redraw */
+        if (!got && !wifi_new && tm->tm_min == last_minute && !animating && !seen) continue;   /* nothing new: no redraw */
         last_minute = tm->tm_min;
         redraw_all();
     }

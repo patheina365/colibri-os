@@ -28,6 +28,7 @@ int getc(FILE *);
 int getchar(void);
 int ungetc(int, FILE *);
 char *fgets(char *, int, FILE *);
+int fileno(FILE *);
 FILE *fopen(const char *, const char *);
 int fclose(FILE *);
 size_t fread(void *, size_t, size_t, FILE *);

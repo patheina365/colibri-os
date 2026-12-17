@@ -937,6 +937,7 @@ void process_kill(int pid, const char *reason) {
     p->state = PS_DEAD;
     net_process_gone(pid);
     windows_remove_process(pid);
+    capture_process_gone(pid);
     kernel_wake();
 }
 
@@ -1532,6 +1533,22 @@ Frame *syscall_dispatch(Frame *f) {
         ret = dnd_get(current->pid, (int *)a, (char *)b, (int)c);
         break;
     case SYS_DRAG_ACCEPT: ret = dnd_accept(current->pid, (int)a); break;
+    case SYS_CAPTURE: {                                 /* seeing the screen (capture.c) */
+        char text[64] = "";
+        int bar = is_core_program(current, "capture"), core = path_starts(current->path, "/system/core/");
+        CCapture *c_ = (CCapture *)c;
+        if (a == C_CAP_LIST) { ret = user_ok(c, C_CAPTURES * sizeof(CCaptureUse)) ? capture_list((CCaptureUse *)c) : -C_EFAULT; break; }
+        if (a == C_CAP_ASK && !fetch_string(b, text, sizeof(text))) { ret = -C_EFAULT; break; }
+        if ((a == C_CAP_STATE || a == C_CAP_FRAME || (a == C_CAP_ANSWER && b)) && !user_ok(c, sizeof(CCapture))) { ret = -C_EFAULT; break; }
+        if (a == C_CAP_FRAME) {
+            CCapture now;
+            ret = capture_syscall(current->pid, C_CAP_STATE, (int)b, text, &now, bar, core);
+            if (ret < 0) break;
+            if (ret == C_CAPTURE_ON && !user_ok((u64)c_->pixels, (u64)now.w * now.h * 4)) { ret = -C_EFAULT; break; }
+        }
+        ret = capture_syscall(current->pid, (int)a, (int)b, text, c_, bar, core);
+        break;
+    }
     case SYS_CURSOR: ret = window_cursor_show(current->pid, (int)a); break;
     case SYS_RANDOM:
         if (b > 4096 || (b && !user_ok(a, b))) { ret = -C_EFAULT; break; }

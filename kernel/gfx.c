@@ -600,6 +600,7 @@ static void present_area(int x0, int y0, int x1, int y1) {
 void gfx_present(void) {
     if (gfx_dirty_x1 <= gfx_dirty_x0) return;
     present_area(gfx_dirty_x0, gfx_dirty_y0, gfx_dirty_x1, gfx_dirty_y1);
+    capture_damage(gfx_dirty_x0, gfx_dirty_y0, gfx_dirty_x1, gfx_dirty_y1);
     gfx_dirty_x0 = gfx_dirty_x1 = 0;
 }
 
@@ -784,6 +785,7 @@ void gfx_mask(int x, int y, int w1, int h1, const u8 *a1, int w2, int h2, const 
     else pgfx_mask(x * S, y * S, w1, h1, a1, c);
 }
 void cursor_set(int x, int y) { p_cursor_set(x * S, y * S); }
+int cursor_where(int *x, int *y) { *x = gfx_mouse_x; *y = gfx_mouse_y; return !gfx_cursor_hidden; }
 void cursor_hide(int hidden) {
     hidden = !!hidden;
     if (hidden == gfx_cursor_hidden) return;

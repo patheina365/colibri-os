@@ -278,6 +278,7 @@ int sscanf(const char *s, const char *f, ...) {
 }
 
 /* --- Files --------------------------------------------------------------- */
+int fileno(FILE *d) { return d->fd; }
 FILE *fopen(const char *p, const char *m) {
     int flags = O_RDONLY, fd;
     FILE *d;

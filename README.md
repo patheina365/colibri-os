@@ -24,6 +24,8 @@ drives; "Replace ..." erases what is named there.
 - **Updates** from a USB stick, without losing accounts, files or settings
 - **Network:** cable and Wi-Fi (Intel AX210)
 - **Linux programs:** some run unchanged, for example Java 21 (see [docs/SYSTEM-LAYER.md](docs/SYSTEM-LAYER.md))
+- **Photos and videos of the screen** (Win+I), of all of it or a part; other programs see the screen only
+  after you said yes, and the menu bar shows it
 - **Remote login** over SSH, off from the start: only with a key, a new computer is added with a code
   (Settings, or `remote` in the Terminal). The other way round: `ssh`, `scp`, `ssh-copy-id` and `ssh-keygen`,
   with a full terminal, so `vim` or `top` over there work

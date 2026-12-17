@@ -14,6 +14,23 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.5.0.0 — 17.12.2026
+
+Große Änderung: Fotos und Videos vom Bildschirm.
+
+- **Win + I** öffnet die Aufnahme-Leiste; das Dock macht ihr Platz. Foto oder
+  Video, ganzer Bildschirm oder ein Bereich, den man mit der Maus zieht.
+  Win + I noch einmal oder Esc schließt sie.
+- Fotos (.png) und Videos (.mp4) liegen danach auf dem Schreibtisch. Die
+  Videos laufen überall, auch auf Mac und Handy. Ton gibt es noch nicht.
+- Während einer Aufnahme steht oben ein rotes Zeichen mit der Zeit. Ein Klick
+  darauf beendet sie.
+- Andere Programme dürfen den Bildschirm nur sehen, wenn man es erlaubt. Die
+  Frage kommt jedes Mal, und man wählt, welchen Teil sie sehen. Der
+  Sperrbildschirm ist nie im Bild.
+- Für Programme: Bildschirm aufnehmen, Video (H.264, .mp4), Bilder speichern
+  und Daten packen als fertige Bausteine im SDK.
+
 ## 0.4.9.0 — 17.12.2026
 
 Mittlere Änderung: SSH ist komplett.

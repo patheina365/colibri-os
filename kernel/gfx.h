@@ -62,5 +62,6 @@ void gfx_invalidate_all(void);
 void gfx_pixel_begin(void);     /* crash screen + emergency console: draw small ... */
 void gfx_pixel_end(void);       /* ... then fill the screen with big pixels */
 void cursor_set(int x, int y);
+int cursor_where(int *x, int *y);       /* the mouse in real pixels; 0 = the pointer is hidden */
 void cursor_hide(int hidden);            /* 1: the pointer is not drawn (the mouse still moves it) */
 void cursor_shape(int shape);            /* 0 arrow, 1 left-right, 2 up-down, 3 and 4 diagonal (resizing) */

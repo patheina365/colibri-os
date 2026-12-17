@@ -40,6 +40,7 @@
 #include "chardev.c"
 #include "smp.c"
 #include "compositor.c"
+#include "capture.c"
 #include "guard.c"
 #include "reset.c"
 #include "main.c"

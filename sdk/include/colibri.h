@@ -208,7 +208,44 @@ uint32_t *c_image_decode(const unsigned char *data, size_t len, int *w, int *h, 
 unsigned char *c_inflate_raw(const unsigned char *in, size_t len, size_t *out_len);    /* malloc'd, 0 = broken */
 unsigned char *c_inflate_zlib(const unsigned char *in, size_t len, size_t *out_len);
 unsigned char *c_inflate_gzip(const unsigned char *in, size_t len, size_t *out_len);
+unsigned char *c_deflate_zlib(const unsigned char *in, size_t len, size_t *out_len);    /* packs (for PNG, zip ...); malloc'd */
 uint32_t c_crc32(const void *data, size_t len);     /* the zip/PNG checksum (fast, with a table) */
+
+int c_image_save(const char *path, const uint32_t *pixels, int w, int h);   /* as PNG (without alpha). 0 = ok */
+
+/* --- Seeing the screen: screenshots, recording, streaming ------------------------------
+   Every program may ask. The person decides and picks the part (the system's own question);
+   the menu bar shows it until you end it, and they can end it there any time.
+     int h = c_capture_ask("Streams the screen to your Mac");      (< 0: not possible now)
+     in your loop: CCapture c;
+       if (c_capture_state(h, &c) == C_CAPTURE_ASKING) ... wait;   REFUSED or ENDED: stop
+       ON: pixels = malloc(c.w * c.h * 4), then for every picture
+           n = c_capture_frame(h, &c, pixels, 0);   parts that changed (0 = nothing new), c.changed[]
+     c_capture_end(h);
+   The size stays the same from ON to the end. all = 1 writes the whole picture
+   (the first time anyway). Give it the same pixels every time: it compares with them. */
+int c_capture_ask(const char *what);
+int c_capture_state(int h, CCapture *c);                                      /* -> C_CAPTURE_... */
+int c_capture_frame(int h, CCapture *c, uint32_t *pixels, int all);           /* -> changed parts, < 0 = it has ended */
+void c_capture_end(int h);
+CRect c_capture_mouse(const CCapture *c, uint32_t *pixels);                   /* draws the pointer into a picture (into a copy!); -> where */
+int c_captures(CCaptureUse list[C_CAPTURES]);                                 /* who sees the screen now, or asks for it -> how many */
+
+/* --- Video: pictures to H.264 (every browser, phone and computer plays it) ----------------
+   Made for screens: what did not change costs nothing. One picture at a time, in order. */
+typedef struct CVideo CVideo;
+CVideo *c_video_new(int w, int h, int quality);         /* even sizes up to 4096 x 4096; quality 1..100 (75 is good) */
+/* One picture (w * h pixels). changed: the parts that are new (n = 0: look everywhere). key = 1: it can be
+   shown without the ones before (always so for the first). -> bytes, *data is valid until the next call;
+   Annex B ("00 00 00 01" units, a key picture begins with SPS and PPS) */
+int c_video_frame(CVideo *v, const uint32_t *pixels, const CRect *changed, int n, int key, const uint8_t **data);
+void c_video_quality(CVideo *v, int quality);           /* from the next picture on (a slow line: less) */
+void c_video_free(CVideo *v);
+/* ... and into an .mp4 file. Times in milliseconds, growing; a picture stays until the next one. */
+typedef struct CMovie CMovie;
+CMovie *c_movie_new(const char *path, int w, int h);
+int c_movie_add(CMovie *m, const uint8_t *data, int bytes, int key, uint64_t time_ms);   /* what c_video_frame gave. < 0 = no room */
+int c_movie_end(CMovie *m, uint64_t time_ms);           /* 0 = the file is whole */
 
 /* --- Network (IPv4 over cable). Addresses: a.b.c.d = a<<24 | b<<16 | c<<8 | d --- */
 int c_net_info(CNetInfo *out);

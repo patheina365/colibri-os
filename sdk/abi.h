@@ -117,6 +117,7 @@
 #define SYS_TCP_ACCEPT      592 /* (listen handle, unsigned peer[2]: ip, port) -> connection handle, -C_EAGAIN = nobody now */
 #define SYS_TCP_UNLISTEN    593 /* (listen handle) */
 #define SYS_SSH             590 /* (what = C_SSH_..., CSsh * or code) signing in from another computer (kernel/ssh.c) */
+#define SYS_CAPTURE         594 /* (what = C_CAP_..., handle or text, CCapture *) seeing the screen, after the person allowed it (kernel/capture.c) */
 #define SYS_WINDOW_MIN_SIZE 539 /* (id, width, height): the window is never made smaller than this (0, 0 = the usual) */
 #define SYS_WINDOW_TITLE_COLOR 540
 #define SYS_HARDWARE        551 /* (CHwDevice *list, max) -> count: every device in the PC and its driver (device manager) */
@@ -267,6 +268,7 @@ enum {
     K_DELETE, K_HOME, K_END, K_F1, K_F2, K_F3, K_F4, K_F5, K_F6, K_F7, K_F8, K_F9,
     K_F10, K_F11, K_F12, K_PAGE_UP, K_PAGE_DOWN
 };
+#define K_CAPTURE_BAR 0x1F1 /* sent to the capture bar (window -1): by Win+I (go away again), with MOD_CTRL: a program has a new question */
 #define K_GAME_MENU 0x1F0   /* sent to the game menu by Win+G (window -1): show or hide yourself */
 
 typedef struct {
@@ -449,3 +451,31 @@ typedef struct {
         int reserved_;
     } core[64];
 } CCoreInfo;
+
+/* Seeing the screen (SYS_CAPTURE, kernel/capture.c). Every program may ask; the person at the PC
+   decides each time, and which part of the screen it is. The menu bar shows it as long as it runs.
+   The lock screen is never in the picture. */
+typedef struct { int x, y, w, h; } CRect;
+enum { C_CAP_ASK,               /* (what for: text) -> handle */
+       C_CAP_STATE,             /* (handle, CCapture *) */
+       C_CAP_FRAME,             /* (handle, CCapture *): what changed since the last one -> pixels, changed, n */
+       C_CAP_END,               /* (handle) */
+       C_CAP_ANSWER,            /* (handle, CCapture *: area; w = 0: no) only /system/core/capture, where the person decides;
+                                   handle 0: the bar is closed, this program only goes on recording */
+       C_CAP_LIST,              /* (0, CCaptureUse[C_CAPTURES]) -> how many see the screen now or ask for it */
+       C_CAP_STOP };            /* (handle) the person ends it (menu bar) */
+enum { C_CAPTURE_ASKING, C_CAPTURE_ON, C_CAPTURE_REFUSED, C_CAPTURE_ENDED };
+#define C_CAPTURES      4       /* at the same time, on the whole PC */
+#define C_CAPTURE_RECTS 16
+typedef struct {
+    int state;                  /* C_CAPTURE_... */
+    CRect area;                 /* the part of the screen, in points */
+    int w, h;                   /* its size in real pixels (even numbers) */
+    int paused;                 /* the screen is locked: the picture stands still */
+    int mouse_x, mouse_y;       /* in the picture's pixels; -1 = outside or hidden (the pointer is not in the picture) */
+    unsigned int *pixels;       /* C_CAP_FRAME: w * h pixels of yours; only what changed is written */
+    int all;                    /* C_CAP_FRAME: 1 = the whole picture, not only the changes */
+    int n;                      /* ... so many parts changed: */
+    CRect changed[C_CAPTURE_RECTS];      /* in pixels */
+} CCapture;
+typedef struct { int handle, pid, state, seconds; char program[32], what[64]; } CCaptureUse;

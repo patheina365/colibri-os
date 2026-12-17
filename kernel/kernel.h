@@ -588,6 +588,14 @@ void toast(const char *text);
 void compositor_hold(int on);       /* 1: the programs' windows wait, the kernel draws alone */
 void work_screen(int permille, const char *text, const char *note);   /* then: black, a text, a bar */
 int screen_locked(void);
+/* capture.c: programs that see the screen (the person allowed it) */
+int capture_bar(void);                  /* pid of the open capture bar, -1 = none */
+void capture_bar_open(int toggle);      /* Win+I */
+void capture_damage(int x0, int y0, int x1, int y1);    /* this part of the picture is new (real pixels) */
+void capture_unlocked(void);
+void capture_process_gone(int pid);
+int capture_list(CCaptureUse *u);
+i64 capture_syscall(int pid, int what, int id, const char *text, CCapture *c, int bar, int core);
 /* network (net.c) */
 void net_init(void);
 void net_service(void);

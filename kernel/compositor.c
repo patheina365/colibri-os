@@ -96,6 +96,7 @@ static int windows_changed;     /* tell the taskbar on the next loop */
 /* full screen (see "Full screen" below) */
 static int fs_top, fs_dock;     /* 0..256: how far the menu bar (+ title bar) and the dock are slid in */
 static int fs_moving, fs_hover;
+static int dock_away, dock_moving;      /* 0..256: how far the dock has made room for the capture bar */
 static int fs_window(void);
 static int fs_panel_dy(Window *w);
 static int fs_title_y(void);
@@ -761,7 +762,7 @@ int window_create(int pid, int width, int height, const char *title, u64 *user_b
         w->y = 0;
         w->waiting = 1;                     /* shown (and its animation starts) with its first picture */
         if (!had_panels && (flags & WINDOW_PANEL)) mark_all_dirty();   /* the built-in bar and dock disappear */
-        if ((flags & WINDOW_PANEL) && pid == playbird_pid) key_focus = id;   /* the game menu: Esc reaches it */
+        if ((flags & WINDOW_PANEL) && (pid == playbird_pid || pid == capture_bar())) key_focus = id;   /* the game menu, the capture bar: Esc reaches them */
         return id;
     }
     key_focus = -1;
@@ -1757,6 +1758,7 @@ static void lock_key(InputEvent *e) {
             windows_changed = 1;
             mark_dirty(0, 0, screen_w, screen_h);
             klog("Screen unlocked");
+            capture_unlocked();
             return;
         }
         lock_msg = r == -2 ? "Locked after 10 wrong passwords" : r < 0 ? "Wait a moment, then try again"
@@ -2119,7 +2121,12 @@ static int fs_panel_kind(Window *w) {
 /* how far a panel is pushed out of the screen right now (0 = where it belongs) */
 static int fs_panel_dy(Window *w) {
     int k = fs_panel_kind(w);
-    if (!k || fs_window() < 0) return 0;
+    if (!k) return 0;
+    if (k == 2 && dock_away) {                          /* the capture bar stands where the dock was */
+        int dy = (screen_h - w->y + 4) * ease_out(dock_away) / 256, fs = fs_window() < 0 ? 0 : (screen_h - w->y + 4) * (256 - ease_out(fs_dock)) / 256;
+        return dy > fs ? dy : fs;
+    }
+    if (fs_window() < 0) return 0;
     if (k == 1) return -(w->y + w->h + 4) * (256 - ease_out(fs_top)) / 256;
     return (screen_h - w->y + 4) * (256 - ease_out(fs_dock)) / 256;
 }
@@ -2175,6 +2182,28 @@ static void maximize_toggle(int id) {
         send_to_window(id, EV_RESIZE, w->old_w, w->old_h);
     }
     mark_all_dirty();
+}
+
+/* every loop: the dock makes room while the capture bar is open, and comes back */
+static void dock_step(void) {
+    static u64 last;
+    u64 now = time_ms();
+    int want = 0, pid = capture_bar(), y = screen_h, step;
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        if (!windows[i].used) continue;
+        if (windows[i].pid == pid && (windows[i].flags & WINDOW_PANEL)) want = 256;
+        if (fs_panel_kind(&windows[i]) == 2 && windows[i].y < y) y = windows[i].y;
+    }
+    dock_moving = dock_away != want;
+    if (!dock_moving) { last = 0; return; }
+    step = last && now - last < 60 ? (int)(now - last) * 256 / FS_SLIDE_MS : 256 * 16 / FS_SLIDE_MS;
+    last = now;
+    if (step < 1) step = 1;
+    if (dock_away < want) { dock_away += step; if (dock_away > want) dock_away = want; }
+    else { dock_away -= step; if (dock_away < want) dock_away = want; }
+    quiet_dirty = 1;
+    mark_dirty(0, y - 40, screen_w, screen_h - y + 40);
+    quiet_dirty = 0;
 }
 
 /* every loop: slide the menu bar / title bar and the dock in or out */
@@ -2455,6 +2484,7 @@ static void handle_key(InputEvent *e) {
     if (super_down) {                                   /* Win + another key */
         super_used = 1;
         if (e->key == 'g' || e->key == 'G') game_menu_toggle();
+        if (e->key == 'i' || e->key == 'I') capture_bar_open(1);
         return;
     }
     if (e->key == K_SUPER_OPEN || (e->key == ' ' && e->alt)) {
@@ -2696,6 +2726,7 @@ void compositor_loop(void) {
             mark_dirty(0, 0, screen_w, BAR_H);
         }
         fs_step();
+        dock_step();
         frame_wait = power_frame_wait();
         if (!frame_wait) {   /* slow pictures are the first suspect when typing feels late:
                every 10 s with slow pictures, one line in the log */
@@ -2720,7 +2751,7 @@ void compositor_loop(void) {
         __asm__ volatile("nop");
         cli();
         {   /* sleep until the next round: short while something moves, long when all is quiet */
-            u64 wait = (anim_running || notes_moving || fs_moving) ? (power_now() ? POWER_FRAME_MS : 12)
+            u64 wait = (anim_running || notes_moving || fs_moving || dock_moving) ? (power_now() ? POWER_FRAME_MS : 12)
                      : net_busy() ? 5 : notes[0].used ? 100 : power_now() ? 500 : 250;
             if (frame_wait && (u64)frame_wait < wait) wait = (u64)frame_wait;
             kernel_wait(ticks + wait);

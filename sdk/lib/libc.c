@@ -117,6 +117,7 @@ int fcntl(int fd, int cmd, ...) {
 }
 int tcgetattr(int fd, struct termios *t) { return ioctl(fd, 0x5401, t); }
 int tcsetattr(int fd, int when, const struct termios *t) { (void)when; return ioctl(fd, 0x5402, t); }
+int ftruncate(int fd, off_t n) { return (int)check_err(c_syscall(77, fd, n, 0, 0, 0)); }      /* (Linux number: kernel/linux.c) */
 int isatty(int fd) { struct termios t; return tcgetattr(fd, &t) == 0; }
 int c_spawn_ex(const CSpawn *s) { return (int)check_err(SC(SYS_SPAWN_EX, s, 0, 0)); }
 int c_sudo_ticket(const char *password) { return (int)SC(SYS_SUDO_TICKET, password, 0, 0); }
