@@ -8,6 +8,15 @@
 #include <strings.h>
 #include <sys/stat.h>
 
+int c_ssh_me(char *out, int max) {
+    CNetInfo n;
+    char me[40];
+    int on = c_net_info(&n) == 0 && n.state == 3;
+    if (c_whoami(me, sizeof(me)) != 0) snprintf(me, sizeof(me), "NAME");
+    snprintf(out, (size_t)max, strchr(me, ' ') ? "\"%s\"@%s" : "%s@%s", me, on ? c_ip_text(n.ip) : "ADDRESS");
+    return on;
+}
+
 /* "  HostName 10.0.0.2" -> key, value (in place); 0 = nothing there */
 static int parts(char *line, char **key, char **value) {
     char *e;

@@ -812,12 +812,10 @@ static void remote_list(int y) {
 }
 static void remote(int y) {
     CSsh s;
-    CNetInfo n;
-    char t[128], me[40];
+    char t[128], who[80];
     int sy;
     memset(&s, 0, sizeof(s));
     c_ssh(C_SSH_INFO, &s);
-    c_net_info(&n);
     sy = c_group(&win, CX, y, CW, "REMOTE LOGIN (SSH)", s.on ? 4 : 1);
     c_group_row(&win, CX, sy, CW, 0, "Other computers may sign in", s.on ? "" : "Off");
     if (c_button(&win, &ui, CX + CW - 16 - 120 - (s.on ? 0 : 40), sy + 7, 120, 30, s.on ? "Switch Off" : "Switch On...", 0)) {
@@ -828,8 +826,7 @@ static void remote(int y) {
         char print[80] = "";
         FILE *f = fopen(C_SSH_PRINT_FILE, "r");
         if (f) { if (fgets(print, sizeof(print), f)) print[strcspn(print, "\r\n")] = 0; fclose(f); }
-        if (c_whoami(me, sizeof(me)) != 0) snprintf(me, sizeof(me), "NAME");
-        if (n.state == 3) snprintf(t, sizeof(t), strchr(me, ' ') ? "ssh \"%s\"@%s" : "ssh %s@%s", me, c_ip_text(n.ip));
+        if (c_ssh_me(who, sizeof(who))) snprintf(t, sizeof(t), "ssh %s", who);
         else snprintf(t, sizeof(t), "No network right now");
         c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "On the other computer, type", t);
         if (s.code_seconds > 0) {

@@ -14,6 +14,23 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.5.1.0 — 17.12.2026
+
+Mittlere Änderung: Der Bildschirm live auf dem Mac.
+
+- Neue App **Streamer** zum Installieren: Sie zeigt den Bildschirm dieses PCs
+  live auf einem Mac, verschlüsselt über SSH. Auf dem Mac läuft ein
+  Python-Skript, das Bild erscheint im Browser. Wie es geht, steht im Fenster
+  der App und im README.
+- Der PC fragt jedes Mal, bevor jemand etwas sieht. Beenden geht jederzeit
+  oben in der Menüleiste. Der andere Computer kann nur zusehen.
+- Auf langsamer Leitung sinkt die Qualität; sobald es ruhiger wird, wird das
+  Bild Stück für Stück wieder scharf.
+- Sicherer: Beschädigte Bilder (JPEG, GIF, PNG) können kein Programm mehr
+  durcheinanderbringen. Fotos stehen richtig herum, so wie die Kamera
+  gehalten wurde.
+- Behoben: Ein Programm konnte den Ordner „documents“ umbenennen.
+
 ## 0.5.0.0 — 17.12.2026
 
 Große Änderung: Fotos und Videos vom Bildschirm.

@@ -1230,11 +1230,12 @@ static int path_locked(const char *path) {               /* writing, making, del
     if (below(path, "/system/ssh")) return !ssh_is_service(current->pid);
     return path_system(path) && current->sudo_until <= ticks;
 }
-/* moving: a folder must not take a secret along to a place where nobody looks after it */
+/* moving: a folder must not take a secret along to a place where nobody looks after it (so a
+   person's documents stay where they are, with or without a key in them) */
 static int path_fixed(const char *path) {
     char key[96];
     if (path_locked(path) || below("/system", path) || below("/users", path)) return 1;
-    for (int i = 0; i < users_count(); i++) if (node_find(user_key(i, key, sizeof(key))) && below(key, path)) return 1;
+    for (int i = 0; i < users_count(); i++) if (below(user_key(i, key, sizeof(key)), path)) return 1;
     return 0;
 }
 

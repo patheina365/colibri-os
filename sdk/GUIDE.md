@@ -531,7 +531,7 @@ For smooth movement, `c_ease(t)` turns 0 ... 1 into a soft start and stop.
 - `c_crc32(data, n)`: the zip/PNG checksum
 - `c_term_new`, `c_term_start`, `c_term_run`, `c_term_event`, `c_term_draw`: a terminal in your
   window, with a program in it (`apps/ssh/ssh.c` is a small example)
-- `c_ssh_hosts(list, max)`: the computers saved for `ssh`
+- `c_ssh_hosts(list, max)`: the computers saved for `ssh`; `c_ssh_me(out, max)`: how others reach this PC
 - `c_capture_ask(what)`, `c_capture_frame(...)`: a picture of the screen, and what changed since the
   last one. The person is asked every time (`apps/capture/capture.c` uses the same functions)
 - `c_video_new`, `c_video_frame`: pictures to H.264; `c_movie_new`, `c_movie_add`, `c_movie_end`: an `.mp4`

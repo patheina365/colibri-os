@@ -31,9 +31,9 @@ static int computers(void) {
 }
 
 static void line_to_type(char *out, int max) {
-    CNetInfo n;
-    if (c_net_info(&n) || n.state != 3) snprintf(out, (size_t)max, "(no network right now)");
-    else snprintf(out, (size_t)max, strchr(me, ' ') ? "ssh \"%s\"@%s" : "ssh %s@%s", me, c_ip_text(n.ip));
+    char who[80];
+    if (!c_ssh_me(who, sizeof(who))) snprintf(out, (size_t)max, "(no network right now)");
+    else snprintf(out, (size_t)max, "ssh %s", who);
 }
 
 static int status(void) {

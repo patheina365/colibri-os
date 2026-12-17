@@ -252,5 +252,20 @@ def birdwatcher():
     save(flat((60, 210, 120), (20, 140, 90), m), "birdwatcher")
 
 
+def streamer():
+    """A screen that sends: waves above its corner"""
+    m, d = new_mask()
+    d.rounded_rectangle([236, 420, 700, 730], radius=50, outline=255, width=54)
+    d.rounded_rectangle([348, 776, 588, 826], radius=25, fill=255)
+    cx, cy = 640, 470
+    d.rectangle([cx - 40, 400, 720, cy + 40], fill=0)                   # room for the waves
+    d.ellipse([cx - 36, cy - 36, cx + 36, cy + 36], fill=255)
+    for r in (130, 226):
+        d.arc([cx - r, cy - r, cx + r, cy + r], 270, 360, fill=255, width=54)
+        for x, y in ((cx, cy - r + 27), (cx + r - 27, cy)):
+            d.ellipse([x - 27, y - 27, x + 27, y + 27], fill=255)
+    save(flat((158, 122, 255), (92, 62, 214), m), "streamer")
+
+
 if __name__ == "__main__":
-    calculator(); files(); settings(); terminal(); texteditor(); powerbird(); pagebird(); countbird(); browser(); birdwatcher()
+    calculator(); files(); settings(); terminal(); texteditor(); powerbird(); pagebird(); countbird(); browser(); birdwatcher(); streamer()

@@ -1,5 +1,6 @@
 /* Colibri SDK -- pictures and unpacking, shared by all apps.
-   PNG, JPEG (baseline + progressive), GIF (first frame), BMP (24/32 bit)
+   PNG, JPEG (baseline + progressive, turned as the camera was held), GIF (first frame),
+   BMP, Windows icons, QOI
    -> 0xAARRGGBB pixels; DEFLATE with zlib and gzip wrappers.
    (Comes from the browser's decoder; BMP from PowerBird.) */
 #include <stdio.h>
@@ -244,7 +245,7 @@ static unsigned char *inflate_gzip(const unsigned char *in, size_t len, size_t *
 
 
 /* ============================== pictures ============================== */
-#define MAX_PIXELS (6000 * 6000)
+#define MAX_PIXELS (9000 * 7000)
 
 
 /* --- PNG --------------------------------------------------------------------------------- */
@@ -331,6 +332,7 @@ static int decode_png(const unsigned char *d, size_t n, Image *out) {
         if (!memcmp(type, "IHDR", 4) && len >= 13) {
             w = (int)be32(data); h = (int)be32(data + 4);
             depth = data[8]; ct = data[9]; interlace = data[12];
+            if (depth != 1 && depth != 2 && depth != 4 && depth != 8 && depth != 16) { buf_free(&idat); return -1; }
         } else if (!memcmp(type, "PLTE", 4)) {
             for (uint32_t i = 0; i < len / 3 && i < 256; i++)
                 pal[i] = 0xFF000000u | (data[i * 3] << 16) | (data[i * 3 + 1] << 8) | data[i * 3 + 2];
@@ -461,6 +463,7 @@ static int decode_gif(const unsigned char *d, size_t n, Image *out) {
                     stack[sp++] = (unsigned char)code;
                     first = code;
                 } else {
+                    if (code > next) break;                /* damaged: that one does not exist yet */
                     if (code >= next) { stack[sp++] = (unsigned char)first; c = old; }
                     while (c >= clear && sp < 4096) { stack[sp++] = suffix[c]; c = prefix[c]; }
                     if (c >= clear) break;
@@ -533,6 +536,7 @@ typedef struct {
     int ss, se, ah, al;
     int scomp[4], nscomp;
     int adobe, transform;
+    unsigned char part[65536 + 600];    /* the part of the file being read, with zeros behind it: a damaged length reads those */
 } Jpg;
 
 static const unsigned char zigzag[64 + 15] = {
@@ -540,11 +544,13 @@ static const unsigned char zigzag[64 + 15] = {
     35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47,
     55, 62, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63};
 
-static void jhuff_build(JHuff *h) {
+/* 0 = fine, -1 = more codes than fit (damaged) */
+static int jhuff_build(JHuff *h) {
     int k = 0, code = 0;
     for (int i = 1; i <= 16; i++) {
         h->valptr[i] = k;
         for (int j = 0; j < h->bits[i]; j++) { h->code[k] = (unsigned short)code++; h->size[k] = (unsigned char)i; k++; }
+        if (code > 1 << i) return -1;
         h->maxcode[i] = h->bits[i] ? code - 1 : -1;
         code <<= 1;
     }
@@ -557,6 +563,7 @@ static void jhuff_build(JHuff *h) {
             for (int j = 0; j < (1 << (9 - s)); j++) h->fast[c + j] = (unsigned char)i;
         }
     }
+    return 0;
 }
 
 static void jfill(Jpg *j) {
@@ -602,6 +609,7 @@ static int jdecode(Jpg *j, const JHuff *h) {
 
 static int jreceive(Jpg *j, int s) {            /* s bits, sign-extended JPEG style */
     if (!s) return 0;
+    if (s > 16) s = 16;                         /* (damaged: there are no longer ones) */
     if (j->nbits < s) jfill(j);
     int v = (int)(j->bits >> (32 - s));
     j->bits <<= s;
@@ -633,7 +641,7 @@ static void jblock(Jpg *j, JComp *c, short *blk) {
         memset(blk, 0, 64 * 2);
         int t = jdecode(j, &j->hdc[c->hd]);
         int diff = jreceive(j, t);
-        c->dc_pred += diff;
+        c->dc_pred = (int)((unsigned)c->dc_pred + (unsigned)diff);
         blk[0] = (short)c->dc_pred;
         for (int k = 1; k < 64;) {
             int rs = jdecode(j, &j->hac[c->ha]);
@@ -650,8 +658,8 @@ static void jblock(Jpg *j, JComp *c, short *blk) {
     if (j->ss == 0) {                           /* DC scan */
         if (j->ah == 0) {
             int t = jdecode(j, &j->hdc[c->hd]);
-            c->dc_pred += jreceive(j, t);
-            blk[0] = (short)(c->dc_pred * (1 << j->al));
+            c->dc_pred = (int)((unsigned)c->dc_pred + (unsigned)jreceive(j, t));
+            blk[0] = (short)((unsigned)c->dc_pred << j->al);
         } else if (jbit(j)) blk[0] |= (short)(1 << j->al);
         return;
     }
@@ -724,30 +732,30 @@ static void jblock_ac_first(Jpg *j, JComp *c, short *blk) {
     }
 }
 
-static inline unsigned char clamp8(int v) { return (unsigned char)(v < 0 ? 0 : v > 255 ? 255 : v); }
+static inline unsigned char clamp8(long v) { return (unsigned char)(v < 0 ? 0 : v > 255 ? 255 : v); }
 
 /* inverse DCT (integer, like the classic "jidctint") */
 static void jidct(const short *in, const unsigned short *q, unsigned char *out, int stride) {
-    int tmp[64];
-#define F(x) ((int)((x) * 4096 + 0.5))
+    long tmp[64];                                           /* (64 bits: a damaged file has any numbers in it) */
+#define F(x) ((long)((x) * 4096 + 0.5))
     for (int i = 0; i < 8; i++) {
         const short *s = in + i;
-        int d[8];
-        for (int k = 0; k < 8; k++) d[k] = s[k * 8] * q[k * 8 + i];
+        long d[8];
+        for (int k = 0; k < 8; k++) d[k] = (long)s[k * 8] * q[k * 8 + i];
         if (!d[1] && !d[2] && !d[3] && !d[4] && !d[5] && !d[6] && !d[7]) {
-            int dc = d[0] * 4;
+            long dc = d[0] * 4;
             for (int k = 0; k < 8; k++) tmp[k * 8 + i] = dc;
             continue;
         }
-        int p2 = d[2], p3 = d[6];
-        int p1 = (p2 + p3) * F(0.5411961f);
-        int t2 = p1 + p3 * F(-1.847759065f), t3 = p1 + p2 * F(0.765366865f);
+        long p2 = d[2], p3 = d[6];
+        long p1 = (p2 + p3) * F(0.5411961f);
+        long t2 = p1 + p3 * F(-1.847759065f), t3 = p1 + p2 * F(0.765366865f);
         p2 = d[0]; p3 = d[4];
-        int t0 = (p2 + p3) * 4096, t1 = (p2 - p3) * 4096;
-        int x0 = t0 + t3, x3 = t0 - t3, x1 = t1 + t2, x2 = t1 - t2;
+        long t0 = (p2 + p3) * 4096, t1 = (p2 - p3) * 4096;
+        long x0 = t0 + t3, x3 = t0 - t3, x1 = t1 + t2, x2 = t1 - t2;
         t0 = d[7]; t1 = d[5]; t2 = d[3]; t3 = d[1];
-        p3 = t0 + t2; int p4 = t1 + t3; p1 = t0 + t3; p2 = t1 + t2;
-        int p5 = (p3 + p4) * F(1.175875602f);
+        p3 = t0 + t2; long p4 = t1 + t3; p1 = t0 + t3; p2 = t1 + t2;
+        long p5 = (p3 + p4) * F(1.175875602f);
         t0 *= F(0.298631336f); t1 *= F(2.053119869f); t2 *= F(3.072711026f); t3 *= F(1.501321110f);
         p1 = p5 + p1 * F(-0.899976223f); p2 = p5 + p2 * F(-2.562915447f);
         p3 *= F(-1.961570560f); p4 *= F(-0.390180644f);
@@ -759,16 +767,16 @@ static void jidct(const short *in, const unsigned short *q, unsigned char *out, 
         tmp[3 * 8 + i] = (x3 + t0) >> 10; tmp[4 * 8 + i] = (x3 - t0) >> 10;
     }
     for (int i = 0; i < 8; i++) {
-        int *d = tmp + i * 8;
-        int p2 = d[2], p3 = d[6];
-        int p1 = (p2 + p3) * F(0.5411961f);
-        int t2 = p1 + p3 * F(-1.847759065f), t3 = p1 + p2 * F(0.765366865f);
+        long *d = tmp + i * 8;
+        long p2 = d[2], p3 = d[6];
+        long p1 = (p2 + p3) * F(0.5411961f);
+        long t2 = p1 + p3 * F(-1.847759065f), t3 = p1 + p2 * F(0.765366865f);
         p2 = d[0]; p3 = d[4];
-        int t0 = (p2 + p3) * 4096, t1 = (p2 - p3) * 4096;
-        int x0 = t0 + t3, x3 = t0 - t3, x1 = t1 + t2, x2 = t1 - t2;
+        long t0 = (p2 + p3) * 4096, t1 = (p2 - p3) * 4096;
+        long x0 = t0 + t3, x3 = t0 - t3, x1 = t1 + t2, x2 = t1 - t2;
         t0 = d[7]; t1 = d[5]; t2 = d[3]; t3 = d[1];
-        p3 = t0 + t2; int p4 = t1 + t3; p1 = t0 + t3; p2 = t1 + t2;
-        int p5 = (p3 + p4) * F(1.175875602f);
+        p3 = t0 + t2; long p4 = t1 + t3; p1 = t0 + t3; p2 = t1 + t2;
+        long p5 = (p3 + p4) * F(1.175875602f);
         t0 *= F(0.298631336f); t1 *= F(2.053119869f); t2 *= F(3.072711026f); t3 *= F(1.501321110f);
         p1 = p5 + p1 * F(-0.899976223f); p2 = p5 + p2 * F(-2.562915447f);
         p3 *= F(-1.961570560f); p4 *= F(-0.390180644f);
@@ -834,7 +842,7 @@ static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
     j->d = d;
     j->n = n;
     j->p = 2;
-    int ok = 0, frame = 0;
+    int ok = 0, frame = 0, fail = 0;                  /* fail: the tables are damaged, stop reading (what came before is shown) */
     while (j->p + 4 <= n) {
         if (d[j->p] != 0xFF) { j->p++; continue; }
         int m = d[j->p + 1];
@@ -844,11 +852,12 @@ static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
         if (m == 0xD9) break;
         if (j->p + 2 > n) break;
         int len = (d[j->p] << 8) | d[j->p + 1];
-        const unsigned char *s = d + j->p + 2;
-        if (j->p + len > n) break;
+        const unsigned char *s = j->part, *e = j->part + len - 2;
+        if (len < 2 || j->p + len > n) break;
         size_t seg_end = j->p + len;
+        memcpy(j->part, d + j->p + 2, len - 2);
+        memset(j->part + len - 2, 0, 600);
         if (m == 0xDB) {
-            const unsigned char *e = d + seg_end;
             while (s < e) {
                 int pq = *s >> 4, tq = *s & 3;
                 s++;
@@ -859,7 +868,6 @@ static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
                 s += pq ? 128 : 64;
             }
         } else if (m == 0xC4) {
-            const unsigned char *e = d + seg_end;
             while (s < e) {
                 int tc = *s >> 4, th = *s & 3;
                 s++;
@@ -868,12 +876,14 @@ static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
                 h->bits[0] = 0;
                 for (int i = 1; i <= 16; i++) { h->bits[i] = s[i - 1]; total += s[i - 1]; }
                 s += 16;
-                if (total > 256) { free(j); return -1; }
+                if (total > 256) { fail = 1; break; }
                 memcpy(h->vals, s, total);
                 s += total;
-                jhuff_build(h);
+                if (jhuff_build(h) < 0) { fail = 1; break; }
             }
+            if (fail) break;
         } else if (m == 0xC0 || m == 0xC1 || m == 0xC2) {
+            if (frame) break;                           /* there is only one */
             j->progressive = m == 0xC2;
             j->h = (s[1] << 8) | s[2];
             j->w = (s[3] << 8) | s[4];
@@ -902,6 +912,7 @@ static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
             }
             frame = 1;
         } else if (m >= 0xC3 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+            if (frame) break;
             free(j);                               /* lossless / arithmetic: not supported */
             return -1;
         } else if (m == 0xDD) {
@@ -912,7 +923,8 @@ static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
         } else if (m == 0xDA) {
             if (!frame) break;
             j->nscomp = s[0];
-            for (int i = 0; i < j->nscomp && i < 4; i++) {
+            if (j->nscomp < 1 || j->nscomp > 4) break;
+            for (int i = 0; i < j->nscomp; i++) {
                 int id = s[1 + i * 2], tables = s[2 + i * 2];
                 int k = 0;
                 while (k < j->ncomp && j->comp[k].id != id) k++;
@@ -927,6 +939,7 @@ static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
             j->ah = t[2] >> 4;
             j->al = t[2] & 15;
             if (!j->progressive) { j->ss = 0; j->se = 63; j->ah = j->al = 0; }
+            if (j->se > 63 || j->ss > j->se || j->al > 13) break;
             j->p = seg_end;
             jscan(j);
             ok = 1;
@@ -953,7 +966,7 @@ static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
         c->coef = 0;
     }
     uint32_t *px = malloc((size_t)j->w * j->h * 4);
-    int fail = !px;
+    fail = !px;
     for (int i = 0; i < j->ncomp; i++) if (!j->comp[i].pix) fail = 1;
     if (!fail) {
         for (int y = 0; y < j->h; y++) {
@@ -1003,32 +1016,165 @@ static int image_decode(const unsigned char *data, size_t len, Image *out) {
 }
 
 
-static uint32_t *load_bmp(const unsigned char *d, size_t n, int *W, int *H) {
-    unsigned off, bits_;
-    int w, h, flip = 1, stride, x, y;
+static unsigned le16(const unsigned char *p) { return p[0] | (unsigned)p[1] << 8; }
+static unsigned le32(const unsigned char *p) { return le16(p) | le16(p + 2) << 16; }
+
+/* The part of a BMP after its 14-byte file header (n bytes from there). pixels: where they start,
+   0 = right behind the colours; half = 1: inside an icon (twice as high, a mask of 1 bit below) */
+static uint32_t *load_dib(const unsigned char *d, size_t n, size_t pixels, int half, int *W, int *H, int *alpha) {
+    unsigned head, bits_, colors, pack;
+    const unsigned char *pal;
+    long w, h, flip = 1;
+    size_t stride;
     uint32_t *px;
-    if (n < 54) return 0;
-    off = d[10] | d[11] << 8 | d[12] << 16 | (unsigned)d[13] << 24;
-    w = d[18] | d[19] << 8 | d[20] << 16 | d[21] << 24;
-    h = d[22] | d[23] << 8 | d[24] << 16 | d[25] << 24;
-    bits_ = d[28] | d[29] << 8;
+    int any = 0;
+    if (n < 40) return 0;
+    head = le32(d);
+    if (head < 40 || head > n) return 0;
+    w = (int)le32(d + 4);
+    h = (int)le32(d + 8);
+    bits_ = le16(d + 14);
+    pack = le32(d + 16);
+    colors = le32(d + 32);
     if (h < 0) { h = -h; flip = 0; }
-    if ((bits_ != 24 && bits_ != 32) || w <= 0 || h <= 0 || w > 8000 || h > 8000) return 0;
-    stride = (w * (bits_ / 8) + 3) & ~3;
-    if (off + (size_t)stride * h > n) return 0;
-    px = malloc((size_t)w * h * 4);
+    if (half) h /= 2;
+    if (w <= 0 || h <= 0 || w > 16000 || h > 16000 || w * h > MAX_PIXELS) return 0;
+    if (bits_ != 1 && bits_ != 4 && bits_ != 8 && bits_ != 24 && bits_ != 32) return 0;
+    if (pack != 0 && !(pack == 3 && bits_ == 32)) return 0;                 /* (packed ones are rare) */
+    pal = d + head + (pack == 3 && head == 40 ? 12 : 0);
+    if (bits_ <= 8 && (!colors || colors > 1u << bits_)) colors = 1u << bits_;
+    if (bits_ > 8) colors = 0;
+    if ((size_t)(pal - d) + colors * 4 > n) return 0;
+    if (!pixels) pixels = (size_t)(pal - d) + colors * 4;
+    stride = ((size_t)w * bits_ + 31) / 32 * 4;
+    if (pixels > n || stride * (size_t)h > n - pixels) return 0;
+    px = malloc((size_t)w * (size_t)h * 4);
     if (!px) return 0;
-    for (y = 0; y < h; y++) {
-        const unsigned char *r = d + off + (size_t)(flip ? h - 1 - y : y) * stride;
-        for (x = 0; x < w; x++) {
-            const unsigned char *q = r + x * (bits_ / 8);
-            px[(size_t)y * w + x] = (bits_ == 32 && q[3] ? (uint32_t)q[3] << 24 : 0xFF000000u) | q[2] << 16 | q[1] << 8 | q[0];
+    for (long y = 0; y < h; y++) {
+        const unsigned char *r = d + pixels + (size_t)(flip ? h - 1 - y : y) * stride;
+        for (long x = 0; x < w; x++) {
+            const unsigned char *q;
+            uint32_t c;
+            if (bits_ <= 8) {
+                unsigned i = r[x * bits_ / 8] >> (8 - bits_ - x * bits_ % 8) & ((1u << bits_) - 1);
+                q = pal + (i < colors ? i : 0) * 4;
+                c = 0xFF000000u;
+            } else {
+                q = r + x * (bits_ / 8);
+                c = bits_ == 32 ? (uint32_t)q[3] << 24 : 0xFF000000u;
+                if (c) any = 1;
+            }
+            px[y * w + x] = c | (uint32_t)q[2] << 16 | (uint32_t)q[1] << 8 | q[0];
         }
     }
-    *W = w; *H = h;
+    if (bits_ == 32 && !any) for (long i = 0; i < w * h; i++) px[i] |= 0xFF000000u;    /* the fourth byte was not meant as opacity */
+    if (half && bits_ != 32) {                                              /* the icon's mask */
+        size_t at = pixels + stride * (size_t)h, ms = ((size_t)w + 31) / 32 * 4;
+        if (at + ms * (size_t)h <= n)
+            for (long y = 0; y < h; y++)
+                for (long x = 0; x < w; x++) if (d[at + (size_t)(h - 1 - y) * ms + x / 8] >> (7 - x % 8) & 1) px[y * w + x] = 0;
+        any = 1;
+    }
+    *alpha = any && (bits_ == 32 || half);
+    *W = (int)w; *H = (int)h;
     return px;
 }
 
+static uint32_t *load_bmp(const unsigned char *d, size_t n, int *W, int *H, int *alpha) {
+    size_t off;
+    if (n < 54) return 0;
+    off = le32(d + 10);
+    return off > 14 ? load_dib(d + 14, n - 14, off - 14, 0, W, H, alpha) : 0;
+}
+
+/* Windows icon: several sizes, each a PNG or a BMP without its first header. The biggest one */
+static uint32_t *load_ico(const unsigned char *d, size_t n, int *W, int *H, int *alpha) {
+    unsigned count = n >= 6 ? le16(d + 4) : 0, best = 0, best_w = 0;
+    size_t at, len;
+    for (unsigned i = 0; i < count && 6 + (i + 1) * 16 <= n; i++) {
+        unsigned w = d[6 + i * 16] ? d[6 + i * 16] : 256;
+        if (w > best_w || (w == best_w && le16(d + 6 + i * 16 + 6) > le16(d + 6 + best * 16 + 6))) { best = i; best_w = w; }
+    }
+    if (!best_w) return 0;
+    len = le32(d + 6 + best * 16 + 8);
+    at = le32(d + 6 + best * 16 + 12);
+    if (at >= n || len > n - at) return 0;
+    if (len > 8 && !memcmp(d + at, "\x89PNG", 4)) return c_image_decode(d + at, len, W, H, alpha);
+    return load_dib(d + at, len, 0, 1, W, H, alpha);
+}
+
+/* QOI: small and simple (Colibri's wallpapers use it) */
+static uint32_t *load_qoi(const unsigned char *d, size_t n, int *W, int *H, int *alpha) {
+    uint32_t seen[64] = {0}, c = 0xFF000000u, *px;
+    size_t w, h, i = 14, k, all;
+    int run = 0;
+    if (n < 22) return 0;
+    w = be32(d + 4);
+    h = be32(d + 8);
+    if (!w || !h || w > 16000 || h > 16000 || w * h > MAX_PIXELS) return 0;
+    all = w * h;
+    if (!(px = malloc(all * 4))) return 0;
+    for (k = 0; k < all; k++) {
+        if (run) run--;
+        else if (i < n) {
+            unsigned b = d[i++], r = c >> 16 & 255, g = c >> 8 & 255, bl = c & 255, a = c >> 24;
+            if (b == 254 && i + 3 <= n) { r = d[i]; g = d[i + 1]; bl = d[i + 2]; i += 3; }
+            else if (b == 255 && i + 4 <= n) { r = d[i]; g = d[i + 1]; bl = d[i + 2]; a = d[i + 3]; i += 4; }
+            else if (b >> 6 == 0) { uint32_t s = seen[b]; r = s >> 16 & 255; g = s >> 8 & 255; bl = s & 255; a = s >> 24; }
+            else if (b >> 6 == 1) { r += (b >> 4 & 3) - 2; g += (b >> 2 & 3) - 2; bl += (b & 3) - 2; }
+            else if (b >> 6 == 2 && i < n) {
+                int dg = (int)(b & 63) - 32, b2 = d[i++];
+                g += (unsigned)dg;
+                r += (unsigned)(dg - 8 + (b2 >> 4));
+                bl += (unsigned)(dg - 8 + (b2 & 15));
+            } else if (b >> 6 == 3) run = b & 63;
+            r &= 255; g &= 255; bl &= 255;
+            c = a << 24 | r << 16 | g << 8 | bl;
+            seen[(r * 3 + g * 5 + bl * 7 + a * 11) % 64] = c;
+        }
+        px[k] = c;
+    }
+    *W = (int)w; *H = (int)h;
+    *alpha = d[12] == 4;
+    return px;
+}
+
+/* A photo says in its EXIF part how the camera was held: 1 = upright, 3, 6, 8 = turned */
+static int jpeg_held(const unsigned char *d, size_t n) {
+    size_t i = 2;
+    while (i + 4 <= n && d[i] == 0xFF && d[i + 1] != 0xDA) {
+        size_t len = (size_t)d[i + 2] << 8 | d[i + 3];
+        if (d[i + 1] == 0xE1 && len >= 16 && i + 2 + len <= n && !memcmp(d + i + 4, "Exif\0", 6)) {
+            const unsigned char *t = d + i + 10;
+            size_t tn = len - 8, at;
+            int big = t[0] == 'M';
+#define W16(p) (big ? (unsigned)(p)[0] << 8 | (p)[1] : le16(p))
+            at = big ? be32(t + 4) : le32(t + 4);
+            if (at + 2 > tn) return 1;
+            for (unsigned k = 0, m = W16(t + at); k < m && at + 2 + (k + 1) * 12 <= tn; k++)
+                if (W16(t + at + 2 + k * 12) == 0x112) return (int)W16(t + at + 2 + k * 12 + 8);
+#undef W16
+            return 1;
+        }
+        i += 2 + len;
+    }
+    return 1;
+}
+
+static uint32_t *c_image_turned(uint32_t *px, int *w, int *h, int quarters) {
+    long W = *w, H = *h;
+    uint32_t *out;
+    quarters &= 3;
+    if (!quarters) return px;
+    out = malloc((size_t)W * (size_t)H * 4);
+    if (out)
+        for (long y = 0; y < H; y++)
+            for (long x = 0; x < W; x++)
+                out[quarters == 1 ? x * H + (H - 1 - y) : quarters == 2 ? (H - 1 - y) * W + (W - 1 - x) : (W - 1 - x) * H + y] = px[y * W + x];
+    free(px);
+    if (quarters & 1) { *w = (int)H; *h = (int)W; }
+    return out;
+}
 
 /* ============================== the public part ============================== */
 unsigned char *c_inflate_raw(const unsigned char *in, size_t len, size_t *out_len) { return inflate_raw(in, len, out_len, 0); }
@@ -1039,13 +1185,18 @@ uint32_t *c_image_decode(const unsigned char *data, size_t len, int *w, int *h, 
     Image im = {0};
     uint32_t *px;
     if (len >= 2 && data[0] == 'B' && data[1] == 'M') {
-        px = load_bmp(data, len, w, h);
-        if (px && has_alpha) *has_alpha = 0;
+        px = load_bmp(data, len, w, h, has_alpha ? has_alpha : &im.has_alpha);
         return px;
     }
+    if (len >= 4 && !data[0] && !data[1] && (data[2] == 1 || data[2] == 2) && !data[3]) return load_ico(data, len, w, h, has_alpha ? has_alpha : &im.has_alpha);
+    if (len >= 4 && !memcmp(data, "qoif", 4)) return load_qoi(data, len, w, h, has_alpha ? has_alpha : &im.has_alpha);
     if (image_decode(data, len, &im) != 0 || !im.px) { free(im.px); return 0; }
     *w = im.w; *h = im.h;
     if (has_alpha) *has_alpha = im.has_alpha;
+    if (data[0] == 0xFF) {
+        int held = jpeg_held(data, len);
+        return c_image_turned(im.px, w, h, held == 6 ? 1 : held == 3 ? 2 : held == 8 ? 3 : 0);
+    }
     return im.px;
 }
 

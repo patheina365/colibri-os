@@ -15,8 +15,8 @@ drives; "Replace ..." erases what is named there.
 - **Windows and desktop:** dock, menu bar, notifications, light and dark look, glass look
 - **Apps:** Files, Text Editor, Terminal, Settings, Calculator, Birdwatcher (programs and
   sensors), PlayBird (game menu) and a Browser of its own with HTML, CSS and some JavaScript
-- **More apps**, as separate downloads: PowerBird (slides), PageBird (text), CountBird (tables) and SSH
-  (other computers in a window, several at once)
+- **More apps**, as separate downloads: PowerBird (slides), PageBird (text), CountBird (tables), SSH
+  (other computers in a window, several at once) and Streamer (this PC's screen on a Mac, see below)
 - **Several users**, each with their own files, rights and password; the system itself
   (`/system`, `/apps`, `/drivers`) changes only with `sudo`
 - **All processor cores**, separate memory for every program; a program that crashes ends alone
@@ -50,6 +50,41 @@ If a PC restarts again and again while Colibri starts, put an empty file
 `COLIBRI/SYSTEM/onecore.txt` on the stick: Colibri then uses one processor core only. The log
 is in `COLIBRI/SYSTEM/log.txt`. It can contain names of your network and devices: read it
 before you show it to anyone.
+
+## See the screen on a Mac
+
+The app **Streamer** (`STREAMER.COLIBRI`) shows the PC's screen live on another computer, over
+the same encrypted connection as `ssh`. The other computer begins; the person at the PC is asked
+every time, sees in the menu bar that it runs, and can end it there or in the Streamer's window.
+Whoever watches only watches: no mouse, no keyboard, no sound, no recording.
+
+1. On the PC: install Streamer, and switch on Settings > Remote Login.
+2. On the Mac, once (Streamer's own window shows these lines with the right name and address):
+
+```bash
+ssh NAME@ADDRESS cat /apps/streamer/data/viewer.py > viewer.py
+```
+
+3. Every time:
+
+```bash
+python3 viewer.py NAME
+```
+
+NAME is your name on the PC. The Mac looks for the PC in its own network and waits until it is there,
+so it does not matter which of the two is on first. (In another network: `NAME@ADDRESS`.)
+The first time it shows the PC's key (`SHA256:...`): compare it with Settings > Remote Login before you say yes.
+Say yes at the PC, and the picture appears in the browser. `f` is full screen, `1` the actual size.
+Closing the page ends the stream. A Mac that never signed in to the PC needs a key
+(`ssh-keygen -t ed25519`) and, once, the code from Settings > Remote Login.
+
+The script is [tools/colibri_viewer.py](tools/colibri_viewer.py). It needs Python 3.9, nothing to
+install, and a browser with WebCodecs (Safari 16.4, Chrome 94, Firefox 130 or newer); it should also
+run on Linux. Options: `-p PORT`, `-i KEY`, `-o OPTION` as with `ssh`, and `--no-browser` to only
+print the link. The page is served to your own computer only, and only to who has the key in its link.
+
+On a slow line it leaves out pictures and lowers the quality instead of falling behind. If the
+connection breaks, it looks for the PC and connects again by itself, and the PC asks again.
 
 ## Build it
 

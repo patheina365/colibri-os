@@ -13,7 +13,7 @@ medium, small changes. Ten small ones make a medium one.
 2. saves only VERSION, base.h and CHANGELOG.md, then builds a clean copy of what is saved
    in releases.nosync/build-<version> (other sessions' half-done work stays out)
 3. zips the finished stick contents (system only) to releases.nosync/Colibri-<version>.zip;
-   the apps to install (PowerBird, PageBird, CountBird, SSH) go up as their own files
+   the apps to install (PowerBird, PageBird, CountBird, SSH, Streamer) go up as their own files
 4. makes a git commit and a tag v<version>
 5. pushes to GitHub (the repository this folder belongs to) and puts the ZIP up as a release
 
@@ -25,7 +25,7 @@ import json, pathlib, re, shutil, subprocess, sys, zipfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # The stick gets only the system. These apps are their own downloads
 # (attached to the release); test packages (testvirus, crashtest) stay out.
-EXTRA = ("POWERBIRD.COLIBRI", "PAGEBIRD.COLIBRI", "COUNTBIRD.COLIBRI", "SSH.COLIBRI")
+EXTRA = ("POWERBIRD.COLIBRI", "PAGEBIRD.COLIBRI", "COUNTBIRD.COLIBRI", "SSH.COLIBRI", "STREAMER.COLIBRI")
 
 
 def run(*cmd):

@@ -85,6 +85,7 @@ static const uint8_t qp_chroma[52] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,1
 enum { SKIP, INTER, INTRA16, INTRA4 };
 typedef struct {
     uint8_t type, changed;
+    uint8_t qp;                 /* how roughly it was rounded the last time it was compared with the original */
     uint8_t still;              /* skipped in the last picture, too: both kept pictures have it already */
     uint8_t nnz[24];            /* coefficients per 4x4 block: 16 luma, 4 + 4 chroma (for the contexts) */
     uint8_t mode[16];           /* INTRA4: how each block is predicted */
@@ -632,30 +633,21 @@ static void put_head(CVideo *v) {                       /* SPS and PPS: size, co
     put_unit(&v->out, 0x68, o);
 }
 
-int c_video_frame(CVideo *v, const uint32_t *px, const CRect *changed, int n, int key, const uint8_t **data) {
-    Bits *o = &v->nal;
-    int total = v->mw * v->mh, any = 0, run = 0, scroll = 0;
-    CRect all = {0, 0, v->w, v->h};
-    *data = 0;
-    key |= !v->pictures || v->out.bad;
-    v->out.bad = v->nal.bad = 0;
-    for (int i = 0; i < total; i++) {
+/* the next picture begins: nothing is new in it yet */
+static void next_picture(CVideo *v) {
+    for (int i = 0; i < v->mw * v->mh; i++) {
         if (v->mb[i].changed) {                         /* "old" becomes what "cur" was: only there they differ */
             size_t at = (size_t)(i / v->mw * 16) * (size_t)v->stride + (size_t)(i % v->mw * 16);
             for (int y = 0; y < 16; y++) memcpy(v->old[0] + at + y * v->stride, v->cur[0] + at + y * v->stride, 16);
         }
         v->mb[i].changed = 0;
     }
-    if (n <= 0 || key) { changed = &all; n = 1; }
-    for (int i = 0; i < n; i++) {
-        int x0 = changed[i].x < 0 ? 0 : changed[i].x / 16, y0 = changed[i].y < 0 ? 0 : changed[i].y / 16;
-        int x1 = (changed[i].x + changed[i].w + 15) / 16, y1 = (changed[i].y + changed[i].h + 15) / 16;
-        if (x1 > v->mw) x1 = v->mw;
-        if (y1 > v->mh) y1 = v->mh;
-        for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) if (!v->mb[y * v->mw + x].changed) take_block(v, px, x, y);
-    }
-    for (int i = 0; i < total; i++) any += v->mb[i].changed;
-    if (!any && !key) return 0;                         /* nothing new: no picture at all */
+}
+
+/* Writes the blocks marked as changed. most > 0: after so many bytes the rest has to wait (they stay as they are) */
+static int write_picture(CVideo *v, int key, int scroll, int most, const uint8_t **data) {
+    Bits *o = &v->nal;
+    int run = 0;
     v->qp = v->next_qp;
     v->out.n = 0;
     for (int k = 0; k < 3; k++) { uint8_t *t = v->ref[k]; v->ref[k] = v->rec[k]; v->rec[k] = t; }
@@ -670,11 +662,13 @@ int c_video_frame(CVideo *v, const uint32_t *px, const CRect *changed, int n, in
     if (key) put(o, 2, 0); else put(o, 1, 0);           /* how old ones are forgotten: as usual */
     put_se(o, v->qp - 26);
     put_ue(o, 1);                                       /* no loop filter */
-    if (!key && any > 8) scroll = scrolled(v);
     for (int y = 0; y < v->mh; y++)
         for (int x = 0; x < v->mw; x++) {
+            Block *b = &v->mb[y * v->mw + x];
+            if (most && o->n >= (size_t)most) b->changed = 0;
             if (key) code_intra(v, o, x, y, 1 << 30, 0, 0);
             else code_inter(v, o, x, y, scroll, &run);
+            if (key || b->changed) b->qp = (uint8_t)v->qp;
         }
     if (run) put_ue(o, (uint32_t)run);
     put_end(o);
@@ -684,4 +678,33 @@ int c_video_frame(CVideo *v, const uint32_t *px, const CRect *changed, int n, in
     if (v->out.bad) { v->pictures = 0; return -C_ENOMEM; }           /* (the next one starts anew) */
     *data = v->out.b;
     return (int)v->out.n;
+}
+
+int c_video_frame(CVideo *v, const uint32_t *px, const CRect *changed, int n, int key, const uint8_t **data) {
+    int total = v->mw * v->mh, any = 0;
+    CRect all = {0, 0, v->w, v->h};
+    *data = 0;
+    key |= !v->pictures || v->out.bad;
+    v->out.bad = v->nal.bad = 0;
+    next_picture(v);
+    if (n <= 0 || key) { changed = &all; n = 1; }
+    for (int i = 0; i < n; i++) {
+        int x0 = changed[i].x < 0 ? 0 : changed[i].x / 16, y0 = changed[i].y < 0 ? 0 : changed[i].y / 16;
+        int x1 = (changed[i].x + changed[i].w + 15) / 16, y1 = (changed[i].y + changed[i].h + 15) / 16;
+        if (x1 > v->mw) x1 = v->mw;
+        if (y1 > v->mh) y1 = v->mh;
+        for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) if (!v->mb[y * v->mw + x].changed) take_block(v, px, x, y);
+    }
+    for (int i = 0; i < total; i++) any += v->mb[i].changed;
+    if (!any && !key) return 0;                         /* nothing new: no picture at all */
+    return write_picture(v, key, !key && any > 8 ? scrolled(v) : 0, 0, data);
+}
+
+int c_video_sharpen(CVideo *v, int most, const uint8_t **data) {
+    int any = 0;
+    *data = 0;
+    if (!v->pictures || v->out.bad) return 0;
+    next_picture(v);
+    for (int i = 0; i < v->mw * v->mh; i++) any += v->mb[i].changed = v->mb[i].qp > v->next_qp;
+    return any ? write_picture(v, 0, 0, most < 1 ? 1 : most, data) : 0;
 }

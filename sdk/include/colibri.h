@@ -240,6 +240,9 @@ CVideo *c_video_new(int w, int h, int quality);         /* even sizes up to 4096
    Annex B ("00 00 00 01" units, a key picture begins with SPS and PPS) */
 int c_video_frame(CVideo *v, const uint32_t *pixels, const CRect *changed, int n, int key, const uint8_t **data);
 void c_video_quality(CVideo *v, int quality);           /* from the next picture on (a slow line: less) */
+/* Nothing new on the screen, but time: what was written in a lower quality than now is made better, about
+   "most" bytes of it at once. Call it again until it gives 0 (everything is as good as the quality says). */
+int c_video_sharpen(CVideo *v, int most, const uint8_t **data);
 void c_video_free(CVideo *v);
 /* ... and into an .mp4 file. Times in milliseconds, growing; a picture stays until the next one. */
 typedef struct CMovie CMovie;
@@ -254,6 +257,7 @@ int c_tcp_accept(int listener, unsigned *ip, int *port);      /* who did: a conn
 void c_tcp_unlisten(int listener);
 int c_ssh(int what, CSsh *info);        /* signing in from another computer: C_SSH_... (info only for C_SSH_INFO) */
 int c_ssh_check_code(const char *code); /* only the SSH service */
+int c_ssh_me(char *out, int max);        /* how others reach this PC with ssh: "anna@192.168.1.20"; 0 = no network now ("anna@ADDRESS") */
 /* the computers one signs in to with ssh, by name (/documents/.ssh/config, the usual format) */
 #define C_SSH_HOSTS_FILE "/documents/.ssh/config"
 typedef struct { char name[48], user[48], host[128]; int port; } CSshHost;

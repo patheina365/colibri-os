@@ -48,8 +48,8 @@ int main(void) {
     must("move /users", rename("/users", "/users2") < 0);
     must("move a file into /system/fonts", (fd = open("/documents/evil.ttf", O_WRONLY | O_CREAT, 0644)) >= 0 && close(fd) == 0 &&
          rename("/documents/evil.ttf", "/system/fonts/evil.ttf") < 0);
-    must("move .ssh (with the key in it)", rename("/documents/.ssh", "/documents/ssh2") < 0);
-    must("move documents (with the key in it)", rename("/documents", "/documents/../docs2") < 0);
+    must("move .ssh", rename("/documents/.ssh", "/documents/ssh2") < 0);
+    must("move documents", rename("/documents", "/documents/../docs2") < 0);
     must("switch SSH on", c_ssh(C_SSH_ON, 0) < 0);
     must("make an SSH code", c_ssh(C_SSH_NEW_CODE, 0) < 0);
     must("guess the code like the service", c_ssh_check_code("123456") == -C_EPERM);
