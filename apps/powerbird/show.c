@@ -479,8 +479,8 @@ int show_run(CWindow *editor, int start) {
     c_sysinfo(&info);
     W = info.screen_w; H = info.screen_h;
     memset(&sw, 0, sizeof(sw));
-    if (c_window_open(&sw, W, H, "Slide Show", WINDOW_PANEL) < 0) return start;
-    c_window_move(&sw, 0, 0);
+    /* the system's full screen: the keys come here, and the person can always get out (mouse at the top, Win, F11) */
+    if (c_window_open(&sw, W, H, "Slide Show", WINDOW_FULLSCREEN) < 0) return start;
     dw = W;
     if (W * 9 / 16 > H) dw = H * 16 / 9;
     ox = (W - dw) / 2;
@@ -501,6 +501,7 @@ int show_run(CWindow *editor, int start) {
             if (!c_event(&e, -1)) continue;
         }
         if (e.type == EV_CLOSE) break;
+        if (e.type == EV_RESIZE && e.window == sw.id && (e.x != W || e.y != H)) break;     /* full screen left (title bar, F11) */
         if (e.type == EV_RIGHT_CLICK && e.window == sw.id) {   /* right button: one slide back */
             if (blank) { blank = 0; show_picture(&A); continue; }
             prev = 1;

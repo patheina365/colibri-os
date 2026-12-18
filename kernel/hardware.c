@@ -387,7 +387,7 @@ static void hw_heat_check(void) {
     if (!hw_cpu_temp(&v, &hot) || v < hot + 20) return;      /* 2 degrees over its limit */
     if (warned_at && now - warned_at < 10 * 60 * 1000) return;
     warned_at = now;
-    format(t, sizeof(t), "The processor is very hot (%d degrees) -- check the fan", v / 10);
+    format(t, sizeof(t), tr("The processor is very hot (%d degrees) -- check the fan"), v / 10);
     klog("Sensors: %s", t);
     toast(t);
 }
@@ -425,7 +425,7 @@ void hardware_service(void) {
                 if (hw[k].vendor == d->vid && hw[k].device == d->pid) {
                     format(hw_seen[i].name, sizeof(hw_seen[i].name), "%s", hw[k].name);
                     if ((d->kind == DEV_KEYBOARD || d->kind == DEV_MOUSE) && !d->trusted) break;   /* the code check says it */
-                    format(t, sizeof(t), hw[k].state == C_HW_NO_DRIVER ? "Plugged in: %s -- no driver yet" : "Plugged in: %s", hw[k].name);
+                    format(t, sizeof(t), tr(hw[k].state == C_HW_NO_DRIVER ? "%s is plugged in, but Colibri cannot use it yet." : "%s is plugged in."), hw[k].name);
                     klog("Devices: %s", t);
                     toast(t);
                     break;
@@ -434,7 +434,7 @@ void hardware_service(void) {
             hw_seen[i].used = 0;
             hw_scan();
             if (hw_seen[i].name[0]) {
-                format(t, sizeof(t), "Removed: %s", hw_seen[i].name);
+                format(t, sizeof(t), tr("%s was unplugged."), hw_seen[i].name);
                 klog("Devices: %s", t);
                 toast(t);
             }

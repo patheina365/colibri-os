@@ -321,7 +321,7 @@ void gpu_service(void) {
             nv_state = C_GPU_OFF;
             gfx_close(0);
             nv_say("The driver hangs: stopped after %lu s. Colibri keeps running; restart the PC to try again.", (now - nv_started) / 1000);
-            toast("The graphics card's driver got stuck and was stopped. Everything else goes on. The report is in " NV_REPORT_FILE);
+            toast(tr("The graphics card's driver got stuck and was stopped. Everything else keeps running."));
         }
     }
     /* the report onto the stick while it grows: even if the whole PC stopped, the last lines are there */

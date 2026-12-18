@@ -837,7 +837,7 @@ static int save_buf(const char *file, Buf *b) {
 int doc_save(const char *file) {
     Buf b = {0};
     int r;
-    put(&b, "PAGEBIRD 1\n", 11);
+    put(&b, "PAGEBIRD 1\n", 11);                 /* (sdk/lib/doctext.c reads this too: a new version or layout -> change it there) */
     putf(&b, "STYLES %ld\n", nstyles, 0, 0, 0, 0, 0, 0);
     for (int i = 0; i < nstyles; i++)
         putf(&b, "%ld %ld %ld %06lx %08lx\n", styles[i].family, styles[i].size, styles[i].flags, styles[i].color & 0xFFFFFF, styles[i].hl, 0, 0);

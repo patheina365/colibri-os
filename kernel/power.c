@@ -143,8 +143,8 @@ static void pw_low_check(void) {            /* at 10 and at 5 percent: say so, o
     at = b->percent <= C_BATTERY_LOW / 2 ? C_BATTERY_LOW / 2 : b->percent <= C_BATTERY_LOW ? C_BATTERY_LOW : 101;
     if (at >= told) return;
     told = at;
-    format(t, sizeof(t), at == C_BATTERY_LOW ? "The battery is at %d%%. Plug in the charger soon." :
-           "The battery is almost empty (%d%%). Save your work and plug in the charger.", b->percent);
+    format(t, sizeof(t), tr(at == C_BATTERY_LOW ? "The battery is at %d%%. Plug in the charger soon." :
+              "The battery is almost empty (%d%%). Save your work and plug in the charger."), b->percent);
     klog("Battery: %d %% left", b->percent);
     toast(t);
 }

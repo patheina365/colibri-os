@@ -21,6 +21,7 @@ typedef struct {
     int hidden, maximized;
     int old_x, old_y, old_w, old_h;
     int fullscreen;                 /* green button: the content covers the whole screen (see "Full screen") */
+    int fs_asked;                   /* ... because the program asked (WINDOW_FULLSCREEN): Esc goes to it */
     int fs_x, fs_y, fs_w, fs_h;     /* where it was before */
     int anim, was_active;           /* running animation (ANIM_*) */
     u64 anim_start;
@@ -95,6 +96,7 @@ static int buttons_hover = -1;  /* window whose close/minimize/zoom buttons are 
 static int windows_changed;     /* tell the taskbar on the next loop */
 /* full screen (see "Full screen" below) */
 static int fs_top, fs_dock;     /* 0..256: how far the menu bar (+ title bar) and the dock are slid in */
+static int fs_peek;             /* Win pressed in full screen: both stay in until a click elsewhere, Esc or Win again */
 static int fs_moving, fs_hover;
 static int dock_away, dock_moving;      /* 0..256: how far the dock has made room for the capture bar */
 static int fs_window(void);
@@ -448,6 +450,7 @@ int setting_get(int nr) {
     if (nr == SET_POWER_SAVE) return cfg_power;
     if (nr == SET_BRIGHTNESS) return brightness_get();
     if (nr == SET_BRIGHTNESS_REAL) return brightness_real();
+    if (nr == SET_LANGUAGE) return lang_get();
     return 0;
 }
 
@@ -462,6 +465,12 @@ static void broadcast_event(int type) {
 
 void setting_set(int nr, int value) {
     if (nr == SET_BRIGHTNESS) { brightness_set(value); return; }    /* (saved by itself, nobody has to draw again) */
+    if (nr == SET_LANGUAGE) {                           /* every window draws its texts again */
+        if (value == lang_get() || !lang_set(value)) return;
+        broadcast_event(EV_REDRAW);
+        mark_all_dirty();
+        return;
+    }
     if (nr == SET_WALLPAPER) {                          /* unpack it, then everyone draws again */
         if (value == cfg_wallpaper || !wallpaper_unpack(value)) return;
         cfg_wallpaper = value;
@@ -493,6 +502,7 @@ void setting_set(int nr, int value) {
 static void load_settings(void) {
     prefs_load();
     users_init();                       /* who uses this PC (needs the settings) */
+    lang_init();
     glass_wanted = prefs_get_int("system.glass", 1) != 0;
     cfg_power = prefs_get_int("system.power_save", 0) != 0;
     cfg_glass = glass_now();
@@ -501,37 +511,66 @@ static void load_settings(void) {
 }
 
 /* --- Notifications: cards at the top right, like on the Mac ---------------
-   Newest on top. A card slides in from the right, stays 5 seconds and slides
-   out again; a click on it closes it at once. The same message again only
-   makes it stay longer. */
+   Newest on top. A card slides in from the right and shows the whole message
+   (as many lines as it needs); it stays 5 seconds and longer for a long text,
+   and as long as the mouse is on it, then slides out again. The mouse on it
+   shows an x; a click anywhere on it closes it at once. The same message again
+   only makes it stay longer. */
 #define NOTE_MAX   4
 #define NOTE_W     380
 #define NOTE_GAP   10
 #define NOTE_LIFE  5000
 #define NOTE_SLIDE 260
-typedef struct { int used; char title[40], text[128], app[64]; u64 born, until; } Note;
+#define NOTE_LINES 6
+#define NOTE_TEXT_W (NOTE_W - 92)
+typedef struct { int used, lines; char title[40], text[256], app[64]; short cut[NOTE_LINES]; u64 born, until; } Note;
 static Note notes[NOTE_MAX];
-static int notes_moving;
+static int notes_moving, note_hover = -1;
 
-static void notes_dirty(void) { mark_over(screen_w - NOTE_W - 60, BAR_H, NOTE_W + 60, NOTE_MAX * 100 + 40); }
+/* where the message breaks into lines (at spaces; a word too long for a line is cut) -> how many lines */
+static int note_wrap(Note *n) {
+    char line[256];
+    int start = 0, k = 0;
+    n->lines = 0;
+    while (n->text[start] && n->lines < NOTE_LINES) {
+        int cut = 0, len = 0;
+        for (k = start; n->text[k]; k++) {
+            len = k - start + 1;
+            memcpy(line, n->text + start, len);
+            line[len] = 0;
+            if (text_width(line, FONT_NORMAL) > NOTE_TEXT_W) break;
+            if (n->text[k] == ' ') cut = k;
+        }
+        if (!n->text[k]) cut = k;                           /* the rest fits */
+        else if (!cut) cut = k > start + 1 ? k - 1 : k;     /* one long word */
+        n->cut[n->lines++] = (short)cut;
+        start = cut;
+        while (n->text[start] == ' ') start++;
+    }
+    return n->lines;
+}
+
+static void notes_dirty(void) { mark_over(screen_w - NOTE_W - 60, BAR_H, NOTE_W + 60, NOTE_MAX * (41 + NOTE_LINES * 21 + NOTE_GAP) + 40); }
 
 static void notify(const char *app, const char *title, const char *text) {
     int i;
     if (game_pid && strcmp(title, "Game mode")) { game_held++; return; }   /* playing: later */
     if (setup_mode) { klog("Not shown during the setup: %s", text); return; }
     for (i = 0; i < NOTE_MAX; i++)
-        if (notes[i].used && !strcmp(notes[i].text, text) && !strcmp(notes[i].title, title)) {
-            notes[i].until = ticks + NOTE_LIFE;
+        if (notes[i].used && (strlen(text) < sizeof(notes[i].text) ? !strcmp(notes[i].text, text) : !memcmp(notes[i].text, text, sizeof(notes[i].text) - 1)) && !strcmp(notes[i].title, title)) {
+            notes[i].until = ticks + NOTE_LIFE + 40 * (u64)strlen(notes[i].text);
             return;
         }
     memmove(&notes[1], &notes[0], sizeof(Note) * (NOTE_MAX - 1));
     memset(&notes[0], 0, sizeof(Note));
     notes[0].used = 1;
     for (i = 0; title[i] && i < 39; i++) notes[0].title[i] = title[i];
-    for (i = 0; text[i] && i < 127; i++) notes[0].text[i] = text[i];
+    for (i = 0; text[i] && i < (int)sizeof(notes[0].text) - 1; i++) notes[0].text[i] = text[i];
     for (i = 0; app[i] && i < 63; i++) notes[0].app[i] = app[i];
+    note_wrap(&notes[0]);
+    note_hover = -1;
     notes[0].born = ticks;
-    notes[0].until = ticks + NOTE_LIFE;
+    notes[0].until = ticks + NOTE_LIFE + 40 * (u64)i;          /* (a long text: longer, to read it) */
     notes_moving = 1;
     notes_dirty();
     kernel_wake();
@@ -548,15 +587,15 @@ int compositor_power_later(int mode, int seconds) {
     if (mode == 0) {
         if (!power_at) return -C_ENOENT;
         power_at = 0;
-        toast(power_mode == 2 ? "The planned restart was cancelled" : "The planned shutdown was cancelled");
+        toast(tr(power_mode == 2 ? "The planned restart was cancelled" : "The planned shutdown was cancelled"));
         return 0;
     }
     if ((mode != 1 && mode != 2) || seconds < 0 || seconds > 7 * 24 * 3600) return -C_EINVAL;
     power_mode = mode;
     power_at = ticks + (u64)seconds * 1000;
     power_warned = seconds <= 60;
-    if (seconds < 120) format(t, sizeof(t), "Colibri %s in %d seconds", mode == 2 ? "restarts" : "switches off", seconds);
-    else format(t, sizeof(t), "Colibri %s in %d minutes", mode == 2 ? "restarts" : "switches off", (seconds + 30) / 60);
+    if (seconds < 120) format(t, sizeof(t), tr(mode == 2 ? "Colibri restarts in %d seconds" : "Colibri switches off in %d seconds"), seconds);
+    else format(t, sizeof(t), tr(mode == 2 ? "Colibri restarts in %d minutes" : "Colibri switches off in %d minutes"), (seconds + 30) / 60);
     toast(t);
     klog("%s planned in %d s", mode == 2 ? "Restart" : "Shutdown", seconds);
     return 0;
@@ -566,7 +605,7 @@ static void power_check(void) {
     if (!power_at) return;
     if (!power_warned && power_at - ticks <= 60000 && power_at > ticks) {
         power_warned = 1;
-        toast(power_mode == 2 ? "Colibri restarts in 1 minute -- save your work" : "Colibri switches off in 1 minute -- save your work");
+        toast(tr(power_mode == 2 ? "Colibri restarts in 1 minute -- save your work" : "Colibri switches off in 1 minute -- save your work"));
     }
     if (ticks < power_at) return;
     power_at = 0;
@@ -599,7 +638,7 @@ void notify_from_program(const char *program_path, const char *name, const char 
     notify(app, title, text);
 }
 
-static int note_h(Note *n) { return text_width(n->text, FONT_NORMAL) > NOTE_W - 92 ? 82 : 62; }
+static int note_h(Note *n) { return 41 + (n->lines < 1 ? 1 : n->lines) * 21; }
 
 /* where card i is right now (x includes the slide) */
 static void note_rect(int i, int *x, int *y, int *h) {
@@ -618,19 +657,22 @@ static int note_at(int px, int py) {
     for (i = 0; i < NOTE_MAX; i++) {
         if (!notes[i].used) continue;
         note_rect(i, &x, &y, &h);
-        if (px >= x && px < x + NOTE_W && py >= y && py < y + h) return i;
+        if ((px >= x && px < x + NOTE_W && py >= y && py < y + h) || (px >= x - 7 && px < x + 15 && py >= y - 7 && py < y + 15)) return i;   /* (or its x) */
     }
     return -1;
 }
 
 static void note_remove(int i) {
+    note_hover = -1;
     memmove(&notes[i], &notes[i + 1], sizeof(Note) * (NOTE_MAX - 1 - i));
     memset(&notes[NOTE_MAX - 1], 0, sizeof(Note));
     notes_dirty();
 }
 
 static void notes_step(void) {
-    int i, moving = 0;
+    int i, moving = 0, hover = note_at(mx, my);
+    if (hover != note_hover) { note_hover = hover; notes_dirty(); }
+    if (hover >= 0 && notes[hover].until < ticks + NOTE_SLIDE + 1500) notes[hover].until = ticks + NOTE_SLIDE + 1500;   /* read in peace */
     for (i = 0; i < NOTE_MAX; i++) {
         if (!notes[i].used) continue;
         if (ticks >= notes[i].until) { note_remove(i); i--; continue; }
@@ -725,11 +767,24 @@ static u64 alloc_window_buffer(int pid, int w, int h, u32 **kernel_buf, u64 *pag
     return u;
 }
 
+static void fullscreen_turn(int id, int on, int asked);
+/* A panel as big as the screen covers everything, and nothing of the system is left to get away from it: only
+   the system's own programs may have one (the lock of Settings' questions too). Any other gets full screen, with
+   the system's ways out. */
+static int may_cover_screen(int pid) { return process_path_starts(pid, "/system/core/") || process_path_starts(pid, "/apps/settings/"); }
+
 int window_create(int pid, int width, int height, const char *title, u64 *user_buf) {
     int id, flags = width & 0x7FFF0000, old = topmost(), n, had_panels = has_panels();
     Window *w;
     width &= 0xFFFF;
-    if (flags & FRAMELESS) {
+    if ((flags & WINDOW_PANEL) && width >= screen_w && height >= screen_h && !may_cover_screen(pid)) {
+        flags = (flags & ~WINDOW_PANEL) | WINDOW_FULLSCREEN;
+        klog("A program that may not cover the screen opened a panel as big as it: full screen instead (%s)", title);
+    }
+    if ((flags & WINDOW_FULLSCREEN) && (flags & FRAMELESS)) return -C_EINVAL;
+    if (flags & WINDOW_FULLSCREEN) {
+        if (width < 80 || height < 40 || width > screen_w || height > screen_h) return -C_EINVAL;
+    } else if (flags & FRAMELESS) {
         if (width < 8 || height < 8 || width > screen_w || height > screen_h) return -C_EINVAL;
     } else if (width < 80 || height < 40 || width > screen_w || height > screen_h - BAR_H - TITLE_H) return -C_EINVAL;
     for (id = 0; id < MAX_WINDOWS && windows[id].used; id++) ;
@@ -768,6 +823,13 @@ int window_create(int pid, int width, int height, const char *title, u64 *user_b
     key_focus = -1;
     windows_changed = 1;
     notify_focus(old, id);
+    if (flags & WINDOW_FULLSCREEN) {                /* windowed later: a size that fits */
+        fullscreen_turn(id, 1, 1);
+        if (w->fs_w > screen_w - 24) w->fs_w = screen_w - 24;
+        if (w->fs_h > screen_h - BAR_H - TITLE_H - DOCK_H - 20) w->fs_h = screen_h - BAR_H - TITLE_H - DOCK_H - 20;
+        w->fs_x = (screen_w - w->fs_w) / 2;
+        w->fs_y = BAR_H + 8;
+    }
     window_mark_dirty(w);
     mark_dirty(0, screen_h - DOCK_H - 30, screen_w, DOCK_H + 30);
     return id;
@@ -1209,8 +1271,8 @@ static void draw_notes(void) {
     int i;
     for (i = NOTE_MAX - 1; i >= 0; i--) {
         Note *n = &notes[i];
-        int x, y, h, tx, maxw = NOTE_W - 92, cut, k;
-        char line[128];
+        int x, y, h, tx, cut, k;
+        char line[256];
         Node *icon = 0;
         if (!n->used) continue;
         note_rect(i, &x, &y, &h);
@@ -1229,31 +1291,18 @@ static void draw_notes(void) {
         }
         tx = x + 68;
         gfx_text(tx, y + 11, n->title, FONT_BOLD, text_color());
-        /* the message: one or two lines, broken at a space */
-        cut = 0;
-        if (text_width(n->text, FONT_NORMAL) > maxw) {
-            for (k = 0; n->text[k]; k++) {
-                memcpy(line, n->text, k);
-                line[k] = 0;
-                if (text_width(line, FONT_NORMAL) > maxw) break;
-                if (n->text[k] == ' ') cut = k;
-            }
-            if (!cut) cut = k > 1 ? k - 1 : k;
+        for (k = 0, cut = 0; k < n->lines; k++) {            /* the whole message, line by line (note_wrap) */
+            int len = n->cut[k] - cut;
+            memcpy(line, n->text + cut, len);
+            line[len] = 0;
+            gfx_text(tx, y + 33 + k * 21, line, FONT_NORMAL, text_color());
+            cut = n->cut[k];
+            while (n->text[cut] == ' ') cut++;
         }
-        if (!cut) gfx_text(tx, y + 33, n->text, FONT_NORMAL, text_color());
-        else {
-            const char *rest = n->text + cut;
-            memcpy(line, n->text, cut);
-            line[cut] = 0;
-            gfx_text(tx, y + 33, line, FONT_NORMAL, text_color());
-            while (*rest == ' ') rest++;
-            line[0] = 0;
-            for (k = 0; rest[k] && k < 120; k++) {           /* second line: cut with ... if too long */
-                line[k] = rest[k];
-                line[k + 1] = 0;
-                if (text_width(line, FONT_NORMAL) > maxw - 14) { line[k] = 0; format(line + k, 4, "..."); break; }
-            }
-            gfx_text(tx, y + 54, line, FONT_NORMAL, text_color());
+        if (i == note_hover) {                              /* the x: a click closes it */
+            draw_circle(x - 7, y - 7, 22, cfg_dark ? RGB(70, 72, 82) : RGB(236, 237, 241));
+            gfx_round_outline(x - 7, y - 7, 22, 22, 11, edge_color());
+            gfx_text(x - 7 + (22 - text_width("\xC3\x97", FONT_BOLD)) / 2, y - 7 + (22 - font_height(FONT_BOLD)) / 2 - 1, "\xC3\x97", FONT_BOLD, text_color());
         }
     }
 }
@@ -1277,7 +1326,7 @@ static void game_menu_toggle(void) {
         process_post_event(playbird_pid, &c);
         return;
     }
-    if (!app_program("/system/core/playbird", playbird_path, sizeof(playbird_path))) { toast("The game menu is missing (/system/core/playbird)"); return; }
+    if (!app_program("/system/core/playbird", playbird_path, sizeof(playbird_path))) { toast(tr("The game menu does not open: a part of Colibri is missing. Hold F8 for 5 seconds to repair it.")); return; }
     playbird_pid = process_start(playbird_path);
 }
 
@@ -1292,11 +1341,11 @@ static void game_set(int on, int pid) {
         game_pid = 0;
         cfg_glass = glass_now();
         klog("Game mode off");
-        if (held) { format(msg, sizeof(msg), "%d notification%s came while you played", held, held == 1 ? "" : "s"); notify("", "Game mode", msg); }
+        if (held) { format(msg, sizeof(msg), tr(held == 1 ? "%d notification came while you played" : "%d notifications came while you played"), held); notify("", "Game mode", msg); }
     }
     if (on) {
         int got = pid ? cores_game(pid) : -1;
-        if (got < 0) { notify("", "Game mode", "Open your game first, then Win+G"); return; }
+        if (got < 0) { notify("", "Game mode", tr("Open your game first, then Win+G")); return; }
         game_pid = pid;
         game_cores = got;
         game_held = game_frames = game_fps = 0;
@@ -1347,16 +1396,16 @@ static void draw_trust(void) {
     if (!kind) return;
     gfx_drop_shadow(x, y, TRUST_W, TRUST_H, 20, 30, 120, 10);
     glass_panel(x, y, TRUST_W, TRUST_H, 20, 1);
-    gfx_text(x + 28, y + 24, kind == 2 ? "New keyboard plugged in" : "New mouse plugged in", FONT_LARGE, text_color());
-    format(line, sizeof(line), "%s -- it can only be used once you allow it.", what);
+    gfx_text(x + 28, y + 24, tr(kind == 2 ? "New keyboard plugged in" : "New mouse plugged in"), FONT_LARGE, text_color());
+    format(line, sizeof(line), tr("%s -- it can only be used once you allow it."), what);
     gfx_text(x + 28, y + 64, line, FONT_NORMAL, text_color());
     if (kind == 2) {
-        gfx_text(x + 28, y + 92, "Type this number on the NEW keyboard, then Enter:", FONT_NORMAL, text_color());
+        gfx_text(x + 28, y + 92, tr("Type this number on the NEW keyboard, then Enter:"), FONT_NORMAL, text_color());
         gfx_text(x + 28, y + 118, code, FONT_TITLE, RGB((cfg_accent >> 16) & 255, (cfg_accent >> 8) & 255, cfg_accent & 255));
-        gfx_text(x + 28, y + TRUST_H - 34, "Esc on your old keyboard blocks it.", FONT_NORMAL, RGB(110, 112, 125));
+        gfx_text(x + 28, y + TRUST_H - 34, tr("Esc on your old keyboard blocks it."), FONT_NORMAL, RGB(110, 112, 125));
     } else {
-        gfx_text(x + 28, y + 96, "Allow it?  Enter = yes,  Esc = block", FONT_BOLD, text_color());
-        gfx_text(x + 28, y + TRUST_H - 34, "(Only you at the old keyboard can answer.)", FONT_NORMAL, RGB(110, 112, 125));
+        gfx_text(x + 28, y + 96, tr("Allow it?  Enter = yes,  Esc = block"), FONT_BOLD, text_color());
+        gfx_text(x + 28, y + TRUST_H - 34, tr("(Only you at the old keyboard can answer.)"), FONT_NORMAL, RGB(110, 112, 125));
     }
 }
 
@@ -1374,8 +1423,8 @@ static void draw_no_keyboard(void) {
     if (!help_showing()) return;
     gfx_drop_shadow(x, y, HELP_W, HELP_H, 16, 24, 110, 8);
     gfx_round_rect(x, y, HELP_W, HELP_H, 16, RGB(250, 250, 252));
-    gfx_text(x + 22, y + 16, "No keyboard found yet", FONT_LARGE, RGB(200, 40, 40));
-    gfx_text(x + 22, y + 48, "Keyboard works? Press any key. If not: take a photo of this box.", FONT_NORMAL, RGB(30, 30, 36));
+    gfx_text(x + 22, y + 16, tr("No keyboard found yet"), FONT_LARGE, RGB(200, 40, 40));
+    gfx_text(x + 22, y + 48, tr("Keyboard works? Press any key. If not: take a photo of this box."), FONT_NORMAL, RGB(30, 30, 36));
     usb_list(usb, sizeof(usb));
     ly = y + 80;
     {
@@ -1391,7 +1440,7 @@ static void draw_no_keyboard(void) {
         }
         if (col) ly = top + 120;
     }
-    if (!usb[0]) { gfx_text(x + 22, ly, "(no USB devices found)", FONT_BOLD, RGB(30, 30, 36)); ly += 20; }
+    if (!usb[0]) { gfx_text(x + 22, ly, tr("(no USB devices found)"), FONT_BOLD, RGB(30, 30, 36)); ly += 20; }
     klog_read(log, sizeof(log));                        /* the USB lines of the log, newest last */
     for (p = log; *p;) {
         char *e = p;
@@ -1586,9 +1635,9 @@ static void lock_power_draw(void) {
     if (lock_menu_open) {
         int mw = 170, mh = 2 * 36 + 12, mx0 = x + LOCK_BTN - mw, my0 = y - 10 - mh;
         gfx_round_rect(mx0, my0, mw, mh, 12, RGBA(30, 32, 40, 210));
-        gfx_text(mx0 + 18, my0 + 6 + (36 - font_height(FONT_NORMAL)) / 2, "Shut Down", FONT_NORMAL, RGB(255, 255, 255));
+        gfx_text(mx0 + 18, my0 + 6 + (36 - font_height(FONT_NORMAL)) / 2, tr("Shut Down"), FONT_NORMAL, RGB(255, 255, 255));
         gfx_fill(mx0 + 12, my0 + 6 + 36, mw - 24, 1, RGBA(255, 255, 255, 40));
-        gfx_text(mx0 + 18, my0 + 6 + 36 + (36 - font_height(FONT_NORMAL)) / 2, "Restart", FONT_NORMAL, RGB(255, 255, 255));
+        gfx_text(mx0 + 18, my0 + 6 + 36 + (36 - font_height(FONT_NORMAL)) / 2, tr("Restart"), FONT_NORMAL, RGB(255, 255, 255));
     }
 }
 static void lock_power_dirty(void) {
@@ -1636,7 +1685,7 @@ static void draw_lock(void) {
     else gfx_blit(0, 0, screen_w, screen_h, wallpaper, screen_w * gfx_scale, 0, 0);
     clock_read(&tm);
     clock_last_minute = tm.minute;
-    format(t, sizeof(t), "%s, %d %s", days[weekday(&tm)], tm.day, months[(tm.month + 11) % 12]);
+    format(t, sizeof(t), tr("%s, %d %s"), tr(days[weekday(&tm)]), tm.day, tr(months[(tm.month + 11) % 12]));
     w = text_width(t, FONT_LARGE);
     gfx_text(cx - w / 2, screen_h * 11 / 100, t, FONT_LARGE, RGBA(255, 255, 255, 225));
     format(t, sizeof(t), "%d:%02d", tm.hour, tm.minute);
@@ -1658,7 +1707,7 @@ static void draw_lock(void) {
     }
     lock_power_draw();
     if (sudo_locked_out()) {                    /* 10 wrong passwords: only the emergency console still takes it */
-        const char *a = "Locked after 10 wrong passwords", *b = "Hold F8 for 5 seconds to open the emergency console";
+        const char *a = tr("Locked after 10 wrong passwords"), *b = tr("Hold F8 for 5 seconds to open the emergency console");
         w = text_width(a, FONT_BOLD);
         gfx_text(cx - w / 2, fy + 8, a, FONT_BOLD, RGB(255, 190, 190));
         w = text_width(b, FONT_NORMAL);
@@ -1667,12 +1716,12 @@ static void draw_lock(void) {
     }
     if ((lock_wait_shown = sudo_wait_seconds()) > 0) {   /* too many wrong ones: a countdown */
         i64 sec = lock_wait_shown;
-        if (sec >= 3600) format(t, sizeof(t), "Try again in %ld:%02ld:%02ld", sec / 3600, sec / 60 % 60, sec % 60);
-        else format(t, sizeof(t), "Try again in %ld:%02ld", sec / 60, sec % 60);
+        if (sec >= 3600) format(t, sizeof(t), tr("Try again in %ld:%02ld:%02ld"), sec / 3600, sec / 60 % 60, sec % 60);
+        else format(t, sizeof(t), tr("Try again in %ld:%02ld"), sec / 60, sec % 60);
         gfx_round_rect(cx - 130, fy, 260, 38, 19, RGBA(255, 255, 255, 30));
         w = text_width(t, FONT_BOLD);
         gfx_text(cx - w / 2, fy + (38 - font_height(FONT_BOLD)) / 2, t, FONT_BOLD, RGBA(255, 255, 255, 200));
-        format(t, sizeof(t), "%d wrong passwords -- after 10 the PC locks", sudo_fails());
+        format(t, sizeof(t), tr("%d wrong passwords -- after 10 the PC locks"), sudo_fails());
         w = text_width(t, FONT_NORMAL);
         gfx_text(cx - w / 2, fy + 52, t, FONT_NORMAL, RGB(255, 190, 190));
         return;
@@ -1682,22 +1731,22 @@ static void draw_lock(void) {
     gfx_round_outline(cx - 130, fy, 260, 38, 19, RGBA(255, 255, 255, 70));
     for (i = 0; i < lock_len; i++) if ((lock_pw[i] & 0xC0) != 0x80) n++;
     if (users_count() && !users_has_pw(lock_sel)) {               /* an account without a password */
-        const char *a = "No password -- press Enter";
+        const char *a = tr("No password -- press Enter");
         w = text_width(a, FONT_NORMAL);
         gfx_text(cx - w / 2, fy + (38 - font_height(FONT_NORMAL)) / 2, a, FONT_NORMAL, RGBA(255, 255, 255, 200));
     } else if (!n) {
-        w = text_width("Enter Password", FONT_NORMAL);
-        gfx_text(cx - w / 2, fy + (38 - font_height(FONT_NORMAL)) / 2, "Enter Password", FONT_NORMAL, RGBA(255, 255, 255, 160));
+        w = text_width(tr("Enter Password"), FONT_NORMAL);
+        gfx_text(cx - w / 2, fy + (38 - font_height(FONT_NORMAL)) / 2, tr("Enter Password"), FONT_NORMAL, RGBA(255, 255, 255, 160));
     } else {
         int shown = n > 16 ? 16 : n, x0 = cx - (shown * 14 - 6) / 2;
         for (i = 0; i < shown; i++) draw_circle(x0 + i * 14, fy + 15, 8, white);
     }
     if (lock_msg && ticks < lock_msg_until) {
-        w = text_width(lock_msg, FONT_BOLD);
-        gfx_text(cx - w / 2, fy + 52, lock_msg, FONT_BOLD, RGB(255, 190, 190));
+        w = text_width(tr(lock_msg), FONT_BOLD);
+        gfx_text(cx - w / 2, fy + 52, tr(lock_msg), FONT_BOLD, RGB(255, 190, 190));
     } else {
-        const char *hint = lock_people_n > 1 ? "Pick who you are (click or arrow keys), type the password, then Enter"
-                                             : "Type your password, then Enter";
+        const char *hint = tr(lock_people_n > 1 ? "Pick who you are (click or arrow keys), type the password, then Enter"
+                                                : "Type your password, then Enter");
         w = text_width(hint, FONT_NORMAL);
         gfx_text(cx - w / 2, fy + 52, hint, FONT_NORMAL, RGBA(255, 255, 255, 140));
     }
@@ -2145,9 +2194,12 @@ static void draw_fs_title(void) {
     gfx_text((screen_w - tw) / 2, Y + 11, windows[id].title, FONT_BOLD, text_color());
 }
 
-static void fullscreen_set(int id, int on) {
+static void fullscreen_set(int id, int on) { fullscreen_turn(id, on, 0); }
+/* asked: the program wants it (also without WINDOW_RESIZABLE); Esc then goes to it */
+static void fullscreen_turn(int id, int on, int asked) {
     Window *w = &windows[id];
-    if (on == w->fullscreen || is_frameless(w) || (on && !(w->flags & WINDOW_RESIZABLE))) return;
+    if (on == w->fullscreen || is_frameless(w) || (on && !asked && !(w->flags & WINDOW_RESIZABLE))) return;
+    w->fs_asked = on && asked;
     if (on) {
         w->fs_x = w->x; w->fs_y = w->y; w->fs_w = w->w; w->fs_h = w->h;
         w->x = 0;
@@ -2166,6 +2218,12 @@ static void fullscreen_set(int id, int on) {
     windows_changed = 1;
     mark_all_dirty();
     klog("Full screen %s: %s", on ? "on" : "off", w->title);
+}
+
+int window_fullscreen_ask(int pid, int id, int on) {
+    if (id < 0 || id >= MAX_WINDOWS || !windows[id].used || windows[id].pid != pid || is_frameless(&windows[id])) return -C_EINVAL;
+    fullscreen_turn(id, on, 1);
+    return 0;
 }
 
 /* the old green button: as big as possible between the menu bar and the dock
@@ -2188,7 +2246,7 @@ static void maximize_toggle(int id) {
 static void dock_step(void) {
     static u64 last;
     u64 now = time_ms();
-    int want = 0, pid = capture_bar(), y = screen_h, step;
+    int want = 0, pid = capture_bar_slides(), y = screen_h, step;
     for (int i = 0; i < MAX_WINDOWS; i++) {
         if (!windows[i].used) continue;
         if (windows[i].pid == pid && (windows[i].flags & WINDOW_PANEL)) want = 256;
@@ -2214,7 +2272,7 @@ static void fs_step(void) {
     if (id != was) {                                    /* full screen began or ended (or another window came in front) */
         if (id >= 0 || was >= 0) mark_all_dirty();
         was = id;
-        fs_top = fs_dock = fs_hover = 0;
+        fs_top = fs_dock = fs_hover = fs_peek = 0;
     }
     fs_moving = 0;
     if (id < 0) { fs_last = 0; return; }
@@ -2225,8 +2283,8 @@ static void fs_step(void) {
     over = over >= 0 && (windows[over].flags & WINDOW_PANEL) && !fs_panel_kind(&windows[over]);
     if (mouse_buttons & 1) { want_top = fs_top == 256; want_dock = fs_dock == 256; }   /* dragging: no change */
     else {
-        want_top = my <= 1 || (fs_top && (my < BAR_H + TITLE_H + 6 || over));
-        want_dock = my >= screen_h - 2 || (fs_dock && (my >= dock_y - 16 || over));
+        want_top = fs_peek || my <= 1 || (fs_top && (my < BAR_H + TITLE_H + 6 || over));
+        want_dock = fs_peek || my >= screen_h - 2 || (fs_dock && (my >= dock_y - 16 || over));
     }
     step = fs_last && now - fs_last < 60 ? (int)(now - fs_last) * 256 / FS_SLIDE_MS : 256 * 16 / FS_SLIDE_MS;
     if (step < 1) step = 1;
@@ -2266,6 +2324,7 @@ static int fs_title_click(void) {
 static void mouse_down(void) {
     int id;
     if (locked) { lock_click(); return; }
+    if (fs_peek && ((id = window_at(mx, my)) < 0 || !(windows[id].flags & WINDOW_PANEL)) && !(fs_top == 256 && my < BAR_H + TITLE_H)) fs_peek = 0;
     if ((id = note_at(mx, my)) >= 0) { note_remove(id); return; }   /* a click closes a notification */
     if (fs_title_click()) return;
     {
@@ -2476,7 +2535,7 @@ static void handle_key(InputEvent *e) {
     if (locked) { lock_key(e); return; }
     if (dnd.state == 1 && e->key == K_ESC) { dnd_cancel(); return; }   /* carrying: Esc lets it go nowhere */
     if ((e->key == 'l' || e->key == 'L') && e->ctrl && e->alt) {   /* Ctrl+Alt+L: lock */
-        if (compositor_lock() < 0) toast("Set a password first (Settings or: sudo passwd)");
+        if (compositor_lock() < 0) toast(tr("To lock the screen, give yourself a password first: Settings > Users."));
         return;
     }
     if (setup_mode && (e->key == K_SUPER || e->key == K_SUPER_OPEN || (e->key == ' ' && e->alt))) return;
@@ -2488,6 +2547,7 @@ static void handle_key(InputEvent *e) {
         return;
     }
     if (e->key == K_SUPER_OPEN || (e->key == ' ' && e->alt)) {
+        if (fs_window() >= 0) fs_peek = !fs_peek;      /* full screen: Win brings the menu bar and the dock, too */
         if (has_panels()) {                 /* the taskbar opens its start panel */
             for (id = 0; id < MAX_WINDOWS; id++)
                 if (windows[id].used && (windows[id].flags & WINDOW_PANEL)) {
@@ -2508,7 +2568,8 @@ static void handle_key(InputEvent *e) {
         if (id >= 0) send_to_window(id, EV_CLOSE, 0, 0);
         return;
     }
-    if (!setup_mode && key_focus < 0 && (e->key == K_F11 || (e->key == K_ESC && fs_window() >= 0))) {
+    if (e->key == K_ESC && fs_peek) { fs_peek = 0; return; }
+    if (!setup_mode && key_focus < 0 && (e->key == K_F11 || (e->key == K_ESC && fs_window() >= 0 && !windows[fs_window()].fs_asked))) {
         id = topmost();                                 /* F11: full screen on/off; Esc: off */
         if (id >= 0 && (windows[id].fullscreen || (windows[id].flags & WINDOW_RESIZABLE))) {
             fullscreen_set(id, !windows[id].fullscreen);
@@ -2596,7 +2657,7 @@ static void shell_keep_alive(void) {
             if (!shell[i].fails || ticks - shell[i].first_fail > 30000) { shell[i].fails = 0; shell[i].first_fail = ticks; }
             if (++shell[i].fails >= 5) {
                 char t[96];
-                format(t, sizeof(t), "%s keeps crashing -- hold F8 for 5 seconds to repair it", shell[i].name);
+                format(t, sizeof(t), tr("%s keeps crashing -- hold F8 for 5 seconds to repair it"), shell[i].name);
                 toast(t);
                 klog("%s gave up after 5 crashes", shell[i].path);
                 shell[i].fails = -1;

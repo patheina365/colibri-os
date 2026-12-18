@@ -16,6 +16,10 @@ long c_syscall(long nr, long a, long b, long c, long d, long e);
 typedef uint32_t CColor;
 #define C_RGB(r, g, b) (0xFF000000u | ((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b))
 #define C_RGBA(r, g, b, a) (((uint32_t)(a) << 24) | ((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b))
+/* "#RGB", "#RGBA", "#RRGGBB", "#RRGGBBAA" (the # may be missing) -> *c; how many letters it took, 0 = no colour */
+int c_color_hex(const char *s, uint32_t *c);
+/* CSS: "#hex", "rgb(...)", "rgba(...)", "hsl(...)", "hsla(...)", the 148 names, system colours, "transparent". 1 = it is one */
+int c_color_css(const char *s, uint32_t *c);
 /* Traffic lights: good, warning, bad (the system colours, like on the Mac) */
 #define C_COLOR_GOOD C_RGB(52, 199, 89)
 #define C_COLOR_WARN C_RGB(255, 159, 10)
@@ -62,6 +66,9 @@ typedef struct {
 
 /* flags: 0, WINDOW_RESIZABLE, WINDOW_TRANSPARENT (or both) */
 int c_window_open(CWindow *win, int width, int height, const char *title, int flags);
+/* Full screen for your window (a slide show, a game, a film), or back: an EV_RESIZE follows. Or open it so
+   at once with WINDOW_FULLSCREEN. The person can always leave it: mouse at the top, Win, F11. 0 = ok */
+int c_window_fullscreen(CWindow *win, int on);
 void c_window_title(CWindow *win, const char *title);
 void c_window_min_size(CWindow *win, int width, int height);   /* the user cannot make it smaller (content size; 0, 0 = the usual 200 x 120) */
 void c_window_title_color(CWindow *win, CColor color);    /* title bar in your colour (0 = glass as usual) */
@@ -95,6 +102,9 @@ int c_font_height(int font);
 /* Text that wraps at width w. Returns the height used */
 int c_text_wrap(CWindow *win, int x, int y, int w, const char *text, int font, CColor color);
 
+/* Copy and paste between programs. n bytes of text (at most C_CLIPBOARD_MAX) */
+int c_copy_text(const char *text, size_t n);                     /* 0 = ok */
+char *c_paste_text(size_t *n);                                   /* malloc'd, with a 0 behind it; 0 = nothing was copied. n may be 0 */
 /* Small helpers that many apps need */
 void c_size_text(char *out, int max, unsigned long long bytes);  /* "512 bytes", "1.5 KB", "12.3 MB", "2.0 GB" */
 float c_ease(float t);                        /* animations: 0..1 -> 0..1, slow at both ends (outside 0..1: clamped) */
@@ -113,6 +123,7 @@ extern CTheme c_theme;
 void c_theme_load(void);        /* c_event calls it on EV_REDRAW, c_window_open too */
 
 /* --- Controls (immediate mode: draw everything again each frame) ------------ */
+#define C_DOUBLE_CLICK 450      /* two clicks within so many milliseconds are a double click */
 typedef struct {
     int mx, my;                 /* mouse inside the window */
     int down;                   /* left button held right now */
@@ -136,6 +147,9 @@ int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text
 int c_switch(CWindow *win, CUi *ui, int x, int y, int *value);
 /* A slider w points wide: drag or click the line; *value from lo to hi. Returns 1 = changed */
 int c_slider(CWindow *win, CUi *ui, int x, int y, int w, int *value, int lo, int hi);
+/* A scroll bar, w points wide (14 is usual): *at = the first line (or point) shown, of total, shown fit
+   into the view. Nothing is drawn when all fits. 1 = the user moved it */
+int c_scrollbar(CWindow *win, CUi *ui, int x, int y, int w, int h, long total, long shown, long *at);
 /* One-line text field. id = your own number > 0. Returns 1 = Enter */
 int c_textfield(CWindow *win, CUi *ui, int id, int x, int y, int w, char *text, int max, const char *placeholder);
 /* The same for passwords: shows only dots */
@@ -166,6 +180,32 @@ int c_ask(CWindow *win, CUi *ui, const char *title, const char *text, const char
 int c_ask_room(CWindow *win, CUi *ui, const char *title, const char *text, const char *yes, const char *no,
                int room, int *rx, int *ry, int *rw);
 
+/* The same card for the sudo password, e.g. before saving into /system: draw it last, every frame.
+   1 = allowed now (for 5 minutes; at once when it still is), 3 = Cancel, 0 = nothing yet. A wrong
+   password is said on the card */
+#define C_ASK_SUDO_FIELD 63         /* the field's number (c_textfield id) */
+int c_ask_sudo(CWindow *win, CUi *ui, const char *title, const char *text);
+
+/* Before closing or opening another one: "Save the changes?" (what: "to this presentation", may be 0).
+   1 = Save, 2 = Don't Save, 3 = Cancel, 0 = nothing yet. Draw it last, every frame */
+int c_ask_save(CWindow *win, CUi *ui, const char *what);
+/* The window's title for a document: its file's name ("untitled" when there is none yet), a dot
+   when changed. Call it every frame: it only tells the system when the title changes */
+void c_window_document(CWindow *win, const char *path, const char *untitled, int modified);
+
+/* The search strip at the bottom of a window (Ctrl+F): the field, "3 of 12", ‹ › and Done.
+   c_find_bar draws it (C_FINDBAR_H high, at y) and says what to do; c_find_step is the same for
+   F3 / Shift+F3. C_FINDBAR_NEW: look for f->text from the start; NEXT / BEFORE: go on; DONE: it closed
+   (light nothing up any more). found / at: what was found, from the text area or viewer */
+typedef struct { char text[128], searched[128]; int on; } CFindBar;
+enum { C_FINDBAR_NOTHING, C_FINDBAR_NEW, C_FINDBAR_NEXT, C_FINDBAR_BEFORE, C_FINDBAR_DONE };
+#define C_FINDBAR_H 52
+#define C_FINDBAR_FIELD 62             /* the field's number (c_textfield id) */
+void c_find_bar_open(CFindBar *f, CUi *ui);
+void c_find_bar_close(CFindBar *f, CUi *ui);
+int c_find_step(CFindBar *f, int dir);
+int c_find_bar(CWindow *win, CUi *ui, CFindBar *f, int x, int y, int w, int found, int at);
+
 /* --- System ------------------------------------------------------------------ */
 int c_spawn(const char *path);
 /* Start a program with a file: it gets the file as argv[1] */
@@ -176,6 +216,28 @@ int c_sysinfo(CSysInfo *info);
 int c_processes(CProcess *list, int max);
 int c_kill(int pid);
 uint64_t c_millis(void);        /* since boot */
+
+/* --- Languages: every text a person reads in the language they chose ------------
+   Write texts in English and pass them through c_tr:
+       c_text(&win, x, y, c_tr("No files here"), C_FONT_NORMAL, c_theme.text);
+       snprintf(t, sizeof(t), c_tr("%d files"), n);      the format is translated, not the result
+   c_tr gives the text in the system language, or the English text itself when there is no
+   translation. Translations: /system/lang/<code>.txt (the system's) and <your program's
+   folder>/lang/<code>.txt (your own: apps/<name>/lang/de.txt in the source, it wins); the
+   file is described in sdk/langtab.h. The returned text stays valid.
+   The SDK's controls translate their labels themselves: c_button, c_menu, c_menu_set, c_ask...,
+   placeholders of fields, c_sidebar, c_toolbar..., c_group..., window titles. c_text never does
+   (it draws names and what people wrote).
+   When the language changes, every window gets EV_REDRAW: draw again, the texts follow (menus
+   and window titles are sent again by the SDK). Texts you keep yourself: build them again then. */
+const char *c_tr(const char *english);
+int c_language(void);                       /* C_LANG_EN, C_LANG_DE ... */
+void c_language_set(int lang);              /* for everyone, at once (Setup, Settings, the command "language") */
+const char *c_language_code(int lang);      /* "en", "de" ("" = no such language) */
+const char *c_language_name(int lang);      /* "English", "Deutsch" -- each in its own language */
+int c_language_check(void);                 /* (c_event) asks again: 1 = it changed since the last time */
+char c_decimal_point(void);                 /* '.' or ',' (German: 1,5 MB) */
+const char *c_tr_keys(const char *keys, char *out, int max);   /* "Ctrl+Shift+S" -> "Strg+Umschalt+S" (the key names translated); -> out */
 
 /* --- Shell (desktop and taskbar) ---------------------------------------------- */
 void c_window_move(CWindow *win, int x, int y);             /* WINDOW_PANEL and WINDOW_OVERLAY only */
@@ -201,10 +263,17 @@ int c_menu_pick(int window_id, int item);                 /* (taskbar) */
 int c_open_dialog(CWindow *parent, const char *title, const char *types, char *out, int max);
 int c_save_dialog(CWindow *parent, const char *title, const char *suggested, char *out, int max);
 
-/* --- Pictures (PNG, JPEG, GIF, BMP) and unpacking (DEFLATE) --------------
+/* --- Pictures (PNG, JPEG, GIF, BMP, ICO, QOI) and unpacking (DEFLATE) --------------
    Pixels are 0xAARRGGBB, w * h of them, from malloc: free() them. 0 = cannot read. */
 uint32_t *c_image_load(const char *path, int *w, int *h);
 uint32_t *c_image_decode(const unsigned char *data, size_t len, int *w, int *h, int *has_alpha);
+/* A picture in any size: it keeps smaller copies of itself, so that it is smooth and fast when small */
+typedef struct { int w, h, levels; uint32_t *px[16]; } CPicture;
+int c_picture_make(CPicture *p, uint32_t *px, int w, int h);     /* takes px over (from malloc). 0 = ok */
+void c_picture_free(CPicture *p);
+void c_picture_draw(CWindow *win, const CPicture *p, int x, int y, int w, int h);   /* points; from 4 times its size on one sees its pixels */
+uint32_t *c_image_turned(uint32_t *px, int *w, int *h, int quarters);               /* to the right; frees px; 0 = no memory */
+unsigned char *c_inflate_most(const unsigned char *in, size_t len, size_t *out_len, size_t most);   /* raw deflate, all or nothing: more than most bytes = 0 */
 unsigned char *c_inflate_raw(const unsigned char *in, size_t len, size_t *out_len);    /* malloc'd, 0 = broken */
 unsigned char *c_inflate_zlib(const unsigned char *in, size_t len, size_t *out_len);
 unsigned char *c_inflate_gzip(const unsigned char *in, size_t len, size_t *out_len);
@@ -214,20 +283,23 @@ uint32_t c_crc32(const void *data, size_t len);     /* the zip/PNG checksum (fas
 int c_image_save(const char *path, const uint32_t *pixels, int w, int h);   /* as PNG (without alpha). 0 = ok */
 
 /* --- Seeing the screen: screenshots, recording, streaming ------------------------------
-   Every program may ask. The person decides and picks the part (the system's own question);
-   the menu bar shows it until you end it, and they can end it there any time.
+   Every program may ask; the system shows the question in a small window of its own, and the
+   person allows it or not. After a yes your program sees the whole screen and decides itself
+   what it makes of it: one photo, a film, a stream, all of it or a part (c_capture_area). The
+   menu bar shows it until you end it; a click there shows what you see, or ends it.
      int h = c_capture_ask("Streams the screen to your Mac");      (< 0: not possible now)
      in your loop: CCapture c;
        if (c_capture_state(h, &c) == C_CAPTURE_ASKING) ... wait;   REFUSED or ENDED: stop
        ON: pixels = malloc(c.w * c.h * 4), then for every picture
            n = c_capture_frame(h, &c, pixels, 0);   parts that changed (0 = nothing new), c.changed[]
      c_capture_end(h);
-   The size stays the same from ON to the end. all = 1 writes the whole picture
+   The size stays the same from ON to the end, unless you call c_capture_area. all = 1 writes the whole picture
    (the first time anyway). Give it the same pixels every time: it compares with them. */
 int c_capture_ask(const char *what);
 int c_capture_state(int h, CCapture *c);                                      /* -> C_CAPTURE_... */
 int c_capture_frame(int h, CCapture *c, uint32_t *pixels, int all);           /* -> changed parts, < 0 = it has ended */
 void c_capture_end(int h);
+int c_capture_area(int h, CRect area);      /* only this part of the screen (points) from now on: c.w / c.h change. 0 = ok */
 CRect c_capture_mouse(const CCapture *c, uint32_t *pixels);                   /* draws the pointer into a picture (into a copy!); -> where */
 int c_captures(CCaptureUse list[C_CAPTURES]);                                 /* who sees the screen now, or asks for it -> how many */
 
@@ -249,6 +321,335 @@ typedef struct CMovie CMovie;
 CMovie *c_movie_new(const char *path, int w, int h);
 int c_movie_add(CMovie *m, const uint8_t *data, int bytes, int key, uint64_t time_ms);   /* what c_video_frame gave. < 0 = no room */
 int c_movie_end(CMovie *m, uint64_t time_ms);           /* 0 = the file is whole */
+
+/* --- Painting shapes (sdk/lib/paint.c) -----------------------------------------------------------
+   Lines and curves with smooth edges, thick lines, clipping to any shape, see-through colours, turned
+   pictures. In REAL pixels of a window or canvas, after a matrix:
+     CPath p = {0};  c_path_move(&p, 10, 10); c_path_curve(&p, ...); c_path_close(&p);
+     CPaint g;  c_paint_start(&g, &win);  c_paint_fill(&g, &p, c_matrix_none, 0, c_theme.accent);
+     c_paint_end(&g);  c_path_free(&p); */
+typedef struct { float a, b, c, d, e, f; } CMatrix;                 /* x' = a x + c y + e,  y' = b x + d y + f */
+extern const CMatrix c_matrix_none;
+CMatrix c_matrix_mul(CMatrix first, CMatrix then);
+int c_matrix_invert(CMatrix m, CMatrix *out);                       /* 0 = there is no way back */
+void c_matrix_point(CMatrix m, float x, float y, float *ox, float *oy);
+float c_matrix_scale(CMatrix m);
+typedef struct { unsigned char *op; float *xy; int ops, op_cap, n, cap; float x, y, sx, sy; } CPath;      /* all 0 = empty */
+void c_path_move(CPath *p, float x, float y);
+void c_path_line(CPath *p, float x, float y);
+void c_path_curve(CPath *p, float x1, float y1, float x2, float y2, float x3, float y3);
+void c_path_quad(CPath *p, float x1, float y1, float x2, float y2);
+void c_path_close(CPath *p);
+void c_path_rect(CPath *p, float x, float y, float w, float h);
+void c_path_circle(CPath *p, float cx, float cy, float rx, float ry);
+void c_path_add(CPath *p, const CPath *q, CMatrix m);
+void c_path_clear(CPath *p);
+void c_path_free(CPath *p);
+int c_path_box(const CPath *p, CMatrix m, float *x0, float *y0, float *x1, float *y1);      /* 0 = empty */
+#define C_DASHES 16
+typedef struct { float width; int cap, join; float miter; float dash[C_DASHES]; int dashes; float dash_start; } CStroke;   /* cap 0 flat, 1 round, 2 square; join 0 pointed, 1 round, 2 cut off */
+enum { C_BLEND_NORMAL, C_BLEND_MULTIPLY, C_BLEND_SCREEN, C_BLEND_OVERLAY, C_BLEND_DARKEN, C_BLEND_LIGHTEN, C_BLEND_DODGE, C_BLEND_BURN,
+       C_BLEND_HARD_LIGHT, C_BLEND_SOFT_LIGHT, C_BLEND_DIFFERENCE, C_BLEND_EXCLUSION };
+typedef struct CMask CMask;
+typedef struct { CWindow *win; int x0, y0, x1, y1; CMask *mask; int opacity; int blend; } CPaint;    /* opacity 0..255, blend: C_BLEND_... (set them as you like) */
+void c_paint_start(CPaint *p, CWindow *win);                        /* draws inside the window's c_clip */
+void c_paint_keep(CPaint *to, const CPaint *from);                  /* a copy, to go back to later (c_paint_end on both) */
+void c_paint_end(CPaint *p);
+typedef void (*CShade)(void *who, int x, int y, int n, uint32_t *out);      /* the colours of n pixels from x, y on: for colour runs, patterns ... */
+void c_paint_fill(const CPaint *p, const CPath *path, CMatrix m, int even_odd, CColor color);
+void c_paint_fill_with(const CPaint *p, const CPath *path, CMatrix m, int even_odd, CColor color, CShade shade, void *who);   /* shade 0: color */
+void c_paint_stroke(const CPaint *p, const CPath *path, CMatrix m, const CStroke *s, CColor color);
+void c_paint_stroke_with(const CPaint *p, const CPath *path, CMatrix m, const CStroke *s, CColor color, CShade shade, void *who);
+void c_paint_clip(CPaint *p, const CPath *path, CMatrix m, int even_odd);   /* from now on only inside this shape, too */
+void c_paint_clip_alpha(CPaint *p, const CWindow *alpha);           /* ... and only as much as this canvas (as big as the window) is opaque */
+void c_paint_picture(const CPaint *p, const CPicture *pic, CMatrix m, CColor tint);    /* m: the picture's pixels -> the window's. tint: only this colour, where the picture is opaque (0 = as it is) */
+
+/* --- The letters of a font file in memory, as paths (sdk/lib/outline.c) --------------------------------
+   TrueType, OpenType, and the kinds inside PDF files (CFF, Type 1). The data stays yours and must stay.
+   Letters have numbers ("glyphs"); 1 unit = the size of the font, y goes up. */
+typedef struct COutline COutline;
+enum { C_OUTLINE_TRUETYPE, C_OUTLINE_CFF, C_OUTLINE_CFF_CID, C_OUTLINE_TYPE1 };
+COutline *c_outline_open(const void *data, size_t n);               /* 0 = not a font it knows */
+void c_outline_free(COutline *o);
+int c_outline_kind(const COutline *o);
+int c_outline_count(const COutline *o);
+int c_outline_char(const COutline *o, int unicode);                 /* the glyph of a letter, 0 = it has none */
+int c_outline_named(const COutline *o, const char *name);           /* ... by its name in the font ("Aacute"), -1 = none */
+int c_outline_code(const COutline *o, int code);                    /* ... by the font's own table of 256 (CFF, Type 1); -1 = none */
+int c_outline_cid(const COutline *o, int cid);                      /* ... by its number in a big Asian font */
+int c_outline_mapped(const COutline *o, int platform, int encoding, int code);      /* ... by one of a TrueType file's tables */
+int c_outline_glyph(const COutline *o, int glyph, CPath *p, CMatrix m);     /* added to p. < 0 = there is no such glyph */
+float c_outline_advance(const COutline *o, int glyph);              /* how far to the next letter */
+int c_outline_name(const COutline *o, int which, char *out, int max);   /* its own name (TrueType, OpenType): 1 family, 2 style, 4 full name, 5 version. -> length, 0 = none */
+void c_outline_lines(const COutline *o, float *up, float *down);    /* above and below the line (down < 0) */
+
+/* --- ZIP files (sdk/lib/archive.c) ----------------------------------------------------------------------
+   What is inside, and one file out of it (whole and with the right checksum, or not at all). The ZIP
+   is read from memory (data must stay while it is open) or from its file. Names are as the ZIP says
+   them (UTF-8): before writing anything with them, check them */
+typedef struct CZip CZip;
+typedef struct { const char *name; uint64_t size, packed; int folder, locked, readable, link; } CZipEntry;    /* locked: a password; link: a Unix link */
+CZip *c_zip_open(const unsigned char *data, size_t n, char *why, int max);    /* 0 = not a (whole) ZIP; why says it */
+CZip *c_zip_open_file(const char *path, char *why, int max);
+int c_zip_count(const CZip *z);
+int c_zip_entry(const CZip *z, int i, CZipEntry *e);                         /* 0 = ok */
+int c_zip_find(const CZip *z, const char *name);                             /* -> its number, -1 = not there */
+unsigned char *c_zip_read(const CZip *z, int i, size_t most, size_t *n, char *why, int max);   /* malloc'd (a 0 is not added) */
+void c_zip_close(CZip *z);
+/* Any archive: ZIP, TAR, TAR packed with gzip (.tar.gz, .tgz), one gzip file (.gz) */
+typedef struct CArchive CArchive;
+typedef struct { const char *name; uint64_t size; int folder, link, locked, readable; } CArchiveEntry;
+CArchive *c_archive_open(const char *path, char *why, int max);
+int c_archive_count(const CArchive *a);
+int c_archive_entry(const CArchive *a, int i, CArchiveEntry *e);
+unsigned char *c_archive_read(const CArchive *a, int i, size_t most, size_t *n, char *why, int max);
+const char *c_archive_kind(const CArchive *a);                               /* "ZIP", "TAR (gzip)" ... */
+void c_archive_close(CArchive *a);
+/* Unpacking, like the Mac's Archive Utility: into a new folder next to the archive ("Photos", "Photos 2"
+   ...; where nothing may be written: in Documents), a single .gz file as its file. Nothing is ever
+   overwritten, the archive stays. First all is checked -- names with .. or from the top, passwords,
+   the room in memory and on the stick -- then it goes into a hidden folder that gets its name only
+   when all is there; on any problem nothing is left behind. step (may be 0): how far; 0 back = stop.
+   0 = done (made: where; why: a note, e.g. links that were left out), < 0 = not (why says why) */
+int c_unpack(const char *path, char *made, int made_max, char *why, int max, int (*step)(void *ctx, uint64_t done, uint64_t all), void *ctx);
+
+/* --- JSON (sdk/lib/json.c) --------------------------------------------------------------------------
+   The whole text becomes a tree; asking for what is not there gives an empty node, never 0:
+   c_json_num(c_json_at(c_json_get(root, "scale"), 1), 1) */
+enum { C_JSON_NONE, C_JSON_NULL, C_JSON_FALSE, C_JSON_TRUE, C_JSON_NUMBER, C_JSON_TEXT, C_JSON_LIST, C_JSON_OBJECT };
+typedef struct CJson { int type, n; double num; const char *text; struct CJson *items; const char **keys; struct CJsonDoc *doc; } CJson;
+CJson *c_json_parse(const char *text, size_t n, char *why, int max);         /* 0 = broken (why says where) */
+void c_json_free(CJson *root);
+const CJson *c_json_get(const CJson *object, const char *key);
+const CJson *c_json_at(const CJson *list, int i);
+int c_json_count(const CJson *list_or_object);
+double c_json_num(const CJson *o, double otherwise);
+const char *c_json_text(const CJson *o);                                     /* "" when it is no text */
+/* A number (12, -3.5e-2) at s, not reading at or behind end. *after: behind it, = s when there is none */
+double c_number_read(const char *s, const char *end, const char **after);
+/* base64 (sdk/lib/base64.c): what is not a base64 letter is passed over; also the kind for links (- _). malloc'd */
+unsigned char *c_base64_decode(const char *s, size_t n, size_t *out_n);
+char *c_base64_encode(const void *data, size_t n);                              /* with = at the end, and a 0 */
+
+/* --- XML, piece by piece (sdk/lib/xml.c) -----------------------------------------------------------
+   CXml x; c_xml_start(&x, text, n); while ((k = c_xml_next(&x)) != C_XML_END) ... For a tag: x.name
+   ("m:color"), x.local ("color"), x.closing (</...>), x.empty (<.../>), and c_xml_attr. For text:
+   x.text, x.text_n as they are (c_xml_decode makes &amp; ... into letters; x.raw: CDATA, nothing to decode) */
+enum { C_XML_END, C_XML_TAG, C_XML_TEXT };
+typedef struct { const char *d; size_t n, at; char name[64]; const char *local; int closing, empty, raw; const char *attrs, *text; size_t attrs_n, text_n; } CXml;
+void c_xml_start(CXml *x, const char *data, size_t n);
+int c_xml_next(CXml *x);
+int c_xml_attr(const CXml *x, const char *name, char *out, int max);         /* 1 = it has it. "x" finds x and m:x */
+int c_xml_decode(const char *s, size_t n, char *out, int max);               /* -> its length */
+
+/* --- 3D models (sdk/lib/model.c) ---------------------------------------------------------------------
+   STL, OBJ (with its .mtl and pictures), PLY, glTF / GLB and 3MF. c_model_open also reads the files the
+   model names next to it (never above it). Up is +Y; models made for 3D printers (+Z up) are turned.
+   Drawing: into a rectangle of a window, over what is there; fine = smooth edges (slower, when still) */
+typedef struct CModel CModel;
+typedef struct { int points, triangles, parts, pictures; float size[3]; char format[24], units[16], note[160]; } CModelInfo;   /* size: x, y (up), z */
+typedef struct { float turn, tilt, distance, x, y; } CModelView;     /* turn about up, tilt (radians); how far; moved (model units) */
+CModel *c_model_open(const char *path, char *why, int max);
+CModel *c_model_load(const unsigned char *data, size_t n, const char *name, const char *folder, char *why, int max);   /* folder: for its other files, may be 0 */
+void c_model_free(CModel *m);
+void c_model_info(const CModel *m, CModelInfo *info);
+void c_model_view_fit(const CModel *m, CModelView *v);                /* all of it, a little from above */
+void c_model_draw(CModel *m, const CModelView *v, CWindow *c, int x, int y, int w, int h, int fine);
+
+/* --- Tables in text: CSV, TSV (sdk/lib/table.c) ----------------------------------------------------
+   sep: ',', ';', '\t', or 0 = guess it. A cell that is not there is "" */
+typedef struct CTable CTable;
+CTable *c_table_read(const char *text, size_t n, int sep);
+void c_table_size(const CTable *t, int *rows, int *cols);
+const char *c_table_cell(const CTable *t, int row, int col);
+void c_table_free(CTable *t);
+
+/* --- SVG drawings (sdk/lib/svg.c) -------------------------------------------------------------------
+   c_svg_size: how big (points); c_svg_draw: m goes from the drawing's points to the window's REAL pixels */
+typedef struct CSvg CSvg;
+CSvg *c_svg_load(const char *text, size_t n, char *why, int max);
+void c_svg_size(const CSvg *s, float *w, float *h);
+void c_svg_draw(const CSvg *s, CWindow *c, CMatrix m);
+const char *c_svg_note(const CSvg *s);                          /* "" or what could not be shown */
+int c_svg_count(const CSvg *s);                                 /* how many shapes */
+void c_svg_free(CSvg *s);
+
+/* --- What is in a sound or film file (sdk/lib/media.c): its head only, nothing is played ---------------
+   WAV, MP3, FLAC, Ogg (Vorbis, Opus), MPEG-4 (.m4a .mp4 .mov), Matroska / WebM, AVI, MIDI. 0 = known */
+typedef struct {
+    char kind[24], codec[24], codec2[24];   /* codec: of the sound; codec2: of the pictures */
+    double seconds;
+    int rate, channels, bits, kbits, width, height, tracks, format;
+    char title[128], artist[128], album[128], year[16];
+} CMediaInfo;
+int c_media_info(const char *path, CMediaInfo *m, char *why, int max);
+
+/* --- The text of documents (sdk/lib/doctext.c) ------------------------------------------------------
+   Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, PageBird, PowerBird, CountBird -> UTF-8 (malloc'd);
+   table cells with tabs between. kind: what it is. 0 = none (why says why); why may also hold a note */
+char *c_document_text(const char *path, size_t *n, char *kind, int kind_max, char *why, int max);
+
+/* --- Markdown laid out to read (sdk/lib/markdown.c) ------------------------------------------------
+   c_markdown_layout places it for a width (points) and a zoom (1 = normal) and says how high it is;
+   c_markdown_draw draws it at x, y, scrolled by scroll, h high. The text is copied */
+typedef struct CMarkdown CMarkdown;
+CMarkdown *c_markdown_new(const char *text, size_t n);
+int c_markdown_layout(CMarkdown *m, int width, float zoom);
+void c_markdown_draw(CMarkdown *m, CWindow *c, int x, int y, int scroll, int h);
+int c_markdown_find(CMarkdown *m, const char *what);        /* lights up where it is (after layout) -> how many; "" = none */
+int c_markdown_found(CMarkdown *m, int which, int *y);      /* the place to show (1 ... found): its y; -> which, 0 = none */
+void c_markdown_free(CMarkdown *m);
+
+/* --- PDF (sdk/lib/pdf.c, pdfdraw.c, pdffont.c) ------------------------------------------------------
+   Read files from others only in a confined program (a viewer), see C_SPAWN_CONFINED.
+     CPdf *p = c_pdf_open(data, n, why, sizeof(why));       the data must stay
+     c_pdf_size(p, 1, &w, &h);                              in points (1/72 inch)
+     c_pdf_draw(p, 1, &canvas, 0, 0, scale);                onto white, e.g. c_canvas of w * scale x h * scale real pixels */
+typedef struct CPdf CPdf;
+CPdf *c_pdf_open(const void *data, size_t n, char *why, int max);       /* 0: why says it in words */
+void c_pdf_close(CPdf *p);
+int c_pdf_pages(const CPdf *p);
+void c_pdf_size(const CPdf *p, int page, float *w, float *h);            /* page: 1 ... */
+void c_pdf_draw(CPdf *p, int page, CWindow *win, float x, float y, float scale);    /* x, y: where its top left corner goes (real pixels); scale: pixels per point. Inside win's c_clip */
+typedef struct { int code; float x0, y0, x1, y1; } CPdfChar;             /* a letter (Unicode) and its box on the page, in points from the top left; '\n' and ' ' are put in where they belong */
+typedef struct { int n; CPdfChar *ch; } CPdfText;
+CPdfText *c_pdf_text(CPdf *p, int page);
+void c_pdf_text_free(CPdfText *t);
+typedef struct { float x0, y0, x1, y1; int page; } CPdfLink;             /* a place to click, and the page it leads to */
+int c_pdf_links(CPdf *p, int page, CPdfLink *out, int max);
+int c_pdf_about(CPdf *p, const char *key, char *out, int max);           /* "Title", "Author" ...: 1 = it is there */
+const char *c_pdf_note(const CPdf *p);                                   /* what could not be shown on the pages drawn so far, "" = nothing */
+
+/* --- What is this file? ------------------------------------------------------------
+   By its first bytes and by its ending (sdk/lib/filetype.c has the tables). */
+enum { C_TYPE_DATA, C_TYPE_IMAGE, C_TYPE_VECTOR, C_TYPE_PDF, C_TYPE_OFFICE, C_TYPE_COLIBRI, C_TYPE_MODEL, C_TYPE_TABLE,
+       C_TYPE_ARCHIVE, C_TYPE_FONT, C_TYPE_SOUND, C_TYPE_FILM, C_TYPE_PROGRAM,
+       C_TYPE_MARKDOWN, C_TYPE_TEXT, C_TYPE_CODE };         /* (from here on: text) */
+typedef struct {
+    const char *id;                 /* "png", "python" ... */
+    int group;                      /* C_TYPE_... */
+    const char *name;               /* for people: "PNG picture", "Python" */
+} CFileType;
+const CFileType *c_file_type(const char *path);                                     /* looks into the file; 0 = cannot be read */
+const CFileType *c_file_type_of(const char *name, const void *head, size_t n);      /* you have its first bytes (4 KB are plenty) */
+const CFileType *c_file_type_name(const char *name);                                /* only by the ending (for lists: no file is opened) */
+const char *c_type_group(int group);                                                /* "image", "code" ... */
+const char *c_type_group_name(int group);                                           /* for people: "Pictures", "Program code" */
+int c_file_type_list(int i, const CFileType **t, const char **endings);             /* all types, i = 0, 1 ...; endings "jpg jpeg" ("=Makefile": a whole name). 0 = no more */
+int c_is_text(const void *data, size_t n);                                          /* do these bytes look like text? */
+void *c_file_load(const char *path, size_t most, size_t *n, int *cut);   /* a whole file (malloc'd, a 0 behind it). Longer than most: 0, or with cut: its start and *cut = 1 */
+char *c_text_to_utf8(const void *data, size_t n, size_t *out_n);         /* UTF-16, Latin 1, UTF-8 with errors -> clean UTF-8 (malloc'd) */
+enum { C_ENC_UTF8, C_ENC_UTF8_BOM, C_ENC_UTF16LE, C_ENC_UTF16BE, C_ENC_LATIN1 };
+char *c_text_decode(const void *data, size_t n, size_t *out_n, int *code);              /* the same, and what it was (C_ENC_...) */
+char *c_text_encode(const char *t, size_t n, int code, int crlf, size_t *out_n);        /* the way back; crlf = 1: Windows line ends. 0 = a letter does not exist there (Latin 1) */
+const char *c_text_code_name(int code);                                                 /* "UTF-16" */
+
+/* --- The colours of program code ------------------------------------------------------
+   const CCodeLang *l = c_code_lang("python");    the id of a file type; 0 = no such language
+   state = c_code_line(l, state, line, n, kind);  one line -> kind[i] for every byte; give the state
+                                                  to the next line (the first one gets 0)
+   c_code_text(win, x, y, line, n, kind, C_FONT_MONO);   draws it; the colours fit light and dark */
+enum { C_CODE_PLAIN, C_CODE_KEYWORD, C_CODE_TYPE, C_CODE_STRING, C_CODE_NUMBER, C_CODE_COMMENT, C_CODE_FUNCTION, C_CODE_PREPROC,
+       C_CODE_TAG, C_CODE_KEY, C_CODE_VARIABLE, C_CODE_KINDS };
+typedef struct CCodeLang CCodeLang;
+const CCodeLang *c_code_lang(const char *id);
+int c_code_line(const CCodeLang *l, int state, const char *text, int n, unsigned char *kind);
+CColor c_code_color(int kind);
+void c_code_text(CWindow *win, int x, int y, const char *text, int n, const unsigned char *kind, int font);   /* a font with a fixed width */
+float c_mono_width(int font);       /* ... and how wide one of its characters is, exactly (c_text_width rounds up) */
+
+/* --- Long text: scrolls, marks, searches, can be changed (sdk/lib/textview.c, textedit.c) ----- */
+enum { C_TEXT_NUMBERS = 1,          /* line numbers on the left */
+       C_TEXT_WRAP = 2,             /* long lines go on in the next row (else: scroll sideways) */
+       C_TEXT_EDIT = 4 };           /* it can be changed: cursor, undo, cut and paste ... (draw again every 530 ms: the cursor blinks) */
+typedef struct CTextView CTextView;
+CTextView *c_textview_new(int how);
+void c_textview_free(CTextView *t);
+int c_textview_text(CTextView *t, const char *text, size_t n, const CCodeLang *lang);   /* text stays yours and must stay; lang may be 0 */
+/* or the lines one by one, when they are needed: write line i to out (at most max bytes), its colours to
+   kind (C_CODE_..., all 0 at first for 256 bytes), return its length */
+void c_textview_lines(CTextView *t, int lines, int (*line)(void *who, int i, char *out, unsigned char *kind, int max), void *who);
+void c_textview_draw(CTextView *t, CWindow *win, CUi *ui, int x, int y, int w, int h);
+int c_textview_event(CTextView *t, const CEvent *e);             /* 1 = draw again */
+void c_textview_size(CTextView *t, int size);                    /* letters in points (14 at first) */
+int c_textview_font_size(const CTextView *t);
+int c_textview_count(const CTextView *t);                        /* lines */
+void c_textview_go(CTextView *t, int line);
+int c_textview_find(CTextView *t, const char *what);             /* -> how many; the first one is shown */
+int c_textview_find_next(CTextView *t, int dir);                 /* 1 = the next one, -1 = the one before */
+void c_textview_found(const CTextView *t, int *count, int *at);  /* at: 1 ... count */
+void c_textview_find_bar(CTextView *t, const CFindBar *f, int what);   /* does what c_find_bar / c_find_step said */
+void c_textview_mark_all(CTextView *t);
+char *c_textview_marked(CTextView *t, size_t *n);                /* malloc'd, 0 = nothing is marked */
+int c_textview_do(CTextView *t, int what, int number, const char *text);    /* what: C_VIEW_ZOOM_IN, C_VIEW_FIND ... (c_view_do, below) */
+/* A text file. It keeps its encoding (UTF-8, UTF-16, Latin 1) and its line ends. -> 0 = fine, 1 = only for
+   reading (*why says why: too big, not clean text ...; C_TEXT_EDIT is off then), -1 = cannot */
+int c_textview_load(CTextView *t, const char *path, size_t most, const char **why);
+int c_textview_save(CTextView *t, const char *path);             /* safely, like c_save_file. 0 = saved */
+int c_textview_modified(const CTextView *t);                     /* changed since it was loaded or saved? */
+int c_textview_command(CTextView *t, int key);                   /* 'z' undo, 'y' redo, 'x' cut, 'c' copy, 'v' paste, 'a' mark all (the Ctrl keys do it by themselves) */
+void c_textview_insert(CTextView *t, const char *text);          /* at the cursor, instead of what is marked */
+void c_textview_cursor(const CTextView *t, int *line, int *column);     /* from 1 */
+const char *c_textview_get(const CTextView *t, size_t *n);       /* the whole text (until the next change) */
+void c_textview_named(CTextView *t, const char *name);           /* the colours for a file of this name */
+
+/* --- A view: any file inside your window ----------------------------------------------
+     CView *v = c_view_open("/documents/plan.pdf", 0);
+     loop:  c_event(&e, c_view_wait(v, -1));   wait, but not longer than the view may
+            c_view_event(v, &e);               mouse, wheel and keys (1 = it was for the view)
+            if (c_view_run(v)) ...             something new: draw again
+            c_view_draw(v, &win, x, y, w, h);
+   A viewer program for this kind of file does the work (docs/PREVIEW.md); a broken file can
+   only end the viewer, never you. c_view_info says what is shown. */
+enum { C_VIEW_LOADING, C_VIEW_READY, C_VIEW_FAILED };
+enum { C_VIEW_CAN_ZOOM = 1, C_VIEW_CAN_FIND = 2, C_VIEW_CAN_COPY = 4, C_VIEW_CAN_TURN = 8,
+       C_VIEW_CAN_ARROWS = 16 };            /* the left and right keys are for the viewer */
+typedef struct {
+    int state;                              /* C_VIEW_... */
+    int can;                                /* C_VIEW_CAN_... */
+    int page, pages;                        /* pages 0: it has none */
+    int zoom;                               /* percent, 0 = unknown */
+    int found, found_at;                    /* the search: how many, which one (1 ...) is shown */
+    char kind[80];                          /* "Python, 120 lines" */
+    char facts[1024];                       /* more about the file: lines "name<TAB>value" */
+    char why[200];                          /* C_VIEW_FAILED: the reason. C_VIEW_READY: something it could not show, or "" */
+} CViewInfo;
+/* for a c_textview: "Python, 120 lines", words, encoding ... */
+void c_textview_facts(const CTextView *t, const char *type, CViewInfo *info);
+typedef struct CView CView;
+CView *c_view_open(const char *path, const char *viewer);        /* viewer: 0 = the one that fits, or its name ("bytes") */
+void c_view_close(CView *v);
+const CViewInfo *c_view_info(CView *v);
+const CFileType *c_view_type(CView *v);
+int c_view_run(CView *v);
+int c_view_wait(CView *v, int most);                             /* for c_event: milliseconds; most: your own limit, -1 = none */
+void c_view_draw(CView *v, CWindow *win, int x, int y, int w, int h);
+int c_view_event(CView *v, const CEvent *e);
+enum { C_VIEW_ZOOM_IN = 1, C_VIEW_ZOOM_OUT, C_VIEW_ZOOM_FIT, C_VIEW_ZOOM_REAL, C_VIEW_PAGE /* number: 1 ... */, C_VIEW_FIND /* text */,
+       C_VIEW_FIND_NEXT /* number: 1 or -1 */, C_VIEW_SELECT_ALL, C_VIEW_COPY /* the marked text goes to the clipboard */,
+       C_VIEW_TURN /* a quarter to the right */ };
+void c_view_do(CView *v, int what, int number, const char *text);
+int c_viewer_for(const CFileType *t, char *path, int max);       /* is there a viewer? 3 = names this type, 2 its group, 1 = shows everything, 0 = no */
+/* A window that shows files and closes again (space or Esc), like Quick Look on the Mac. Up and down
+   go through the files; *at = the one to start with, and the one shown last. Enter opens it. */
+int c_quick_look(CWindow *parent, const char *const *files, int n, int *at);
+
+/* Writing a viewer: a program in /system/viewers/<name>/ (or viewer.app in an app's folder) with a
+   file views.txt: the types it shows (ids, groups or "*"). Its main is: return c_viewer_main(&viewer, argc, argv);
+   It runs confined (C_SPAWN_CONFINED): it reads the file and draws, nothing else. Functions may be 0. */
+#define C_VIEWER_MEMORY 1024        /* MB, at most */
+typedef struct {
+    int can;                                                     /* C_VIEW_CAN_... (open may change it: info->can) */
+    int (*open)(const char *path, int w, int h, CViewInfo *info);/* < 0 = cannot: the reason in info->why. Fill in kind and facts */
+    void (*draw)(CWindow *c, CUi *ui);                           /* all of it, c->w x c->h */
+    int (*event)(const CEvent *e, CUi *ui);                      /* 1 = draw again (0 = always draw again) */
+    int (*command)(int what, int number, const char *text);      /* C_VIEW_ZOOM_IN ...; 1 = draw again */
+    void (*info)(CViewInfo *info);                               /* after each picture: page, zoom, found ... */
+    int (*work)(void);                                           /* a little work while nothing else is to do; 1 = there is more */
+} CViewer;
+int c_viewer_main(const CViewer *v, int argc, char **argv);
+void c_viewer_redraw(void);                                      /* (from work) the picture has changed */
+void c_viewer_give_text(const char *text, size_t n);             /* the answer to C_VIEW_COPY */
 
 /* --- Network (IPv4 over cable). Addresses: a.b.c.d = a<<24 | b<<16 | c<<8 | d --- */
 int c_net_info(CNetInfo *out);
@@ -337,7 +738,7 @@ void c_overlay_set(int n, int size, int x, int y);
 int c_canvas(CWindow *c, int w, int h);
 void c_canvas_free(CWindow *c);
 int c_power_later(int mode, int seconds);    /* sudo: 1 = off, 2 = restart after seconds; 0 = cancel; -1 = seconds left */
-int c_notify(const char *text);              /* a notification at the top right (like on the Mac) */
+int c_notify(const char *text);              /* a notification at the top right (like on the Mac); text goes through c_tr */
 int c_wifi(int what, char *text, int max);  /* WiFi as text: 0 status, 1 scan, 2 networks, 3 connect (text in: "name\npassword"), 4 disconnect */
 int c_wifi_status(CWifiStatus *st);                     /* WiFi for menus: card, state, network, saved network */
 int c_wifi_networks(CWifiNet *list, int max);           /* networks found, strongest first -> how many */
@@ -356,7 +757,15 @@ int c_battery(CBattery *b);                /* charge, plug, time left -> 0; b->s
 void c_battery_text(const CBattery *b, char *out, int max);   /* "3 h 12 min left", "Charging, full in 40 min" ... */
 /* a battery lying on its side, as full as it is; on = the colour of the outline; red when low, a flash when plugged in */
 void c_draw_battery(CWindow *win, int x, int y, int w, int h, const CBattery *b, CColor on);
-int c_spawn_ex(const CSpawn *s);           /* start a command: arguments, its 0/1/2, sudo (see CSpawn) -> pid */
+int c_spawn_ex(const CSpawn *s);           /* start a command: arguments, its 0/1/2, sudo, confined (see CSpawn) -> pid */
+/* A program that writes to a pipe nobody reads any more is ended (good for commands: "yes | head").
+   Who talks to programs it started calls this once: then write only says -1 (errno EPIPE) */
+void c_keep_on_broken_pipe(void);
+/* Memory that two programs see: make it (n bytes, zero at first, taken only when touched) -> a file handle;
+   give that to a program you start (CSpawn.fd_in / out / err); both map it. Close the handle when it is mapped. */
+int c_shared_make(size_t n);                /* < 0 = no */
+void *c_shared_map(int fd, size_t n);       /* 0 = no */
+void c_shared_unmap(void *p, size_t n);
 int c_sudo_ticket(const char *password);    /* only for /system/bin/sudo: 0 = yes, -C_EPERM wrong/no, -C_EAGAIN wait, -C_EACCES locked */
 /* Users (several people on one PC). Changing them needs sudo; the list does not. */
 int c_users(CUser *list, int max);                          /* -> how many there are */
@@ -496,7 +905,7 @@ int c_disk_info(CDiskInfo *info);   /* the stick Colibri saves to: size, free sp
 /* 1, or 2 on Retina screens (1 point = 2 x 2 pixels) */
 int c_scale(void);
 void c_draw_app_letter_icon(CWindow *win, int x, int y, int size, const char *name);
-int c_is_text_file(const char *name);
+int c_is_text_file(const char *name);        /* by its ending: can the Text Editor show it? */
 /* Save a document safely: makes the folders, writes "<path>.tmp", then puts it in place of
    the file in one step. A crash or a full stick never loses the old file. 0 = saved, < 0 = not.
    For programs that write piece by piece (fprintf ...): c_save_begin opens "<path>.tmp"
@@ -504,9 +913,21 @@ int c_is_text_file(const char *name);
 int c_save_file(const char *path, const void *data, size_t n);
 struct CFile *c_save_begin(const char *path);    /* (a FILE *) */
 int c_save_end(struct CFile *f, const char *path);
-/* The app that opens files like this one: an app lists its file endings in
-   apps/<name>/opens.txt (e.g. "pbird"). path gets the program; 1 = found */
-int c_app_for_file(const char *name, char *path, int max);
+/* --- Which app opens a file? (sdk/lib/opens.c) -------------------------------------------
+   An app lists its file endings in apps/<name>/opens.txt, e.g. "pbird"; "*" = everything nobody else
+   names; after "also:" what it can open when one asks for it; "type:code" = a whole group.
+   First comes what the person chose (Settings, Default Apps), then the app that names the ending. */
+int c_app_for_file(const char *name, char *path, int max);          /* path gets the program; 1 = found */
+int c_app_folder_for_file(const char *name, char *app, int max);    /* ... its folder name in /apps */
+int c_apps_for_file(const char *name, char apps[][64], int max);    /* all that can, the usual one first -> how many */
+/* The card "Open with" with all these apps and "Always open .xyz files with it". Draw it last, every
+   frame while it is open. 0 = nothing yet, else it is done (it has started the app by itself) */
+int c_ask_open_with(CWindow *win, CUi *ui, const char *path);
+/* The person's choice for an ending ("png") or a group ("type:image"). Only the app Settings may set it;
+   every other app asks: Settings shows a question, and the person decides */
+int c_default_app(const char *what, char *app, int max);            /* 1 = there is a choice (the app may be gone by now) */
+int c_default_app_ask(const char *what, const char *app, const char *path);   /* path: a file to open with it after the answer, may be 0 */
+int c_default_app_set(const char *what, const char *app);           /* app 0 = back to Colibri's choice. 0 = ok, < 0 = not allowed */
 int c_remove_all(const char *path);     /* a file, or a folder with everything in it */
 /* Move a file or folder into a folder (keeps its name): 1 = moved, 0 = it is there already,
    < 0 = not (a folder into itself, the name is taken there ...: it says why with c_notify) */
@@ -514,6 +935,9 @@ int c_move_into(const char *path, const char *folder);
 int c_is_app_dir(const char *path);        /* folder that contains a program (Name.app) */
 int c_is_app_file(const char *name);       /* ends in ".app": a program */
 const char *c_path_name(const char *path);              /* "/documents/a.page" -> "a.page" */
+void c_path_folder(const char *path, char *out, int max);       /* ... -> "/documents" */
+void c_name_free(char *path, int max);            /* taken? then "a 2.txt", "a 3.txt" ... in its place: a name that is free */
+int c_make_folders(const char *path);           /* the folders before its last part, where they are missing. 0 = there */
 int c_ends_with(const char *s, const char *end);        /* 1 = s ends with end (big or small letters alike) */
 /* The program in an app folder, e.g. "/apps/powerbird" -> "/apps/powerbird/PowerBird.app"
    (older apps: ".../program"). 1 = found */
@@ -532,7 +956,7 @@ int c_shortcut_make(const char *app, const char *folder, char *name, int max);
 int c_shortcut_app(const char *path, char *app, int max);
 int c_is_system_path(const char *path);                    /* (whole path) part of the system: changing it needs sudo */
 void c_shown_name(const char *file, char *out, int max);    /* a file's name as people see it: "Settings.shortcut" -> "Settings" */
-void c_app_title(const char *app, char *out, int max);  /* the name an app shows: "texteditor" -> "Text Editor" */
+void c_app_title(const char *app, char *out, int max);  /* the name an app shows: "texteditor" -> "Text Editor" (in the system language: "Texteditor") */
 
 /* --- Office apps: the same layout for PowerBird, PageBird, CountBird --------------
    One look for all office apps (PowerBird is the model). The window is built like this:
@@ -544,7 +968,8 @@ void c_app_title(const char *app, char *out, int max);  /* the name an app shows
      | pages  |  your document                                                           |
      +--------+--------------------------------------------------------------------------+
      Page 1 of 3      Design: Ocean     Saved                                       70 %   status bar
-   Immediate mode like all controls: draw everything again every frame. Example:
+   Immediate mode like all controls: draw everything again every frame. Labels, tab and menu names go
+   through c_tr by themselves (like the SDK's controls). Example:
        static COffice of;                                  once: c_office_init(&of, &win, &ui, C_RGB(229, 84, 44));
        draw():
            c_office_input(&of, popup_open ? &no_clicks : &ui);
@@ -724,6 +1149,8 @@ void c_thick_line(CWindow *win, float x0, float y0, float x1, float y1, float wi
 
 /* UTF-8: read the next character / append one */
 int c_utf8_decode(const char **s);
+int c_char_lower(int c);                /* a letter (Unicode) as a small one: Latin, Greek, Cyrillic; anything else stays */
+const char *c_text_find(const char *text, const char *what);   /* where what is in text, big and small letters alike; 0 = not there */
 int c_utf8_encode(char *dst, int ch);   /* returns bytes written */
 /* UTF-8 cursor steps in a text of n bytes (n < 0: up to its 0): where the next / previous
    character starts (byte positions), and how many characters there are */

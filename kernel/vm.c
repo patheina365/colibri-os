@@ -20,7 +20,13 @@
 #define VM_W 2
 #define VM_X 4
 
-typedef struct { u64 start, end; u32 prot, kind; } VmRegion;
+typedef struct {
+    u64 start, end;
+    u32 prot, kind;
+    struct CharOpen *chr; u64 off;          /* DEVICE: whose pages, and where in it this region starts */
+} VmRegion;
+static int chardev_lazy(struct CharOpen *c);          /* chardev.c: its pages come when they are touched */
+static i64 chardev_map(struct Vm *v, struct CharOpen *c, u64 va, u64 off, u32 prot);
 enum { VMK_MEMORY, VMK_PROGRAM, VMK_STACK, VMK_HEAP, VMK_DEVICE };   /* DEVICE: a driver's pages (chardev mmap) */
 
 typedef struct Vm {
@@ -30,6 +36,7 @@ typedef struct Vm {
     u64 cap_pages;                          /* size of the r array in pages */
     u64 pages;                              /* pages really taken (for the task manager) */
     u64 brk_base, brk_now;                  /* Linux brk: the heap right after the program */
+    u64 limit;                              /* a confined program: at most this many bytes promised (0 = no limit) */
 } Vm;
 
 static u64 vm_pte_bits(u32 prot) {
@@ -55,6 +62,7 @@ Vm *vm_new(u64 *pml4) {
 /* Only the bookkeeping: the pages themselves go with the page tables (free_address_space) */
 void vm_free(Vm *v) {
     if (!v) return;
+    for (int i = 0; i < v->n; i++) chardev_unref(v->r[i].chr);
     pages_free((u64)v->r, v->cap_pages);
     pages_free((u64)v, 1);
 }
@@ -90,6 +98,7 @@ static int vm_insert_at(Vm *v, int i, u64 start, u64 end, u32 prot, u32 kind) {
     if (v->n == v->cap && !vm_grow(v)) return 0;
     memmove(&v->r[i + 1], &v->r[i], (v->n - i) * sizeof(VmRegion));
     v->r[i].start = start; v->r[i].end = end; v->r[i].prot = prot; v->r[i].kind = kind;
+    v->r[i].chr = 0; v->r[i].off = 0;
     v->n++;
     return 1;
 }
@@ -102,7 +111,9 @@ static int vm_split(Vm *v, u64 addr) {
     r = &v->r[i];
     if (r->start >= addr) return 1;
     if (!vm_insert_at(v, i + 1, addr, v->r[i].end, v->r[i].prot, v->r[i].kind)) return 0;
-    v->r[i].end = addr;
+    r = &v->r[i];
+    if (r->chr) { r[1].chr = r->chr; r[1].off = r->off + (addr - r->start); chardev_ref(r->chr); }
+    r->end = addr;
     return 1;
 }
 
@@ -126,6 +137,16 @@ static void vm_drop_pages(Vm *v, u64 start, u64 end) {
     if (end > start) smp_tlb_flush(v->pml4, start, end - start);    /* the other cores that run this program */
 }
 
+/* This region (it starts at addr) shows the pages of an open device, from off on. It counts as one
+   more owner: the program may close the file and keep the memory (like on Linux) */
+void vm_set_device(Vm *v, u64 addr, struct CharOpen *chr, u64 off) {
+    VmRegion *r = vm_find(v, addr);
+    if (!r) return;
+    r->chr = chr;
+    r->off = off;
+    chardev_ref(chr);
+}
+
 /* Remove everything in [start, end): regions and their pages */
 int vm_release(Vm *v, u64 start, u64 len) {
     u64 end = start + ((len + PAGE_SIZE - 1) & ~0xFFFull);
@@ -135,9 +156,11 @@ int vm_release(Vm *v, u64 start, u64 len) {
     if (!vm_split(v, start) || !vm_split(v, end)) return -C_ENOMEM;
     i = vm_index(v, start);
     while (i < v->n && v->r[i].start < end) {
+        struct CharOpen *chr = v->r[i].chr;
         vm_drop_pages(v, v->r[i].start, v->r[i].end);
         memmove(&v->r[i], &v->r[i + 1], (v->n - i - 1) * sizeof(VmRegion));
         v->n--;
+        chardev_unref(chr);                 /* (after its pages left the page table: this may free them) */
     }
     return 0;
 }
@@ -151,6 +174,11 @@ u64 vm_reserve(Vm *v, u64 hint, u64 len, u32 prot, int fixed, u32 kind) {
     u64 size = (len + PAGE_SIZE - 1) & ~0xFFFull, a;
     int i;
     if (!size || size > VM_HIGH - VM_LOW) return 0;
+    if (v->limit && kind != VMK_DEVICE) {       /* (memory somebody shares with it was counted there) */
+        u64 sum = size;
+        for (i = 0; i < v->n; i++) if (v->r[i].kind != VMK_DEVICE) sum += v->r[i].end - v->r[i].start;
+        if (sum > v->limit) return 0;
+    }
     if (fixed) {
         if ((hint & 0xFFF) || hint < VM_LOW || hint + size < hint) return 0;
         if (hint + size > (kind == VMK_STACK ? U_END : VM_HIGH)) return 0;   /* not over the window images */
@@ -256,9 +284,10 @@ int vm_fault(Vm *v, u64 addr, u64 err) {
     if (!v || addr < U_PROGRAM || addr >= U_END) return 0;
     if (err & 1) return 0;                  /* the page is there: the rights said no */
     r = vm_find(v, addr);
-    if (!r || !r->prot || r->kind == VMK_DEVICE) return 0;   /* a driver's pages are mapped at mmap, never fetched */
+    if (!r || !r->prot || (r->kind == VMK_DEVICE && !chardev_lazy(r->chr))) return 0;   /* a driver's pages are mapped at mmap */
     if ((err & 2) && !(r->prot & VM_W)) return 0;
     if ((err & 16) && !(r->prot & VM_X)) return 0;
+    if (r->kind == VMK_DEVICE) return chardev_map(v, r->chr, addr & ~0xFFFull, r->off + ((addr & ~0xFFFull) - r->start), r->prot) == 0;
     return vm_take(v, r, addr);
 }
 
@@ -280,4 +309,5 @@ int vm_region(Vm *v, int i, u64 *start, u64 *end, u32 *prot) {
     return 1;
 }
 
+void vm_limit(Vm *v, u64 bytes) { v->limit = bytes; }
 u64 vm_pages(Vm *v) { return v ? v->pages : 0; }

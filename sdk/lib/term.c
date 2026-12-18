@@ -135,7 +135,6 @@ struct CTerm {
     int pid, in, out, ended, code_out;  /* c_term_start */
     CLineEdit edit;
 };
-static char *clip;                      /* Copy / Paste inside one program */
 
 static const CColor colors16[16] = {
     C_RGB(60, 64, 76), C_RGB(255, 110, 100), C_RGB(110, 220, 140), C_RGB(250, 210, 110),
@@ -540,15 +539,17 @@ static void copy(CTerm *t) {
         if (y < y1) out[k++] = '\n';
     }
     out[k] = 0;
-    free(clip);
-    clip = out;
+    c_copy_text(out, (size_t)k);
+    free(out);
 }
 
 static void paste(CTerm *t) {
+    char *clip = c_paste_text(0);
     if (!clip) return;
     if (t->paste_marks) to_send(t, "\033[200~", 6);
     for (char *c = clip; *c; c++) { char b = *c == '\n' ? '\r' : *c; if ((unsigned char)b >= 32 || b == '\r' || b == '\t') to_send(t, &b, 1); }
     if (t->paste_marks) to_send(t, "\033[201~", 6);
+    free(clip);
 }
 
 /* --- Keys and mouse -------------------------------------------------------------------------- */
@@ -752,6 +753,7 @@ int c_term_start(CTerm *t, const char *path, const char *const *argv, int argc) 
     t->ended = t->send_n = 0;
     t->code_out = -1;
     if (t->pid < 0) { t->pid = 0; c_term_stop(t); return -1; }
+    c_keep_on_broken_pipe();
     fcntl(t->in, F_SETFL, O_NONBLOCK);
     fcntl(t->out, F_SETFL, O_NONBLOCK);
     return t->pid;

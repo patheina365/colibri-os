@@ -256,7 +256,34 @@ int i = c_menu(&win, &ui, &cm, items, 4);       /* at the very end; i = the chos
 Text is UTF-8: one letter can be several bytes. To move a cursor one letter
 (not one byte), use `c_utf8_next(text, length, i)` and `c_utf8_prev(text, i)`;
 `c_utf8_count(text, length)` counts the letters (length -1 = up to the 0).
-`c_utf8_decode` / `c_utf8_encode` read and write one letter.
+`c_utf8_decode` / `c_utf8_encode` read and write one letter; `c_char_lower` makes a big letter small (also Ä, Greek, Cyrillic: for searching).
+
+### Your app in other languages
+
+Colibri speaks English and German (Setup asks first; the command `language de` changes it).
+Write every text in English and pass it through `c_tr`:
+
+```c
+c_text(&win, 20, 20, c_tr("No files here"), C_FONT_NORMAL, c_theme.text);
+snprintf(t, sizeof(t), c_tr(n == 1 ? "%d file" : "%d files"), n);   /* translate the format, not the result */
+```
+
+The translations go into `lang/de.txt` in your app's folder (it ends up in `/apps/<name>/lang/de.txt`,
+also inside your package): the English line, then the German one after `= `.
+
+```
+No files here
+= Hier sind keine Dateien
+%d files
+= %d Dateien
+```
+
+A format keeps its placeholders (`%d`, `%s` ...) in the same order: `build.py` checks that.
+Buttons, menus, the menu bar, window titles, `c_ask`, sidebars and toolbars translate their labels
+themselves; `c_text` does not (it also draws names and what people wrote). Your app's name in the
+dock: put `Name` / `= Name auf Deutsch` into your `lang/de.txt` too. When the language changes,
+your window gets `EV_REDRAW`: draw again and the texts follow. `tools/lang.py missing yourfile.c`
+lists the texts in `c_tr("...")` that have no German yet.
 
 ---
 
@@ -403,7 +430,61 @@ int main(int argc, char **argv) {
     if (argc > 1) load(argv[1]);
 ```
 
+Several endings are separated by spaces. `*` means everything that no other program names
+(Preview has it). What your program can open, but only when someone asks for it, comes after
+`also:`; a whole group is `type:code`, `type:image` ...:
+
+```
+txt text log
+also: type:code type:markdown
+```
+
+Which program opens a file in the end is the person's choice: "Open with ... Always" in Files or
+Settings, Default Apps. Your program cannot set this by itself, only ask:
+`c_default_app_ask("note", "myapp", 0)` (or `"type:image"` for a whole group). When two apps
+name the same ending, the one that was installed first keeps it; the Installer shows what an app
+opens before it is installed.
+
 Opening something yourself, like a double click: `c_open_path("/documents/Letter.txt")`.
+
+### What is this file?
+
+```c
+const CFileType *t = c_file_type(path);      /* looks at its first bytes and its ending */
+if (t) printf("%s\n", t->name);             /* "PNG picture", "Python" ... */
+if (t && t->group == C_TYPE_IMAGE) ...       /* C_TYPE_CODE, C_TYPE_PDF, C_TYPE_MODEL ... */
+```
+
+For lists, where opening every file would be slow: `c_file_type_name(name)` (only
+the ending). A new kind of file is one line in `lib/filetype.c`.
+
+### Showing a file inside your window
+
+`c_view` shows almost any file in a rectangle of your window, without your program
+knowing the format:
+
+```c
+CView *v = c_view_open("/documents/plan.pdf", 0);
+for (;;) {
+    while (c_event(&e, c_view_wait(v, -1))) c_view_event(v, &e);   /* mouse, wheel, keys */
+    c_view_run(v);                                                 /* news from the viewer */
+    c_view_draw(v, &win, 0, 52, win.w, win.h - 52);
+    c_present_changes(&win);
+}
+```
+
+`c_view_info(v)` says what it is, how far it is zoomed, which page is shown;
+`c_view_do(v, C_VIEW_FIND, 0, "bird")` searches, zooms, turns pages. A broken file can
+only end the viewer (a small program of its own), never yours.
+
+A window that shows files and closes again with the space key, like Quick Look on the Mac:
+`c_quick_look(&win, files, n, &at)`.
+
+**Your own viewer** for a new kind of file: a program with the functions of `CViewer`
+and a file `views.txt` with the types it shows. It needs no change anywhere else:
+`docs/PREVIEW.md`. Short example: `viewers/image/image.c`. The word `+folders` in
+`views.txt` lets it read the folders below the file too -- everything below it, so ask for it only
+when the format really keeps parts in folders (otherwise only the files next to it are readable).
 
 ---
 
@@ -411,7 +492,7 @@ Opening something yourself, like a double click: `c_open_path("/documents/Letter
 
 ### Pictures
 
-Colibri reads PNG, JPEG, GIF and BMP:
+Colibri reads PNG, JPEG, GIF, BMP, ICO and QOI:
 
 ```c
 int w, h;
@@ -424,6 +505,94 @@ if (px) {
 
 The pixels are `0xAARRGGBB`. If you already have the picture's bytes in memory
 (e.g. from the internet), use `c_image_decode(data, length, &w, &h, &has_alpha)`.
+
+For a picture that is shown in many sizes (zoom), `CPicture` keeps smaller copies of it:
+`c_picture_make`, `c_picture_draw`.
+
+### Shapes
+
+`c_fill`, `c_round_rect` and friends are enough for most windows. For real drawing there are
+paths: lines and curves with smooth edges, thick and dashed lines, clipping to a shape, colours
+that one can see through, pictures turned and squeezed (`c_path_...`, `c_paint_...`, in real
+pixels):
+
+```c
+CPath p = {0};
+CPaint g;
+c_path_circle(&p, 100, 100, 60, 40);
+c_paint_start(&g, &win);
+c_paint_fill(&g, &p, c_matrix_none, 0, c_theme.accent);
+c_paint_end(&g);
+c_path_free(&p);
+```
+
+The letters of a font file (not one of the system's) as paths: `c_outline_open`.
+
+### PDF
+
+`c_pdf_open`, `c_pdf_draw`, `c_pdf_text` read and draw PDF files. To just show one, use
+`c_view`. A program that reads them itself should do it in a confined program (chapter 7).
+
+### 3D models
+
+```c
+char why[200];
+CModel *m = c_model_open("/documents/part.stl", why, sizeof(why));   /* STL, OBJ, PLY, glTF, GLB, 3MF */
+CModelView v;
+c_model_view_fit(m, &v);                    /* all of it, a little from above */
+v.turn += 0.5f;                             /* radians; tilt, distance, x, y too */
+c_model_draw(m, &v, &win, 0, 52, win.w, win.h - 52, 1);     /* 1: smooth edges (slower) */
+```
+
+`c_model_info` says how many triangles, how big, in which units. A model only to look at:
+`c_view` with the model viewer (`viewers/model/model.c`).
+
+### ZIP, JSON, XML
+
+```c
+CZip *z = c_zip_open_file("/documents/photos.zip", why, sizeof(why));
+for (int i = 0; i < c_zip_count(z); i++) { CZipEntry e; c_zip_entry(z, i, &e); printf("%s\n", e.name); }
+unsigned char *d = c_zip_read(z, c_zip_find(z, "a.txt"), 1 << 20, &n, why, sizeof(why));   /* whole, checked, or 0 */
+```
+
+`c_archive_...` does the same for ZIP, TAR, .tar.gz and .gz. Unpacking like a double click in
+Files, safely (dangerous names, passwords, room, nothing overwritten, nothing half done):
+`c_unpack("/documents/photos.zip", made, sizeof(made), why, sizeof(why), 0, 0)`.
+
+`c_json_parse` makes JSON into a tree: `c_json_num(c_json_get(root, "width"), 0)`; what is
+not there is an empty node, never 0. `c_xml_next` goes through XML tag by tag (`c_xml_attr`
+for their values). `c_number_read` reads a number out of text without a 0 at its end,
+`c_base64_decode` and `c_base64_encode` do base64.
+
+### Markdown, tables
+
+`c_markdown_new(text, n)`, then `c_markdown_layout(m, width, 1)` (it says how high it is) and
+`c_markdown_draw(m, &win, x, y, scroll, h)`. `c_table_read(text, n, 0)` reads CSV / TSV
+(the separator guessed); `c_table_cell(t, row, col)` gives a cell ("" when there is none).
+A font file's own name: `c_outline_name(o, 4, name, sizeof(name))`.
+
+### Drawings, documents, sound
+
+`c_svg_load` + `c_svg_draw(svg, &win, matrix)` draws an SVG. `c_document_text(path, ...)` gives the
+text of Word, Excel, PowerPoint, OpenDocument, EPUB, RTF and the bird apps' files.
+`c_media_info(path, &info, ...)`: length, title, artist, picture size of sound and film files.
+
+### Long text, a text editor, program code
+
+`c_textview_...` is a ready-made area for long text: scrolling, marking, searching, line
+numbers. With `C_TEXT_EDIT` it is a whole editor: cursor, undo, copy and paste, colours, and
+`c_textview_load` / `c_textview_save` keep the file's encoding and line ends. The Text Editor
+(`apps/texteditor`, 220 lines) is little more than a window around it. The lines come from one text, or one by one from a function of yours (a list
+with a million lines costs nothing). `viewers/text/text.c` is a small example.
+
+The search strip at the bottom (Ctrl+F), the same in every program: a `CFindBar finder;`,
+`c_find_bar_open(&finder, &ui)`, and in drawing
+`c_textview_find_bar(text, &finder, c_find_bar(&win, &ui, &finder, 0, y, w, found, at))`;
+F3 is `c_find_step(&finder, 1)`. Before closing a changed file: `c_ask_save(&win, &ui, 0)`; the
+title with the file's name and a dot when changed: `c_window_document(&win, path, 0, modified)`.
+
+Program code in colours: `c_code_lang("python")` and `c_code_line` say what every
+character of a line is, `c_code_text` draws it. The languages are tables in `lib/code.c`.
 
 ### Fonts
 
@@ -460,7 +629,8 @@ char t[256]; c_pref_text("last_file", t, sizeof(t));
 ```
 
 A name without a dot belongs to your program; it is stored as
-`myapp.big_text`. Names with a dot like `system.dark` can be read by everyone,
+`myapp.big_text`. Whose a program is comes from its folder (`/apps/myapp/...`), not from its
+name: a program somewhere else keeps its settings apart and cannot change an app's. Names with a dot like `system.dark` can be read by everyone,
 but changed only with the password.
 
 ### Notifications (at the top right, like on a Mac)
@@ -479,6 +649,13 @@ c_setting(SET_GLASS);   /* 1 = glass on */
 When that changes, your window gets `EV_REDRAW`. With the `c_theme` colours
 everything then fits by itself.
 
+### Copy and paste
+
+```c
+c_copy_text(text, strlen(text));
+char *t = c_paste_text(0);       /* what any program copied last; free() it. 0 = nothing */
+```
+
 ### Starting other programs
 
 ```c
@@ -487,7 +664,17 @@ c_spawn_app("calculator", 0);                         /* without */
 c_open_path("/documents");                            /* like a double click */
 ```
 
+**Reading files from strangers?** The code that takes a format apart is the place where a
+file made by an attacker can break in. Put it into a small program of its own and start that
+with `c_spawn_ex` and the flag `C_SPAWN_CONFINED`: it may read the files in the folder you give it
+(`cwd`) and the fonts, compute, and use the pipes it was given -- no writing, no network, no windows, no
+other programs, and only as much memory as you say. Big results go through shared memory
+(`c_shared_make`, `c_shared_map`). `c_view` works like that: `lib/view.c`.
+
 ### The password (sudo)
+
+`c_ask_sudo(&win, &ui, "Change a file of the system?", "...")` shows the whole card with the
+password field; draw it last, every frame: 1 = allowed now, 3 = cancelled. Or by hand:
 
 Some things need the password, e.g. switching off or changing system files:
 

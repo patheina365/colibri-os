@@ -113,6 +113,8 @@ typedef struct HidPart {
     int held;                                         /* pointer: buttons down at the last message */
     u64 held_since;                                   /* ... and when that message came */
     HidMap map;                                       /* where things sit in its messages */
+    int tp_on;                                        /* a precision touchpad that was switched to fingers */
+    Touchpad tp;                                      /* ... and its fingers (touchpad.c) */
 } HidPart;
 
 typedef struct UsbDev {
@@ -285,10 +287,10 @@ void usb_trust_answer(int yes) {
     if (yes) {
         devs[trust_dev].trusted = 1;
         klog("USB: %s trusted", devs[trust_dev].name);
-        toast("New USB device allowed");
+        toast(tr("New USB device allowed"));
         if (prefs_get_int("system.device_check", 1) == 2) dev_remember(&devs[trust_dev]);
     }
-    else { devs[trust_dev].blocked = 1; klog("USB: %s blocked", devs[trust_dev].name); toast("New USB device blocked"); }
+    else { devs[trust_dev].blocked = 1; klog("USB: %s blocked", devs[trust_dev].name); toast(tr("New USB device blocked")); }
     trust_dev = -1;
     trust_next();
     compositor_redraw_all();
@@ -323,7 +325,7 @@ static void trust_key(UsbDev *d, int usage) {
     else if (usage == 0x28 || usage == 0x58) {
         trust_typed[trust_len] = 0;
         if (!memcmp(trust_typed, trust_code, 5)) usb_trust_answer(1);
-        else { trust_len = 0; toast("Wrong number -- type it on the NEW keyboard"); }
+        else { trust_len = 0; toast(tr("Wrong number. Type it on the new keyboard.")); }
     }
     compositor_redraw_all();
 }
@@ -387,6 +389,19 @@ static void part_report(UsbDev *d, HidPart *p, const u8 *r, int len) {
             p->cs_key = b;
         }
         b = 0;
+        if (p->tp_on) {                               /* fingers: moving, scrolling, tapping */
+            HidFinger f[HID_FINGERS];
+            int n = hid_touch(&p->map, r, len, f, &b);
+            if (n >= 0) {
+                TouchEvent ev[3];
+                int k2 = touchpad_message(&p->tp, f, n, b, time_ms(), ev);
+                static int fingers_shown;
+                if (fingers_shown < 6) { fingers_shown++; klog("USB: touchpad: %d finger%s (first at %d,%d, %s), button %d", n, n == 1 ? "" : "s", n ? f[0].x : 0, n ? f[0].y : 0, n && f[0].down ? "down" : "up", b); }
+                for (int i = 0; d->trusted && i < k2; i++) input_mouse_event(ev[i].dx, ev[i].dy, ev[i].buttons, ev[i].wheel);
+                if (d->trusted && b) last_click_dev = (int)(d - devs);
+                return;
+            }
+        }
         if (hid_keyboard(&p->map, r, len, k)) { keyboard_report(d, p, k); kind = 1; }
         else if (hid_pointer(&p->map, r, len, &dx, &dy, &b, &w)) {
             if (d->trusted) input_mouse_event(dx, dy, b, w > 0 ? 1 : w < 0 ? -1 : 0);
@@ -786,6 +801,29 @@ static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_p
                 memset(rd, 0, PAGE_SIZE);
                 r = control(d, 0x81, 6, 0x2200, (u16)p->iface, (u16)len, rd);   /* its description */
                 if (r == 0 && hid_parse(rd, len, &p->map)) { p->kb = p->map.kb; p->ms = p->map.ms; p->cs = p->map.cs; }
+                if (r == 0 && (p->map.tp || p->map.ms)) {   /* pointers: the description to the log (what a real one can do) */
+                    char hex[100];
+                    for (int at = 0; at < len && at < 1024; at += 32) {
+                        int hn = 0;
+                        for (int q = at; q < len && q < at + 32; q++) hn += format(hex + hn, sizeof(hex) - hn, "%02x", rd[q]);
+                        klog("USB: %04x:%04x part %d description %d: %s", d->vid, d->pid, p->iface, at, hex);
+                    }
+                }
+                if (r == 0 && p->map.tp) {            /* a precision touchpad: ask it for the fingers */
+                    static u8 fb[64];
+                    int fl = hid_touch_switch(&p->map, 0, fb, 64);
+                    int ok = fl && control(d, 0x21, 0x09, (u16)(0x0300 | p->map.mode_id), (u16)p->iface, (u16)fl, fb) == 0;
+                    if (ok && (fl = hid_touch_switch(&p->map, 1, fb, 64)))
+                        control(d, 0x21, 0x09, (u16)(0x0300 | p->map.sel_id), (u16)p->iface, (u16)fl, fb);
+                    if (ok) {
+                        memset(&p->tp, 0, sizeof(p->tp));
+                        p->tp.xmax = p->map.tp_xmax;
+                        p->tp.ymax = p->map.tp_ymax;
+                        p->tp_on = 1;
+                    }
+                    klog("USB: %04x:%04x part %d: precision touchpad, %d fingers, %d x %d, message %d%s", d->vid, d->pid, p->iface,
+                         p->map.tp_n, p->map.tp_xmax, p->map.tp_ymax, p->map.tp_id, ok ? " -- switched to fingers" : " -- could not be switched (stays a mouse)");
+                }
                 if (p->kb || p->ms)
                     klog("USB: part %d: numbers %d, keys in %d, pointer in %d (buttons bit %d x%d, x bit %d, y bit %d)", p->iface,
                          p->map.ids, p->map.kb_id, p->map.ms_id, p->map.btn_pos, p->map.btn_n, p->map.x_pos, p->map.y_pos);
@@ -795,8 +833,9 @@ static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_p
             }
             control(d, 0x21, 0x0A, 0, (u16)p->iface, 0, 0);       /* SET_IDLE: report only changes */
             kb |= p->kb; ms |= p->ms;
-            if (p->kb || p->ms || p->cs) d->part[n++] = *p;    /* keep only useful parts */
+            if (p->kb || p->ms || p->cs || p->tp_on) d->part[n++] = *p;    /* keep only useful parts */
         }
+        for (int k = 0; k < n; k++) ms |= d->part[k].tp_on;
         if (!kb && !ms) n = 0;                        /* only special keys (a headset ...): not a keyboard */
         if (rd) pages_free((u64)rd, 1);
         d->parts = n;

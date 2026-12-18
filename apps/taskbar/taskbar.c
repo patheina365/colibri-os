@@ -308,7 +308,9 @@ static void draw_menu(void) {
 #define SEP_H 11
 typedef struct { char item[48], keys[24]; int id; } MItem;
 typedef struct { char title[32]; int x, w, n; MItem items[MAX_ITEMS]; } Menu;
-static Menu menus[MAX_MENUS];
+#define CAP_MENU MAX_MENUS              /* the menu of the red sign (somebody sees the screen) */
+static Menu menus[MAX_MENUS + 1];
+static int cap_handle;                  /* ... and whose it is */
 static int menu_count, menus_for = -2, drop_open = -1;
 static char menu_raw[4096];
 
@@ -383,7 +385,7 @@ static void drop_show(int k) {
         if (need > w) w = need;
     }
     if (c_window_open(&drop, w, menu_height(m), "Menu", WINDOW_PANEL | WINDOW_TRANSPARENT) < 0) return;
-    c_window_move(&drop, m->x - 6, TOP_H + 2);
+    c_window_move(&drop, m->x - 6 + w > top.w - 6 ? top.w - 6 - w : m->x - 6, TOP_H + 2);    /* (the red sign stands far right) */
     memset(&ui_drop, 0, sizeof(ui_drop));
     ui_drop.mx = ui_drop.my = -1;
     drop_open = k;
@@ -414,7 +416,12 @@ static int draw_menu_panel(CWindow *w, CUi *ui, const Menu *m) {
 
 static void draw_drop(void) {
     int i = draw_menu_panel(&drop, &ui_drop, &menus[drop_open]);
-    if (i >= 0) {
+    if (i >= 0 && drop_open == CAP_MENU) {
+        int id = menus[CAP_MENU].items[i].id;
+        drop_close();
+        if (id == 1) c_spawn_with("/system/core/capture/Capture.app", "show");    /* frames what it sees */
+        if (id == 2) c_syscall(SYS_CAPTURE, C_CAP_STOP, cap_handle, 0, 0, 0);
+    } else if (i >= 0) {
         int id = menus[drop_open].items[i].id, win = menus_for;
         drop_close();
         if (id == -1) c_window_action(win, WA_MINIMIZE);
@@ -658,7 +665,8 @@ static int draw_battery(int x) {
 }
 
 /* --- Top bar -------------------------------------------------------------- */
-/* someone sees the screen (a film is made, it is streamed): a red sign and for how long; a click ends it */
+/* someone sees the screen (a film is made, it is streamed): a red sign and for how long; a click opens
+   its menu: what it is for, show what it sees, stop it */
 static int seen;                                        /* (then the clock there has to move: main) */
 static int draw_captures(int right) {
     CCaptureUse u[C_CAPTURES];
@@ -673,10 +681,20 @@ static int draw_captures(int right) {
         w = c_text_width(t, C_FONT_BOLD) + 40;
         hover = c_ui_hover(&ui_top, right - w, 0, w, TOP_H);
         c_round_rect(&top, right - w, 4, w, TOP_H - 8, (TOP_H - 8) / 2, hover ? C_RGB(200, 40, 32) : C_COLOR_BAD);
-        if (hover) c_round_rect(&top, right - w + 10, TOP_H / 2 - 4, 9, 9, 2, C_RGB(255, 255, 255));      /* a click stops it */
-        else c_circle(&top, right - w + 14, TOP_H / 2, 5, C_RGB(255, 255, 255));
+        c_circle(&top, right - w + 14, TOP_H / 2, 5, C_RGB(255, 255, 255));
         c_text(&top, right - w + 27, 7, t, C_FONT_BOLD, C_RGB(255, 255, 255));
-        if (hover && ui_top.clicked) c_syscall(SYS_CAPTURE, C_CAP_STOP, u[i].handle, 0, 0, 0);
+        if (hover && ui_top.clicked) {
+            Menu *m = &menus[CAP_MENU];
+            if (drop_open == CAP_MENU && cap_handle == u[i].handle) { drop_close(); continue; }
+            memset(m, 0, sizeof(*m));
+            m->x = right - w;
+            cap_handle = u[i].handle;
+            menu_add(m, u[i].what[0] ? u[i].what : "Sees the screen", "", 0);
+            menu_add(m, "-", "", 0);
+            menu_add(m, "Show What It Sees", "", 1);
+            menu_add(m, "Stop", "", 2);
+            drop_show(CAP_MENU);
+        }
         right -= w + 8;
     }
     return right;

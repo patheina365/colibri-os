@@ -374,7 +374,7 @@ static void slide_out(Buf *b, const Slide *s) {
 
 char *deck_to_string(void) {
     Buf b = {0};
-    add(&b, "POWERBIRD 1\n", 12);
+    add(&b, "POWERBIRD 1\n", 12);              /* (sdk/lib/doctext.c reads this too: a new version or layout -> change it there) */
     add_escaped(&b, "theme", themes[theme].name);
     addf(&b, "cur %ld\n", cur, 0, 0, 0);
     for (int i = 0; i < nslides; i++) slide_out(&b, slides[i]);

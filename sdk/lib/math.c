@@ -18,6 +18,8 @@ float roundf(float x) { return (float)round(x); }
 double fmod(double a, double b) { if (b == 0) return 0; return a - trunc(a / b) * b; }
 double fmin(double a, double b) { return a < b ? a : b; }
 double fmax(double a, double b) { return a > b ? a : b; }
+float fminf(float a, float b) { return a != a ? b : b != b ? a : a < b ? a : b; }     /* (one not a number: the other one) */
+float fmaxf(float a, float b) { return a != a ? b : b != b ? a : a > b ? a : b; }
 double hypot(double a, double b) { return sqrt(a * a + b * b); }
 double modf(double x, double *ip) { double t = trunc(x); *ip = t; return x - t; }
 double ldexp(double x, int e) { while (e > 0) { x *= 2; e--; } while (e < 0) { x /= 2; e++; } return x; }

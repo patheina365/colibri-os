@@ -1,0 +1,22 @@
+# Colibri OS -- German names of the system's apps (c_app_title: the dock, the start menu, window titles).
+# Names of brands stay as they are (Birdwatcher, PageBird ...). An app package can bring its own
+# name in its lang/de.txt.
+
+Files
+= Dateien
+Text Editor
+= Texteditor
+Calculator
+= Rechner
+Preview
+= Vorschau
+Settings
+= Einstellungen
+Crash Test
+= Crashtest
+Test Virus
+= Testvirus
+Capture
+= Aufnahme
+Desktop
+= Schreibtisch

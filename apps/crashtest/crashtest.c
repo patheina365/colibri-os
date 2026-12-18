@@ -25,7 +25,6 @@
 static CWindow win;
 static CUi ui;
 
-static char pw[64];
 static char msg[160];
 static int  msg_bad;            /* 1 = red message, 0 = normal */
 
@@ -50,36 +49,7 @@ static void crash_badinstr(void) {
 
 /* ---- the real kernel crash (needs sudo) ---------------------------- */
 
-static void crash_whole_system(void) {
-    int r = c_sudo(0, 0);           /* 0 = already allowed, 1 = no password yet */
-    if (r == 1) {
-        snprintf(msg, sizeof(msg),
-                 "No sudo password is set yet. Set one first (while "
-                 "installing a program, or in the Terminal).");
-        msg_bad = 1;
-        return;
-    }
-    if (r != 0) {                   /* password needed */
-        if (!pw[0]) {
-            snprintf(msg, sizeof(msg), "Please enter the sudo password.");
-            msg_bad = 1;
-            return;
-        }
-        r = c_sudo(pw, 0);
-        if (r != 0) {
-            snprintf(msg, sizeof(msg), "%s", c_sudo_text(r));
-            msg_bad = 1;
-            memset(pw, 0, sizeof(pw));
-            return;
-        }
-    }
-    /* From here sudo is allowed: crash the whole kernel. c_crash_system()
-       never returns -- the crash screen appears. */
-    c_crash_system();
-    /* only reached if it did not work (no sudo): */
-    snprintf(msg, sizeof(msg), "Did not work -- no sudo?");
-    msg_bad = 1;
-}
+static int asking;                  /* the sudo password is asked (c_ask_sudo) */
 
 /* ---- drawing -------------------------------------------------------- */
 
@@ -87,8 +57,9 @@ static void draw(void) {
     int pad = 24;
     int x = pad;
     int w = W - 2 * pad;
-    int y;
+    int y, click = ui.clicked;
 
+    if (asking) ui.clicked = 0;     /* (the card is in front: nothing behind it reacts) */
     c_fill(&win, 0, 0, W, H, c_theme.background);
 
     /* red warning bar at the top */
@@ -132,20 +103,24 @@ static void draw(void) {
            C_FONT_BOLD, c_theme.text);
     y += c_font_height(C_FONT_BOLD) + 10;
 
-    c_password_field(&win, &ui, 1, x, y, w, pw, sizeof(pw), "Sudo password");
-    y += 40;
-    y += 6;
-
-    if (c_button(&win, &ui, x, y, w, 44, "Crash Colibri NOW", 1)
-        || (ui.key == K_ENTER && ui.focus == 1)) {
-        ui.key = 0;
-        crash_whole_system();
-    }
+    if (c_button(&win, &ui, x, y, w, 44, "Crash Colibri NOW", 1) && !asking) asking = 1;
     y += 44 + 12;
 
     if (msg[0])
         c_text_wrap(&win, x, y, w, msg, C_FONT_NORMAL,
                     msg_bad ? C_RGB(210, 60, 60) : c_theme.text_dim);
+
+    ui.clicked = click;
+    if (asking) {                   /* the sudo password first (also when there is none yet: it is chosen here) */
+        int a = c_ask_sudo(&win, &ui, "Crash all of Colibri?", "Anything not saved is lost. The crash screen appears.");
+        if (a == 3) asking = 0;
+        if (a == 1) {
+            asking = 0;
+            c_crash_system();       /* never returns -- the crash screen appears */
+            snprintf(msg, sizeof(msg), "Did not work -- no sudo?");     /* (only reached if it did not work) */
+            msg_bad = 1;
+        }
+    }
 }
 
 int main(int argc, char **argv) {
@@ -159,10 +134,14 @@ int main(int argc, char **argv) {
         if (c_event(&e, -1)) {
             if (e.type == EV_CLOSE) return 0;
             c_ui_event(&ui, &e);
-            if (e.type == EV_KEY && e.key == K_ESC) return 0;
+            if (e.type == EV_KEY && e.key == K_ESC && !asking) return 0;
         }
-        draw();
-        c_ui_end(&ui);
+        {
+            int was = asking;
+            draw();
+            c_ui_end(&ui);
+            if (was != asking) draw();      /* the card at once */
+        }
         c_present(&win);
     }
 }

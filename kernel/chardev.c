@@ -68,6 +68,20 @@ static i64 chardev_open(const char *path, int flags, CharOpen **out) {
     return 0;
 }
 
+/* Something opened without a name under /dev (shared.c): 0 = too many open */
+static CharOpen *chardev_open_nameless(CharDev *d, void *ctx) {
+    for (int i = 0; i < MAX_CHAROPENS; i++)
+        if (!charopens[i].refs) {
+            charopens[i].dev = d;
+            charopens[i].ctx = ctx;
+            charopens[i].refs = 1;
+            return &charopens[i];
+        }
+    return 0;
+}
+
+static i64 chardev_resize(CharOpen *c, u64 size) { return c->dev->resize ? c->dev->resize(c->dev, c->ctx, size) : -C_EINVAL; }
+
 static void chardev_ref(CharOpen *c) { if (c) c->refs++; }
 static CharDev *chardev_of(CharOpen *c) { return c->dev; }
 
@@ -99,6 +113,18 @@ static u64 chardev_rdev(CharDev *d) {
            ((u64)(d->major & ~0xFFFu) << 32);
 }
 
+static int chardev_lazy(CharOpen *c) { return c && c->dev->lazy; }
+
+/* One page of a device into a program's memory. 0 = there */
+static i64 chardev_map(Vm *v, CharOpen *c, u64 va, u64 off, u32 prot) {
+    u64 phys = 0;
+    int cache = CD_CACHE_WB;
+    i64 r = c->dev->mmap_page(c->dev, c->ctx, off, &phys, &cache);
+    if (r < 0) return r;
+    if (phys & 0xFFF) return -C_EINVAL;
+    return vm_map_phys(v, va, phys, prot & 7, cache) ? 0 : -C_ENOMEM;
+}
+
 /* mmap of a device: the pages the driver names, with its memory type.
    Nothing is copied and nothing is owned: munmap leaves the pages to the driver. */
 static i64 chardev_mmap(CharOpen *c, u64 addr, u64 len, u32 prot, int fixed, u64 off) {
@@ -108,12 +134,9 @@ static i64 chardev_mmap(CharOpen *c, u64 addr, u64 len, u32 prot, int fixed, u64
     len = (len + PAGE_SIZE - 1) & ~0xFFFull;
     a = vm_reserve(v, addr, len, prot & 7, fixed, VMK_DEVICE);
     if (!a) return -C_ENOMEM;
-    for (i = 0; i < len; i += PAGE_SIZE) {
-        u64 phys = 0;
-        int cache = CD_CACHE_WB;
-        i64 r = c->dev->mmap_page(c->dev, c->ctx, off + i, &phys, &cache);
-        if (r >= 0 && (phys & 0xFFF)) r = -C_EINVAL;
-        if (r >= 0 && !vm_map_phys(v, a + i, phys, prot & 7, cache)) r = -C_ENOMEM;
+    vm_set_device(v, a, c, off);
+    for (i = 0; i < len && !c->dev->lazy; i += PAGE_SIZE) {
+        i64 r = chardev_map(v, c, a + i, off + i, prot);
         if (r < 0) { vm_release(v, a, len); return r; }
     }
     return a;
@@ -169,7 +192,7 @@ static i64 ex_mmap_page(CharDev *d, void *ctx, u64 off, u64 *phys, int *cache) {
     return 0;
 }
 
-static CharDev example_dev = {"example", 240, 0, 0, ex_open, ex_close, ex_read, ex_write, ex_ioctl, ex_mmap_page, 0};
+static CharDev example_dev = {"example", 240, 0, 0, ex_open, ex_close, ex_read, ex_write, ex_ioctl, ex_mmap_page, 0, 0, 0};
 
 static void chardev_builtin(void) {
     static int done;

@@ -114,6 +114,78 @@ def make_package(manifest, app_id, folder, dst, kind=0):
 
 
 left_out = []                             # programs that did not build (main says so at the end)
+sys.path.insert(0, os.path.join(HERE, "tools"))
+import lang                               # the translations (tools/lang.py, sdk/langtab.h)
+
+
+def copy_translations(folder, dst):
+    """<folder>/lang/<code>.txt -> <dst>/LANG/<CODE>.TXT, checked first (a broken one stops the build)"""
+    src = os.path.join(folder, "lang")
+    shutil.rmtree(os.path.join(dst, "LANG"), ignore_errors=True)
+    if not os.path.isdir(src):
+        return
+    os.makedirs(os.path.join(dst, "LANG"))
+    for f in sorted(os.listdir(src)):
+        if f.endswith(".txt"):
+            try:
+                lang.check(os.path.join(src, f))
+            except ValueError as e:
+                sys.exit("Translation: %s" % e)
+            shutil.copy(os.path.join(src, f), os.path.join(dst, "LANG", f.upper()))
+
+
+def build_languages():
+    """lang/<code>/*.txt -> COLIBRI/SYSTEM/LANG/<CODE>.TXT (the system's texts: SDK, kernel, commands)"""
+    dst = os.path.join(STICK, "COLIBRI", "SYSTEM", "LANG")
+    shutil.rmtree(dst, ignore_errors=True)
+    os.makedirs(dst)
+    for code in lang.languages():
+        try:
+            n = lang.build_system(code, os.path.join(dst, code.upper() + ".TXT"))
+        except ValueError as e:
+            sys.exit("Translation: %s" % e)
+        print("  Language   %-14s %d texts" % (code, n))
+
+
+def compile_program(name, folder, sdk):
+    """All .c files of a folder -> a program (build.nosync/<apps|viewers>/<name>/program). Ends with SystemExit when one does not build"""
+    obj_folder = os.path.join(BUILD, os.path.basename(os.path.dirname(folder)), name)
+    os.makedirs(obj_folder, exist_ok=True)
+    objects = []
+    for f in sorted(os.listdir(folder)):
+        if f.endswith(".c"):
+            o = os.path.join(obj_folder, f[:-2] + ".o")
+            run(APP_FLAGS + ["-I" + folder, "-c", "-o", o, os.path.join(folder, f)])
+            objects.append(o)
+    program = os.path.join(obj_folder, "program")
+    run([LLD, "-static", "-pie", "--no-dynamic-linker", "-z", "norelro", "-z", "noexecstack",
+         "--gc-sections", "-e", "_start", "-o", program] + objects + sdk)
+    return program
+
+
+def build_viewers(sdk):
+    """Viewers: the small programs behind c_view, one for each group of files (docs/PREVIEW.md).
+    viewers/<name>/ -> /system/viewers/<name>/<Name>.app and views.txt"""
+    if not os.path.exists(LLD):
+        return
+    dst_root = os.path.join(STICK, "COLIBRI", "SYSTEM", "VIEWERS")
+    shutil.rmtree(dst_root, ignore_errors=True)
+    for name in sorted(os.listdir(os.path.join(HERE, "viewers"))):
+        folder = os.path.join(HERE, "viewers", name)
+        if not os.path.exists(os.path.join(folder, "views.txt")):
+            continue
+        try:
+            program = compile_program(name, folder, sdk)
+        except SystemExit as e:
+            print("  Viewer     %-14s FAILED, left out (%s)" % (name, e))
+            left_out.append(name)
+            continue
+        dst = os.path.join(dst_root, name.upper())
+        os.makedirs(dst)
+        shutil.copy(program, os.path.join(dst, name.capitalize() + ".app"))
+        shutil.copy(os.path.join(folder, "views.txt"), os.path.join(dst, "VIEWS.TXT"))
+        copy_translations(folder, dst)
+        print("  Viewer     %-14s %d KB" % (name, os.path.getsize(program) // 1024))
 
 
 def build_apps(sdk):
@@ -126,24 +198,14 @@ def build_apps(sdk):
         folder = os.path.join(src_root, name)
         if not os.path.isdir(folder):
             continue
-        sources = [os.path.join(folder, f) for f in sorted(os.listdir(folder)) if f.endswith(".c")]
-        if not sources:
+        if not any(f.endswith(".c") for f in os.listdir(folder)):
             continue
-        obj_folder = os.path.join(BUILD, "apps", name)
-        os.makedirs(obj_folder, exist_ok=True)
-        objects = []
         dst = os.path.join(dst_root, name.upper())
         if os.path.exists(os.path.join(folder, "hidden")):    # the system's own programs live in /system/core
             shutil.rmtree(dst, ignore_errors=True)            # (an older build put them in /apps)
             dst = os.path.join(STICK, "COLIBRI", "SYSTEM", "CORE", name.upper())
-        program = os.path.join(BUILD, "apps", name, "program")
         try:   # one broken app (maybe still being written) must not stop all the others
-            for s in sources:
-                o = os.path.join(obj_folder, os.path.basename(s)[:-2] + ".o")
-                run(APP_FLAGS + ["-I" + folder, "-c", "-o", o, s])
-                objects.append(o)
-            run([LLD, "-static", "-pie", "--no-dynamic-linker", "-z", "norelro", "-z", "noexecstack",
-                 "--gc-sections", "-e", "_start", "-o", program] + objects + sdk)
+            program = compile_program(name, folder, sdk)
         except SystemExit as e:
             print("  App        %-14s FAILED, left out (%s)" % (name, e))
             left_out.append(name)
@@ -174,6 +236,7 @@ def build_apps(sdk):
             convert_icon(os.path.join(folder, "icon.png"), os.path.join(dst, "ICON.RGBA"))
         if os.path.exists(os.path.join(folder, "hidden")):    # shell parts: not listed in the dock
             open(os.path.join(dst, "HIDDEN"), "w").close()
+        copy_translations(folder, dst)
         data = os.path.join(folder, "data")             # extra files go along
         if os.path.isdir(data):
             shutil.copytree(data, os.path.join(dst, "DATA"), dirs_exist_ok=True)
@@ -267,7 +330,10 @@ def build_commands(sdk):
     os.makedirs(dst, exist_ok=True)
     common = os.path.join(obj_dir, "common.o")
     run(APP_FLAGS + ["-I" + src, "-c", "-o", common, os.path.join(src, "common.c")])
-    aliases = {"rm": ["rmdir"], "cp": ["mv"], "head": ["tail"], "true": ["false"], "ls": ["dir"], "ssh": ["scp", "ssh-copy-id"]}
+    aliases = {"rm": ["rmdir"], "cp": ["mv"], "head": ["tail"], "true": ["false"], "ls": ["dir"], "ssh": ["scp", "ssh-copy-id"],
+               "wifi": ["wlan"], "ip": ["ifconfig", "net"], "traceroute": ["tracert"], "nslookup": ["host"], "curl": ["wget"],
+               "disks": ["disk"], "sensors": ["temp", "battery"], "hardware": ["lsdev"], "version": ["ver"], "date": ["time"],
+               "settings": ["defaults"], "shutdown": ["poweroff", "reboot", "crash"], "language": ["lang"]}
     crypto = []                                         # only for the SSH programs (bin/sshproto.h)
     for f in ("monocypher.c", "monocypher-ed25519.c", "sha256.c"):
         o = os.path.join(obj_dir, f[:-2] + ".o")
@@ -595,7 +661,9 @@ def main():
     run([sys.executable, os.path.join(HERE, "tools", "pe_link.py"), obj, efi, "efi_main", syms])
 
     sdk = build_sdk()
+    build_languages()
     build_apps(sdk)
+    build_viewers(sdk)
     build_commands(sdk)
     build_runtimes()
     build_nvidia()

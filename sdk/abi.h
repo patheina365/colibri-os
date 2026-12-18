@@ -15,6 +15,7 @@
 #define SYS_CLOSE           3
 #define SYS_FSTAT           5
 #define SYS_LSEEK           8
+#define SYS_SIGACTION       13  /* (signal, act, old): see kernel/signal.c */
 #define SYS_IOCTL           16  /* (fd, request, arg): terminal size, echo on/off (TCGETS/TCSETS/TIOCGWINSZ) */
 #define SYS_PIPE            22
 #define SYS_DUP             32
@@ -31,10 +32,13 @@
 #define SYS_BRK             12
 #define SYS_NANOSLEEP       35
 #define SYS_GETPID          39
+#define SYS_READLINK        89  /* (path, buf, max) -> length; only "/proc/self/exe": the program's own file */
 #define SYS_EXIT            60
 #define SYS_UNAME           63
 #define SYS_MKDIR           83
 #define SYS_UNLINK          87
+#define SYS_FTRUNCATE       77
+#define SYS_MEMFD_CREATE    319 /* (name, flags) -> a file that is only memory: ftruncate it to a size, mmap it, give it to a program you start */
 #define SYS_GETTIMEOFDAY    96
 #define SYS_GETDENTS64      217
 #define SYS_CLOCK_GETTIME   228
@@ -162,6 +166,10 @@
 #define SYS_MENU_PICK       530 /* (id, item) taskbar only: sends EV_MENU with x = item to the window's program */
 #define SYS_POWER_LATER     526 /* (mode, seconds) sudo: 1 = switch off, 2 = restart after that time; 0 = cancel; -1 = seconds left (0 = nothing planned) */
 
+#define SYS_CLIPBOARD       595 /* (C_CLIPBOARD_..., text, length): what was copied last, for every program */
+enum { C_CLIPBOARD_SET, C_CLIPBOARD_GET };      /* GET: -> the whole length, even when the room was smaller */
+#define C_CLIPBOARD_MAX     (4 << 20)
+
 /* types in the settings store (numbers are 8 bytes, int64) */
 #define C_PREF_BOOL     1
 #define C_PREF_INT      2
@@ -181,6 +189,10 @@
 #define SET_BRIGHTNESS  9   /* the screen's brightness, C_BRIGHTNESS_MIN..100 percent (kernel/brightness.c) */
 #define SET_BRIGHTNESS_REAL 10  /* read only: 1 = the screen's light itself, 0 = only the picture is darkened (saves no power) */
 #define C_BRIGHTNESS_MIN 5  /* never all black */
+#define SET_LANGUAGE    11  /* the system language: C_LANG_... Everyone gets EV_REDRAW when it changes (c_tr, sdk/langtab.h) */
+#define C_LANG_EN       0
+#define C_LANG_DE       1
+#define C_LANG_COUNT    2
 
 /* Window flags for SYS_WINDOW_NEW (in the upper bits of the width) */
 #define WINDOW_RESIZABLE    0x10000
@@ -188,6 +200,9 @@
 #define WINDOW_BACKGROUND   0x40000  /* desktop: full screen, always at the bottom, no frame */
 #define WINDOW_PANEL        0x80000  /* taskbar etc.: no frame, always on top, placed with SYS_WINDOW_MOVE */
 #define WINDOW_OVERLAY      0x100000 /* game overlays: no frame, over everything (even full screen), clicks go through; SYS_WINDOW_MOVE */
+#define WINDOW_FULLSCREEN   0x200000 /* opens in full screen (a slide show, a game, a film). The system's way out stays: the mouse
+                                        at the top shows the title bar with its buttons, Win shows the dock, F11 ends it.
+                                        (A program outside /system/core that opens a panel as big as the screen gets this instead.) */
 
 /* App icons (/apps/<name>/icon.rgba): C_ICON_SIZE x C_ICON_SIZE pixels, 0xAARRGGBB */
 #define C_ICON_SIZE 128
@@ -196,6 +211,8 @@
 #define WA_ACTIVATE     1   /* bring to front (and restore if minimized) */
 #define WA_MINIMIZE     2
 #define WA_CLOSE        3   /* asks the program to close (sends EV_CLOSE) */
+#define WA_FULLSCREEN   4   /* only your own window: full screen on (EV_RESIZE follows) */
+#define WA_WINDOWED     5   /* only your own window: full screen off */
 
 /* Events */
 #define EV_KEY          1   /* key = Unicode or K_..., mods */
@@ -403,7 +420,14 @@ typedef struct {
 /* Starting a command (SYS_SPAWN_EX). fd_in/out/err: files of the starter that
    become the command's 0, 1, 2 (-1: none -- reading gives nothing, writing
    goes to the system log). */
-enum { C_SPAWN_SUDO = 1 };              /* the starter's sudo goes along (only while it has it) */
+enum { C_SPAWN_SUDO = 1,                /* the starter's sudo goes along (only while it has it) */
+       C_SPAWN_CONFINED = 2,            /* it may only compute, read (the files right in "cwd" when that is given, the
+                                           fonts, and what lies next to the program) and use the files it was given: no
+                                           writing, no windows, no network, no other programs, no settings, no sudo,
+                                           not a word in the system log. It ends when its starter ends. For code that
+                                           reads files from strangers. */
+       C_SPAWN_FOLDERS = 4,             /* ... also what is in the folders inside "cwd" */
+       C_SPAWN_FILES_HERE = 8 };        /* (only the kernel: "cwd" was given) */
 typedef struct {
     const char *path;
     const char *const *argv;
@@ -411,6 +435,7 @@ typedef struct {
     int fd_in, fd_out, fd_err;
     int flags;
     const char *cwd;                    /* 0 = the starter's folder */
+    int memory_mb;                      /* C_SPAWN_CONFINED: at most so much memory (0 = 256) */
 } CSpawn;
 
 /* Users (kernel/users.c). Rights: */
@@ -463,7 +488,8 @@ enum { C_CAP_ASK,               /* (what for: text) -> handle */
        C_CAP_ANSWER,            /* (handle, CCapture *: area; w = 0: no) only /system/core/capture, where the person decides;
                                    handle 0: the bar is closed, this program only goes on recording */
        C_CAP_LIST,              /* (0, CCaptureUse[C_CAPTURES]) -> how many see the screen now or ask for it */
-       C_CAP_STOP };            /* (handle) the person ends it (menu bar) */
+       C_CAP_STOP,              /* (handle) the person ends it (menu bar) */
+       C_CAP_AREA };            /* (handle, CCapture *: area) the program looks at a part only, from now on */
 enum { C_CAPTURE_ASKING, C_CAPTURE_ON, C_CAPTURE_REFUSED, C_CAPTURE_ENDED };
 #define C_CAPTURES      4       /* at the same time, on the whole PC */
 #define C_CAPTURE_RECTS 16
@@ -478,4 +504,4 @@ typedef struct {
     int n;                      /* ... so many parts changed: */
     CRect changed[C_CAPTURE_RECTS];      /* in pixels */
 } CCapture;
-typedef struct { int handle, pid, state, seconds; char program[32], what[64]; } CCaptureUse;
+typedef struct { int handle, pid, state, seconds; char program[32], what[48]; CRect area; } CCaptureUse;   /* area: what it sees (points) */

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "colibri.h"
+#include "image.h"
 
 typedef struct { int w, h; uint32_t *px; int has_alpha; } Image;
 typedef struct { char *data; size_t len, cap; } Buf;
@@ -34,7 +35,7 @@ typedef struct {
     uint32_t bits;
     int nbits;
     unsigned char *out;
-    size_t olen, ocap;
+    size_t olen, ocap, most;                /* most: more output is an error (0: 512 MB) */
     int error;
 } Inf;
 
@@ -102,10 +103,12 @@ static int decode(Inf *s, const Huff *h) {
 }
 
 static int out_reserve(Inf *s, size_t n) {
+    size_t most = s->most ? s->most : (size_t)512 * 1024 * 1024;
     if (s->olen + n <= s->ocap) return 1;
+    if (s->olen + n > most) return 0;
     size_t cap = s->ocap ? s->ocap : 65536;
     while (cap < s->olen + n) cap *= 2;
-    if (cap > (size_t)512 * 1024 * 1024) return 0;
+    if (cap > most) cap = most;
     unsigned char *o = realloc(s->out, cap);
     if (!o) return 0;
     s->out = o;
@@ -211,17 +214,20 @@ static int inflate_run(Inf *s) {
     return 0;
 }
 
-static unsigned char *inflate_raw(const unsigned char *in, size_t len, size_t *out_len, size_t *used) {
+static unsigned char *inflate_most(const unsigned char *in, size_t len, size_t *out_len, size_t *used, size_t most, int strict) {
     Inf s;
     memset(&s, 0, sizeof(s));
     s.in = in;
     s.len = len;
-    if (inflate_run(&s) < 0 && s.olen == 0) { free(s.out); return 0; }
+    s.most = most;
+    if (most && most < 65536) { s.out = malloc(most ? most : 1); s.ocap = s.out ? most : 0; }
+    if (inflate_run(&s) < 0 && (s.olen == 0 || strict)) { free(s.out); return 0; }
     *out_len = s.olen;
     if (used) *used = s.pos;
     if (!s.out) s.out = malloc(1);
     return s.out;
 }
+static unsigned char *inflate_raw(const unsigned char *in, size_t len, size_t *out_len, size_t *used) { return inflate_most(in, len, out_len, used, 0, 0); }
 
 static unsigned char *inflate_zlib(const unsigned char *in, size_t len, size_t *out_len) {
     if (len < 2) return 0;
@@ -257,27 +263,29 @@ static int paeth(int a, int b, int c) {
     return pb <= pc ? b : c;
 }
 
+void image_unfilter_row(unsigned char *cur, const unsigned char *prev, size_t n, int bpp, int f) {
+    for (size_t i = 0; i < n; i++) {
+        int a = i >= (size_t)bpp ? cur[i - bpp] : 0;
+        int b = prev ? prev[i] : 0;
+        int c = (prev && i >= (size_t)bpp) ? prev[i - bpp] : 0;
+        switch (f) {
+        case 1: cur[i] = (unsigned char)(cur[i] + a); break;
+        case 2: cur[i] = (unsigned char)(cur[i] + b); break;
+        case 3: cur[i] = (unsigned char)(cur[i] + ((a + b) >> 1)); break;
+        case 4: cur[i] = (unsigned char)(cur[i] + paeth(a, b, c)); break;
+        }
+    }
+}
+
 /* undo the filters of one (sub)image; raw has h rows of 1 + stride bytes */
 static int png_unfilter(unsigned char *raw, size_t rawlen, int w, int h, int bpp_bits, unsigned char *out) {
     size_t stride = ((size_t)w * bpp_bits + 7) / 8;
     int bpp = (bpp_bits + 7) / 8;
-    if (rawlen < (stride + 1) * h) return -1;
     unsigned char *prev = 0;
+    if (rawlen < (stride + 1) * h) return -1;
     for (int y = 0; y < h; y++) {
-        unsigned char *line = raw + y * (stride + 1);
-        int f = line[0];
-        unsigned char *cur = line + 1;
-        for (size_t i = 0; i < stride; i++) {
-            int a = i >= (size_t)bpp ? cur[i - bpp] : 0;
-            int b = prev ? prev[i] : 0;
-            int c = (prev && i >= (size_t)bpp) ? prev[i - bpp] : 0;
-            switch (f) {
-            case 1: cur[i] = (unsigned char)(cur[i] + a); break;
-            case 2: cur[i] = (unsigned char)(cur[i] + b); break;
-            case 3: cur[i] = (unsigned char)(cur[i] + ((a + b) >> 1)); break;
-            case 4: cur[i] = (unsigned char)(cur[i] + paeth(a, b, c)); break;
-            }
-        }
+        unsigned char *cur = raw + y * (stride + 1) + 1;
+        image_unfilter_row(cur, prev, stride, bpp, cur[-1]);
         memcpy(out + y * stride, cur, stride);
         prev = cur;
     }
@@ -1161,7 +1169,7 @@ static int jpeg_held(const unsigned char *d, size_t n) {
     return 1;
 }
 
-static uint32_t *c_image_turned(uint32_t *px, int *w, int *h, int quarters) {
+uint32_t *c_image_turned(uint32_t *px, int *w, int *h, int quarters) {
     long W = *w, H = *h;
     uint32_t *out;
     quarters &= 3;
@@ -1176,8 +1184,60 @@ static uint32_t *c_image_turned(uint32_t *px, int *w, int *h, int quarters) {
     return out;
 }
 
+/* --- A picture with smaller copies of itself --- */
+int c_picture_make(CPicture *p, uint32_t *px, int w, int h) {
+    memset(p, 0, sizeof(*p));
+    p->w = w;
+    p->h = h;
+    p->px[0] = px;
+    p->levels = px != 0;
+    while (p->levels && p->levels < 16 && w > 1 && h > 1 && (w > 32 || h > 32)) {     /* each one half as big, 2 x 2 pixels become one */
+        const uint32_t *a = p->px[p->levels - 1];
+        int nw = w / 2, nh = h / 2;
+        uint32_t *b = malloc((size_t)nw * nh * 4);
+        if (!b) break;
+        for (int y = 0; y < nh; y++)
+            for (int x = 0; x < nw; x++) {
+                const uint32_t *q = a + (size_t)(2 * y) * w + 2 * x;
+                uint32_t c[4] = {q[0], q[1], q[w], q[w + 1]}, al = 0, r = 0, g = 0, bl = 0;
+                for (int i = 0; i < 4; i++) {
+                    uint32_t k = c[i] >> 24;
+                    al += k; r += (c[i] >> 16 & 255) * k; g += (c[i] >> 8 & 255) * k; bl += (c[i] & 255) * k;
+                }
+                b[(size_t)y * nw + x] = al ? (al / 4) << 24 | (r / al) << 16 | (g / al) << 8 | bl / al : 0;
+            }
+        p->px[p->levels++] = b;
+        w = nw;
+        h = nh;
+    }
+    return px ? 0 : -1;
+}
+
+void c_picture_free(CPicture *p) {
+    for (int i = 0; i < p->levels; i++) free(p->px[i]);
+    memset(p, 0, sizeof(*p));
+}
+
+void c_picture_draw(CWindow *win, const CPicture *p, int x, int y, int w, int h) {
+    int S = win->scale, l = 0, pw = p->w, ph = p->h;
+    if (!p->levels || w <= 0 || h <= 0) return;
+    if ((long)w * S >= 4L * pw) {                                           /* close up: every pixel is a square */
+        long X = (long)x * S, Y = (long)y * S, W = (long)w * S, H = (long)h * S;
+        for (int j = win->cy0 > Y ? win->cy0 : (int)Y; j < win->cy1 && j < Y + H; j++) {
+            const uint32_t *r = p->px[0] + (size_t)((j - Y) * ph / H) * pw;
+            uint32_t *d = win->pixels + (size_t)j * win->pw;
+            for (int i = win->cx0 > X ? win->cx0 : (int)X; i < win->cx1 && i < X + W; i++) d[i] = c_mix(d[i], r[(i - X) * pw / W], 255);
+        }
+        return;
+    }
+    while (l + 1 < p->levels && pw / 2 >= w * S) { l++; pw /= 2; ph /= 2; }
+    c_image_scaled(win, x, y, w, h, p->px[l], pw, ph, 0);
+}
+
+
 /* ============================== the public part ============================== */
 unsigned char *c_inflate_raw(const unsigned char *in, size_t len, size_t *out_len) { return inflate_raw(in, len, out_len, 0); }
+unsigned char *c_inflate_most(const unsigned char *in, size_t len, size_t *out_len, size_t most) { return inflate_most(in, len, out_len, 0, most, 1); }
 unsigned char *c_inflate_zlib(const unsigned char *in, size_t len, size_t *out_len) { return inflate_zlib(in, len, out_len); }
 unsigned char *c_inflate_gzip(const unsigned char *in, size_t len, size_t *out_len) { return inflate_gzip(in, len, out_len); }
 
@@ -1201,18 +1261,9 @@ uint32_t *c_image_decode(const unsigned char *data, size_t len, int *w, int *h, 
 }
 
 uint32_t *c_image_load(const char *path, int *w, int *h) {
-    FILE *f = fopen(path, "rb");
-    unsigned char *d;
-    long n;
-    uint32_t *px;
-    if (!f) return 0;
-    fseek(f, 0, SEEK_END);
-    n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n <= 0 || n > 64L * 1024 * 1024 || !(d = malloc((size_t)n))) { fclose(f); return 0; }
-    if (fread(d, 1, (size_t)n, f) != (size_t)n) { free(d); fclose(f); return 0; }
-    fclose(f);
-    px = c_image_decode(d, (size_t)n, w, h, 0);
+    size_t n;
+    unsigned char *d = c_file_load(path, 64u << 20, &n, 0);
+    uint32_t *px = d ? c_image_decode(d, n, w, h, 0) : 0;
     free(d);
     return px;
 }

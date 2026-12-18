@@ -167,6 +167,8 @@ typedef struct CharDev {
     i64 (*ioctl)(struct CharDev *d, void *ctx, u64 cmd, u64 arg);
     i64 (*mmap_page)(struct CharDev *d, void *ctx, u64 offset, u64 *phys, int *cache);  /* 0 = fine */
     int (*poll)(struct CharDev *d, void *ctx);                 /* 1 = something to read, 4 = may write */
+    i64 (*resize)(struct CharDev *d, void *ctx, u64 size);     /* ftruncate */
+    int lazy;                           /* 1 = mmap_page is asked when a page is touched, not for all at mmap */
 } CharDev;
 int chardev_register(CharDev *d);
 u64 random_u64(void);                             /* cpu.c: RDRAND (if there) mixed with the time counter */
@@ -544,6 +546,7 @@ u64 *process_pml4(int pid);
 u64 user_map_phys(int pid, u64 phys, u64 pages);
 void user_unmap_phys(int pid, u64 virt, u64 pages);
 int process_path_is(int pid, const char *path);
+int process_path_starts(int pid, const char *prefix);
 int process_name(int pid, char *out, int max);
 int process_current(char *name, int max);   /* running program, 0 = kernel */
 void scheduler_start(void);       /* cpu.c: timer interrupt may now switch processes */
@@ -562,6 +565,7 @@ int window_move(int pid, int id, int x, int y);
 int window_cursor_show(int pid, int visible);    /* SYS_CURSOR */
 int windows_list(CWindowInfo *list, int max);
 int window_action(int id, int action);
+int window_fullscreen_ask(int pid, int id, int on);   /* a program, for its own window */
 int window_glass_top(int pid, int id, int px);
 int dnd_start(int pid, int kind, const char *text, int len, const u32 *pixels, int size);   /* drag and drop (compositor.c) */
 int dnd_image_bytes(int size);
@@ -578,10 +582,17 @@ void setting_set(int nr, int value);
 void prefs_load(void);
 int prefs_get(const char *key, int *type, void *out, int max);
 i64 prefs_get_int(const char *key, i64 fallback);
+/* lang.c: the system language. tr("English") -> the text in the chosen language */
+const char *tr(const char *s);
+int lang_get(void);                 /* C_LANG_... */
+int lang_set(int lang);             /* 1 = done (the caller tells the windows) */
+int lang_by_code(const char *code); /* "de" -> C_LANG_DE, -1 = unknown */
+void lang_init(void);
 int prefs_set(const char *key, int type, const void *value, int len);
 void prefs_set_int(const char *key, int type, i64 value);
 int prefs_entry(int index, char *key, int *type);
 void prefs_reset(void);
+void prefs_forget(const char *prefix);
 i64 prefs_syscall_get(const char *proc, const char *key, void *buf, int max);
 i64 prefs_syscall_set(const char *proc, int sudo, const char *key, int type, const void *buf, int len);
 void toast(const char *text);
@@ -591,6 +602,8 @@ int screen_locked(void);
 /* capture.c: programs that see the screen (the person allowed it) */
 int capture_bar(void);                  /* pid of the open capture bar, -1 = none */
 void capture_bar_open(int toggle);      /* Win+I */
+int capture_bar_slides(void);           /* the bar of Win+I is open: its pid, else -1 */
+i64 capture_ask(int pid, const char *text, int bar);
 void capture_damage(int x0, int y0, int x1, int y1);    /* this part of the picture is new (real pixels) */
 void capture_unlocked(void);
 void capture_process_gone(int pid);

@@ -1,0 +1,13 @@
+# Colibri OS -- German texts of the commands in /system/bin (bin/). Command names stay English.
+
+# language
+Language: %s\n
+= Sprache: %s\n
+There are:
+= Es gibt:
+  (chosen)
+=   (gewählt)
+Change it with: language <code>, e.g. language de
+= Ändern mit: language <Kürzel>, z. B. language en
+which language? e.g. %s de (%s shows all)
+= welche Sprache? z. B. %s en (%s zeigt alle)

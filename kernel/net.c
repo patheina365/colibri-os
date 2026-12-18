@@ -467,7 +467,7 @@ static void dhcp_in(const u8 *d, int len) {
             klog("Net: address %u.%u.%u.%u, router %u.%u.%u.%u, DNS %u.%u.%u.%u", my_ip >> 24, (my_ip >> 16) & 255,
                  (my_ip >> 8) & 255, my_ip & 255, my_gw >> 24, (my_gw >> 16) & 255, (my_gw >> 8) & 255, my_gw & 255,
                  my_dns >> 24, (my_dns >> 16) & 255, (my_dns >> 8) & 255, my_dns & 255);
-            toast(nic_is_wifi ? "Connected to the internet (WiFi)" : "Connected to the internet (cable)");
+            toast(tr(nic_is_wifi ? "Connected to the internet (WiFi)" : "Connected to the internet (cable)"));
             arp_ask(my_gw);
         }
     } else if (type == 6 && dhcp_phase >= 2) {          /* nak: start over */

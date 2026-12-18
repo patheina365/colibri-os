@@ -339,6 +339,7 @@ static int drop_app(const char *app, int x, int y) {
 /* --- Right click, new things, renaming, deleting --------------------------- */
 static CUi ui;
 static CMenu menu;
+static char with[300];              /* the card "Open with" is open for this file */
 static int menu_on = -1;            /* the icon the menu is for, -1 = the desktop itself */
 static int menu_col, menu_row;      /* (the free place where it was opened: new things go there) */
 static int renaming = -1;           /* the icon whose name is being typed */
@@ -373,15 +374,12 @@ static void rename_end(int keep) {
     selected = find_item(name);
 }
 
-/* a name that is not taken yet: "New Folder", "New Folder 2" ... */
+/* a name that is not taken yet: "New Folder", "New Folder 2" ... (c_name_free) */
 static void free_name(char *out, int max, const char *base, const char *ext) {
     char p[300];
-    for (int n = 1; n < 1000; n++) {
-        if (n == 1) snprintf(out, max, "%s%s", base, ext);
-        else snprintf(out, max, "%s %d%s", base, n, ext);
-        snprintf(p, sizeof(p), DESKTOP_DIR "/%s", out);
-        if (!exists(p)) return;
-    }
+    snprintf(p, sizeof(p), DESKTOP_DIR "/%s%s", base, ext);
+    c_name_free(p, sizeof(p));
+    snprintf(out, (size_t)max, "%s", c_path_name(p));
 }
 
 static void create(int folder) {
@@ -409,11 +407,16 @@ static int draw_menu(void) {                         /* 1 = something was chosen
     if (!menu.open) return 0;
     if (menu_on >= count) { menu.open = 0; return 1; }
     if (menu_on >= 0) {
-        const char *it[] = {"Open", "Rename", "-", "Delete"};
-        switch ((k = c_menu(&win, &ui, &menu, it, 4))) {
+        struct stat st;
+        char p[300], app[64];
+        snprintf(p, sizeof(p), DESKTOP_DIR "/%s", items[menu_on].name);
+        int file = stat(p, &st) == 0 && S_ISREG(st.st_mode) && !c_is_app_file(p) && !c_shortcut_app(p, app, sizeof(app));
+        const char *it[] = {"Open", file ? "Open With ..." : "!Open With ...", "Rename", "-", "Delete"};
+        switch ((k = c_menu(&win, &ui, &menu, it, 5))) {
         case 0: open_item(menu_on); break;
-        case 1: rename_start(menu_on); break;
-        case 3: deleting = menu_on; break;
+        case 1: snprintf(with, sizeof(with), "%s", p); break;
+        case 2: rename_start(menu_on); break;
+        case 4: deleting = menu_on; break;
         }
     } else {
         const char *it[] = {"New Folder", "New Text File", "-", "Open Desktop in Files", "Change Wallpaper ..."};
@@ -448,7 +451,7 @@ static int draw_delete(void) {                       /* 1 = answered: the card g
 }
 
 static void draw(void) {
-    int busy = menu.open || deleting >= 0;
+    int busy = menu.open || deleting >= 0 || with[0];
     memcpy(win.pixels, wallpaper, (size_t)win.pw * win.ph * 4);
     c_menu_hide_input(&ui, &menu);
     for (int i = 0; i < count; i++) {
@@ -467,6 +470,7 @@ static void draw(void) {
         } else { c_shown_name(items[i].name, shown, sizeof(shown)); label(x + CELL_W / 2, iy + ICON + 8, shown, i == selected); }
     }
     if (deleting >= 0 && draw_delete()) { c_ui_end(&ui); draw(); return; }   /* answered: the picture without it */
+    if (with[0] && c_ask_open_with(&win, &ui, with)) { with[0] = 0; c_ui_end(&ui); draw(); return; }
     if (draw_menu()) { c_ui_end(&ui); draw(); }             /* chosen: the picture with its result */
 }
 
@@ -490,7 +494,7 @@ int main(void) {
         int changed = 0;
         if (renaming >= 0 && timeout > 530) timeout = 530;  /* the cursor blinks */
         if (c_event(&e, timeout)) {
-            int modal = menu.open || deleting >= 0 || renaming >= 0;
+            int modal = menu.open || deleting >= 0 || renaming >= 0 || with[0];
             if (e.type == EV_CLOSE) return 0;
             if (e.type == EV_KEY && renaming >= 0 && rename_fresh && e.key != K_ENTER && e.key != K_ESC) {
                 rename_fresh = 0;                           /* typing replaces the old name (like on the Mac) */
@@ -499,7 +503,7 @@ int main(void) {
             c_ui_event(&ui, &e);
             if (e.type == EV_MOUSE_DOWN && !modal) {
                 int i = item_at(e.x, e.y);
-                if (i >= 0 && i == last_click && c_millis() - last_click_time < 450) { open_item(i); last_click = -1; }
+                if (i >= 0 && i == last_click && c_millis() - last_click_time < C_DOUBLE_CLICK) { open_item(i); last_click = -1; }
                 else { last_click = i; last_click_time = c_millis(); }
                 selected = i;
                 drag.state = i >= 0;
@@ -531,7 +535,7 @@ int main(void) {
                 drag.state = 0;
                 drag.target = -1;
                 if (e.x) { scan(); changed = 1; }           /* (maybe moved away into Files) */
-            } else if (e.type == EV_RIGHT_CLICK && deleting < 0) {
+            } else if (e.type == EV_RIGHT_CLICK && deleting < 0 && !with[0]) {
                 int i = item_at(e.x, e.y);
                 if (renaming >= 0) rename_end(1);
                 menu_on = i;
@@ -551,7 +555,7 @@ int main(void) {
                 if (c_setting(SET_WALLPAPER) != wallpaper_nr) wallpaper_load();   /* a new one chosen */
                 changed = 1;
             }
-            if (modal || menu.open || deleting >= 0 || renaming >= 0) changed = 1;
+            if (modal || menu.open || deleting >= 0 || renaming >= 0 || with[0]) changed = 1;
         } else {
             if (renaming >= 0) changed = 1;                 /* (the cursor) */
             if (c_millis() >= next_scan && drag.state != 2 && renaming < 0) {   /* see changes from other apps */

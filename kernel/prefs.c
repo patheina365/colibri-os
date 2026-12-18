@@ -146,6 +146,15 @@ int prefs_entry(int index, char *key, int *type) {
     return 0;
 }
 
+/* all settings whose key begins with prefix go (a deleted user's choices) */
+void prefs_forget(const char *prefix) {
+    int n = (int)strlen(prefix), gone = 0;
+    for (int i = 0; i < pref_count;)
+        if (!memcmp(prefs[i].key, prefix, n)) { prefs[i] = prefs[--pref_count]; gone = 1; }
+        else i++;
+    if (gone) save();
+}
+
 void prefs_reset(void) {
     pref_count = 0;
     save();
@@ -291,6 +300,16 @@ i64 prefs_syscall_set(const char *proc, int sudo, const char *key, int type, con
         if (!strcmp(k, "system.accent")) { setting_set(SET_ACCENT, (int)v); return 0; }
         if (!strcmp(k, "system.wallpaper")) { setting_set(SET_WALLPAPER, (int)v); return 0; }
         if (!strcmp(k, "system.power_save")) { setting_set(SET_POWER_SAVE, (int)v); return 0; }
+        if (!strcmp(k, "system.language")) {            /* the code ("de"): like SET_LANGUAGE */
+            char code[8];
+            int lang;
+            if (type != C_PREF_TEXT || len <= 0 || len >= (int)sizeof(code)) return -C_EINVAL;
+            memcpy(code, buf, len);
+            code[len] = 0;
+            if ((lang = lang_by_code(code)) < 0) return -C_EINVAL;
+            setting_set(SET_LANGUAGE, lang);
+            return 0;
+        }
     }
     return prefs_set(k, type, buf, len);
 }

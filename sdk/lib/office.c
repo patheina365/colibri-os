@@ -120,105 +120,18 @@ int c_office_clicked(COffice *of, int x, int y, int w, int h) {
 CColor c_office_hover_color(void) { return c_theme.dark ? C_RGBA(255, 255, 255, 26) : C_RGBA(0, 0, 0, 16); }
 CColor c_office_tint(int alpha) { return (c_theme.accent & 0xFFFFFF) | ((uint32_t)alpha << 24); }
 
-/* --- Filled shapes with smooth edges (real pixels) ---------------------------------
-   Every pixel row is looked at 4 times (sub rows); on each the inside parts are
-   added up exactly, also partly covered pixels at the ends. */
-#define SUB 4
-static int *cov;
-static int cov_cap;
-
-static void add_span(float xa, float xb, int x0, int x1) {
-    int ia, ib, k;
-    if (xa < x0) xa = (float)x0;
-    if (xb > x1) xb = (float)x1;
-    if (xb <= xa) return;
-    ia = (int)xa;
-    ib = (int)xb;
-    if (ia == ib) { cov[ia - x0] += (int)((xb - xa) * 256); return; }
-    cov[ia - x0] += (int)((ia + 1 - xa) * 256);
-    for (k = ia + 1; k < ib; k++) cov[k - x0] += 256;
-    if (ib < x1) cov[ib - x0] += (int)((xb - ib) * 256);
-}
-
+/* --- Filled shapes with smooth edges (real pixels): paint.c does the work ------------- */
 void c_office_polygon(CWindow *w, const float *p, const int *counts, int contours, CColor c, int even_odd) {
-    float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
-    static float xs[1024];
-    static int ws[1024];
-    int total = 0, x0, x1, y0, y1, y, s, i, k, cn;
-    if (!(c >> 24)) return;
-    for (cn = 0; cn < contours; cn++) total += counts[cn];
-    for (i = 0; i < total; i++) {
-        float px = p[2 * i], py = p[2 * i + 1];
-        if (px < minx) minx = px;
-        if (px > maxx) maxx = px;
-        if (py < miny) miny = py;
-        if (py > maxy) maxy = py;
+    CPath path = {0};
+    CPaint g;
+    for (int cn = 0; cn < contours; cn++) {
+        for (int i = 0; i < counts[cn]; i++, p += 2) if (i) c_path_line(&path, p[0], p[1]); else c_path_move(&path, p[0], p[1]);
+        c_path_close(&path);
     }
-    x0 = (int)floorf(minx); x1 = (int)ceilf(maxx) + 1;
-    y0 = (int)floorf(miny); y1 = (int)ceilf(maxy) + 1;
-    if (x0 < w->cx0) x0 = w->cx0;
-    if (y0 < w->cy0) y0 = w->cy0;
-    if (x1 > w->cx1) x1 = w->cx1;
-    if (y1 > w->cy1) y1 = w->cy1;
-    if (x1 <= x0 || y1 <= y0) return;
-    if (x1 - x0 + 1 > cov_cap) {
-        int *n = realloc(cov, (size_t)(x1 - x0 + 64) * sizeof(int));
-        if (!n) return;
-        cov = n;
-        cov_cap = x1 - x0 + 64;
-    }
-    for (y = y0; y < y1; y++) {
-        int any = 0, lo = x1, hi = x0;
-        memset(cov, 0, (size_t)(x1 - x0 + 1) * sizeof(int));
-        for (s = 0; s < SUB; s++) {
-            float sy = y + (s + 0.5f) / SUB, start = 0;
-            int n = 0, base = 0, wind = 0;
-            for (cn = 0; cn < contours; cn++) {
-                int m = counts[cn];
-                for (i = 0; i < m; i++) {
-                    const float *a = &p[2 * (base + i)], *b = &p[2 * (base + (i + 1) % m)];
-                    if ((a[1] <= sy && b[1] > sy) || (b[1] <= sy && a[1] > sy)) {
-                        if (n < 1024) {
-                            xs[n] = a[0] + (sy - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-                            ws[n] = a[1] < b[1] ? 1 : -1;
-                            n++;
-                        }
-                    }
-                }
-                base += m;
-            }
-            for (i = 1; i < n; i++) {                   /* sort by x */
-                float tx = xs[i];
-                int tw = ws[i];
-                for (k = i - 1; k >= 0 && xs[k] > tx; k--) { xs[k + 1] = xs[k]; ws[k + 1] = ws[k]; }
-                xs[k + 1] = tx; ws[k + 1] = tw;
-            }
-            for (i = 0; i < n; i++) {
-                int was = even_odd ? (wind & 1) : wind != 0, now;
-                wind += even_odd ? 1 : ws[i];
-                now = even_odd ? (wind & 1) : wind != 0;
-                if (!was && now) start = xs[i];
-                else if (was && !now) {
-                    add_span(start, xs[i], x0, x1);
-                    any = 1;
-                    if ((int)start < lo) lo = (int)start;
-                    if ((int)xs[i] + 1 > hi) hi = (int)xs[i] + 1;
-                }
-            }
-        }
-        if (!any) continue;
-        if (lo < x0) lo = x0;
-        if (hi > x1) hi = x1;
-        {
-            uint32_t *row = w->pixels + (long)y * w->pw;
-            for (i = lo; i < hi; i++) {
-                int v = cov[i - x0];
-                if (v <= 0) continue;
-                if (v >= SUB * 256) row[i] = c_mix(row[i], c, 255);
-                else row[i] = c_mix(row[i], c, (uint32_t)(v * 255 / (SUB * 256)));
-            }
-        }
-    }
+    c_paint_start(&g, w);
+    c_paint_fill(&g, &path, c_matrix_none, even_odd, c);
+    c_paint_end(&g);
+    c_path_free(&path);
 }
 
 /* a few shapes for the symbols (points) */
@@ -394,14 +307,15 @@ int c_office_tabs(COffice *of, const char *const *names, int count, int *tab) {
     {   /* File: coloured like the app */
         int hov = c_office_hover(of, x, 7, w, 26);
         c_round_rect(win, x, 7, w, 26, 7, hov ? c_shade(of->app_color, 12) : of->app_color);
-        c_text(win, x + (w - c_text_width("File", C_FONT_BOLD)) / 2, 7 + (26 - c_font_height(C_FONT_BOLD)) / 2, "File", C_FONT_BOLD, C_RGB(255, 255, 255));
+        c_text(win, x + (w - c_text_width(c_tr("File"), C_FONT_BOLD)) / 2, 7 + (26 - c_font_height(C_FONT_BOLD)) / 2, c_tr("File"), C_FONT_BOLD, C_RGB(255, 255, 255));
         file = c_office_clicked(of, x, 7, w, 26);
         x += w + 10;
     }
     for (int t = 0; t < count; t++) {
-        int on = t == *tab, tw = c_text_width(names[t], on ? C_FONT_BOLD : C_FONT_NORMAL) + 24, hov = c_office_hover(of, x, 4, tw, 32);
+        const char *name = c_tr(names[t]);
+        int on = t == *tab, tw = c_text_width(name, on ? C_FONT_BOLD : C_FONT_NORMAL) + 24, hov = c_office_hover(of, x, 4, tw, 32);
         if (hov && !on) c_round_rect(win, x, 7, tw, 26, 7, c_office_hover_color());
-        c_text(win, x + 12, 7 + (26 - c_font_height(C_FONT_NORMAL)) / 2, names[t], on ? C_FONT_BOLD : C_FONT_NORMAL, on ? c_theme.accent : c_theme.text);
+        c_text(win, x + 12, 7 + (26 - c_font_height(C_FONT_NORMAL)) / 2, name, on ? C_FONT_BOLD : C_FONT_NORMAL, on ? c_theme.accent : c_theme.text);
         if (on) c_round_rect(win, x + 10, TABS_H - 4, tw - 20, 3, 1, c_theme.accent);
         if (c_office_clicked(of, x, 4, tw, 32)) *tab = t;
         x += tw + 2;
@@ -415,7 +329,7 @@ int c_office_primary(COffice *of, int w, const char *label, int icon) {
     char t[64];
     int r;
     of->right -= w;
-    snprintf(t, sizeof(t), "%s%s", icon ? "     " : "", label ? label : "");
+    snprintf(t, sizeof(t), "%s%s", icon ? "     " : "", label ? c_tr(label) : "");
     r = c_button(of->win, of->ui, of->right, 6, w, 28, t, 1);
     if (icon) c_office_icon(of, icon, of->right + 12, 10, 20, C_RGB(255, 255, 255));
     of->right -= 8;
@@ -432,6 +346,7 @@ int c_office_button(COffice *of, int x, int y, int w, int h, const char *label, 
     CWindow *win = of->win;
     int hov = state >= 0 && c_office_hover(of, x, y, w, h);
     CColor fg = state < 0 ? c_theme.text_dim : c_theme.text;
+    if (label) label = c_tr(label);
     if (state == 1) c_round_rect(win, x, y, w, h, 6, c_office_tint(60));
     else if (hov) c_round_rect(win, x, y, w, h, 6, c_office_hover_color());
     if (hov && of->ui->down && pressed_in(of, x, y, w, h)) c_round_rect(win, x, y, w, h, 6, c_office_hover_color());
@@ -453,7 +368,7 @@ int c_office_dropdown(COffice *of, int x, int y, int w, int h, const char *text)
     c_round_rect(win, x, y, w, h, 6, c_theme.dark ? C_RGBA(255, 255, 255, hov ? 36 : 22) : C_RGBA(255, 255, 255, hov ? 255 : 200));
     c_round_outline(win, x, y, w, h, 6, c_theme.line);
     c_clip(win, x + 6, y, w - 26, h);
-    c_text(win, x + 8, y + (h - c_font_height(of->font_small)) / 2, text, of->font_small, c_theme.text);
+    c_text(win, x + 8, y + (h - c_font_height(of->font_small)) / 2, c_tr(text), of->font_small, c_theme.text);
     c_clip(win, 0, 0, 0, 0);
     c_text(win, x + w - 16, y + (h - c_font_height(of->font_tiny)) / 2, "\xE2\x96\xBE", of->font_tiny, c_theme.text_dim);
     return c_office_clicked(of, x, y, w, h);
@@ -509,8 +424,10 @@ void c_office_popup_frame(COffice *of, int w, int h) {
 int c_office_menu_item(COffice *of, int i, int h, const char *label, const char *hint, int on) {
     CWindow *win = of->win;
     int x = of->popup_x + 6, y = of->popup_y + 6 + i * h, w = of->popup_w - 12, hov = c_office_hover(of, x, y, w, h);
+    char keys[40];
     if (hov) c_round_rect(win, x, y, w, h, 6, c_theme.accent);
-    c_text(win, x + 24, y + (h - c_font_height(C_FONT_NORMAL)) / 2, label, C_FONT_NORMAL, hov ? C_RGB(255, 255, 255) : c_theme.text);
+    c_text(win, x + 24, y + (h - c_font_height(C_FONT_NORMAL)) / 2, c_tr(label), C_FONT_NORMAL, hov ? C_RGB(255, 255, 255) : c_theme.text);
+    if (hint) hint = c_tr_keys(hint, keys, sizeof(keys));
     if (on) c_text(win, x + 6, y + (h - c_font_height(C_FONT_NORMAL)) / 2, "\xE2\x9C\x93", C_FONT_NORMAL, hov ? C_RGB(255, 255, 255) : c_theme.accent);
     if (hint) c_text_right(win, x + w - 10, y + (h - c_font_height(of->font_small)) / 2, hint, of->font_small, hov ? C_RGB(255, 255, 255) : c_theme.text_dim);
     return c_office_clicked(of, x, y, w, h);
@@ -535,7 +452,7 @@ int c_office_palette(COffice *of, int x, int y, const char *row_label, const CCo
     CWindow *win = of->win;
     int cs = 20, gap = 4;
     if (row && count > 0) {
-        c_text(win, x, y, row_label ? row_label : "", of->font_tiny, c_theme.text_dim);
+        c_text(win, x, y, row_label ? c_tr(row_label) : "", of->font_tiny, c_theme.text_dim);
         y += 16;
         for (int i = 0; i < count && i < 10; i++) {
             int cx = x + i * (cs + gap);
@@ -545,7 +462,7 @@ int c_office_palette(COffice *of, int x, int y, const char *row_label, const CCo
         }
         y += cs + 10;
     }
-    c_text(win, x, y, "Standard colours", of->font_tiny, c_theme.text_dim);
+    c_text(win, x, y, c_tr("Standard colours"), of->font_tiny, c_theme.text_dim);
     y += 16;
     for (int r = 0; r < 5; r++)
         for (int i = 0; i < 10; i++) {
@@ -654,20 +571,13 @@ int c_office_recent_load(char list[][256], int max, const char *skip) {
     return n;
 }
 
-void c_office_title(COffice *of, const char *path, int modified) {
-    static char last[300];
-    char t[300];
-    snprintf(t, sizeof(t), "%s%s", path && path[0] ? c_path_name(path) : "Untitled", modified ? " \xE2\x80\xA2" : "");
-    if (!strcmp(t, last)) return;
-    strcpy(last, t);
-    c_window_title(of->win, t);
-}
+void c_office_title(COffice *of, const char *path, int modified) { c_window_document(of->win, path, 0, modified); }
 
 /* --- Start screen --------------------------------------------------------------------------- */
 
 /* a heading with a thin line after it */
 static void heading(COffice *of, int x, int y, int w, const char *t) {
-    int tw = c_text(of->win, x, y, t, C_FONT_BOLD, c_theme.text);
+    int tw = c_text(of->win, x, y, c_tr(t), C_FONT_BOLD, c_theme.text);
     c_fill(of->win, x + tw + 12, y + c_font_height(C_FONT_BOLD) / 2 + 1, w - tw - 12, 1, c_theme.line);
 }
 
@@ -676,6 +586,7 @@ static int band_button(COffice *of, int x, int y, int w, int h, const char *labe
     int hov = c_office_hover(of, x, y, w, h);
     c_round_rect(of->win, x, y, w, h, h / 2, C_RGBA(255, 255, 255, hov ? 70 : 44));
     c_round_outline(of->win, x, y, w, h, h / 2, C_RGBA(255, 255, 255, 120));
+    label = c_tr(label);
     c_text(of->win, x + (w - c_text_width(label, C_FONT_BOLD)) / 2, y + (h - c_font_height(C_FONT_BOLD)) / 2, label, C_FONT_BOLD, C_RGB(255, 255, 255));
     return c_office_clicked(of, x, y, w, h);
 }
@@ -692,9 +603,9 @@ int c_office_banner(COffice *of, int x, int y, int w, int h, const char *title, 
     struct tm *t = localtime(&now);
     char line[96];
     int hour = t ? t->tm_hour : 12, r = 0, bx = x + w - 230, by, ty = y + (h - 116) / 2;
-    const char *hello = hour >= 5 && hour < 12 ? "Good morning" : hour >= 12 && hour < 18 ? "Good afternoon" : "Good evening";
+    const char *hello = c_tr(hour >= 5 && hour < 12 ? "Good morning" : hour >= 12 && hour < 18 ? "Good afternoon" : "Good evening");
     if (t && t->tm_wday >= 0 && t->tm_wday < 7 && t->tm_mon >= 0 && t->tm_mon < 12)
-        snprintf(line, sizeof(line), "%s  \xC2\xB7  %s, %d %s", hello, days[t->tm_wday], t->tm_mday, months[t->tm_mon]);
+        snprintf(line, sizeof(line), c_tr("%s  \xC2\xB7  %s, %d %s"), hello, c_tr(days[t->tm_wday]), t->tm_mday, c_tr(months[t->tm_mon]));
     else snprintf(line, sizeof(line), "%s", hello);
     if (bird_font == -2) bird_font = c_font("Colibri", 104);
     c_gradient(win, x, y, w, h, c_shade(app, 14), c_shade(app, -30));
@@ -712,10 +623,10 @@ int c_office_banner(COffice *of, int x, int y, int w, int h, const char *title, 
     }
     c_clip(win, 0, 0, 0, 0);
     c_text(win, x + 40, ty, line, of->font_small_bold, C_RGBA(255, 255, 255, 205));
-    c_text(win, x + 38, ty + 18, title ? title : "", C_FONT_TITLE, C_RGB(255, 255, 255));
-    if (subtitle) c_text(win, x + 40, ty + 76, subtitle, C_FONT_NORMAL, C_RGBA(255, 255, 255, 215));
+    c_text(win, x + 38, ty + 18, title ? c_tr(title) : "", C_FONT_TITLE, C_RGB(255, 255, 255));
+    if (subtitle) c_text(win, x + 40, ty + 76, c_tr(subtitle), C_FONT_NORMAL, C_RGBA(255, 255, 255, 215));
     if (button) {
-        int bw = c_text_width(button, C_FONT_BOLD) + 48;
+        int bw = c_text_width(c_tr(button), C_FONT_BOLD) + 48;
         if (bw < 120) bw = 120;
         r = band_button(of, x + w - 260 - bw, y + h / 2 - 16, bw, 32, button);
     }
@@ -750,7 +661,7 @@ int c_office_start(COffice *of, const COfficeStart *st) {
         if (st->pictures && st->pictures[i]) c_image(win, x, ty, TW, TH, st->pictures[i]);
         else c_fill(win, x, ty, TW, TH, c_theme.dark ? C_RGB(60, 64, 76) : C_RGB(226, 228, 234));
         c_round_outline(win, x, ty, TW, TH, 1, C_RGBA(0, 0, 0, 40));
-        c_text(win, x + 2, ty + TH + 9, st->names[i], hov ? of->font_small_bold : of->font_small, hov ? c_theme.accent : c_theme.text);
+        c_text(win, x + 2, ty + TH + 9, c_tr(st->names[i]), hov ? of->font_small_bold : of->font_small, hov ? c_theme.accent : c_theme.text);
         if (c_office_clicked(of, x - 5, ty - 5, TW + 10, TH + 32)) result = i;
     }
     y += ((n + cols - 1) / cols) * (TH + 40) + 6;
@@ -760,7 +671,7 @@ int c_office_start(COffice *of, const COfficeStart *st) {
         heading(of, x0, y, aw, "Recent");
         y += 30;
         if (st->recent_count <= 0)
-            c_text(win, x0, y + 4, "The files you open or save show up here.", of->font_small, c_theme.text_dim);
+            c_text(win, x0, y + 4, c_tr("The files you open or save show up here."), of->font_small, c_theme.text_dim);
         for (int r = 0; r < st->recent_count; r++) {
             int cw = (aw - gap) / 2, cx = x0 + (r % 2) * (cw + gap), cy = y + (r / 2) * 54, hov;
             const char *name = c_path_name(st->recent[r]);

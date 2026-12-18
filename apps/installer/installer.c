@@ -22,10 +22,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define W 620
-#define H 460
+#define H 530                  /* (room for "Opens" and a note) */
 #define SIDE 180
 
 /* --- The package ------------------------------------------------------------ */
@@ -59,6 +60,28 @@ static int safe_path(const char *p);
 /* The receipt: an app's version is a setting of the installer; a runtime's is
    the file "version" in its folder (c_runtime_version, also for the Terminal) */
 static void pref_key(char *key, int max) { snprintf(key, max, "%s_version", head->id); }
+static void since_key(char *key, int max) { snprintf(key, max, "%s_since", head->id); }   /* when first installed (opens.c) */
+
+/* What the app opens by itself (its opens.txt, before "also:"), for the person to see first */
+static char opens[120];
+static void check_opens(void) {
+    opens[0] = 0;
+    for (uint32_t i = 0; i < head->files; i++) {
+        char text[1024], *t;
+        size_t n = files[i].size < sizeof(text) - 1 ? files[i].size : sizeof(text) - 1;
+        if (strcmp(files[i].path, "opens.txt")) continue;
+        memcpy(text, pkg + files[i].offset, n);
+        text[n] = 0;
+        for (t = strtok(text, " ,\r\n\t"); t; t = strtok(0, " ,\r\n\t")) {
+            size_t l = strlen(opens);
+            if (!strcmp(t, "also:")) break;
+            if (*t == '.') t++;
+            if (!*t || l + strlen(t) + 8 > sizeof(opens)) { if (l + 4 < sizeof(opens)) strcat(opens, " ..."); break; }
+            snprintf(opens + l, sizeof(opens) - l, "%s%s%s", l ? ", " : "", strcmp(t, "*") ? "." : "",
+                     !strcmp(t, "*") ? "every kind of file" : !strncmp(t, "type:", 5) ? t + 5 : t);
+        }
+    }
+}
 
 static int runtime_there(const char *id) {
     char p[160];
@@ -172,7 +195,7 @@ static int load_package(const char *path) {
             icon = c_icon_scaled((const uint32_t *)(pkg + files[i].offset), 80);
     }
     for (const char *s = head->id; *s; s++) if (*s >= 'A' && *s <= 'Z') head->id[0] = 0;   /* folder names: small letters */
-    if (!safe_path(head->id) || strchr(head->id, '/')) { snprintf(problem, sizeof(problem), "The package has a bad name."); return -1; }
+    if (!safe_path(head->id) || strchr(head->id, '/') || head->id[0] == '~' || !strcmp(head->id, "system")) {   /* (~ and system: kernel/process.c, prefs_owner) */ snprintf(problem, sizeof(problem), "The package has a bad name."); return -1; }
     snprintf(app_dir, sizeof(app_dir), runtime ? "/system/runtimes/%s" : "/apps/%s", head->id);
     installed = stat(app_dir, &st) == 0;
     {
@@ -182,6 +205,7 @@ static int load_package(const char *path) {
                     : c_pref_text(key, installed_version, sizeof(installed_version)) < 0) installed_version[0] = 0;
     }
     check_needs();
+    if (!runtime) check_opens();
     if (runtime && installed) check_needed_by();
     return 0;
 }
@@ -194,14 +218,6 @@ static CWindow win;
 static CUi ui;
 
 
-static int make_dirs_for(const char *path) {     /* the folders before the last part */
-    char p[300];
-    snprintf(p, sizeof(p), "%s", path);
-    for (char *s = p + 1; *s; s++)
-        if (*s == '/') { *s = 0; mkdir(p, 0755); *s = '/'; }
-    return 0;
-}
-
 /* one piece of work per frame, so the progress bar moves */
 static void work(void) {
     if (uninstalling) {
@@ -209,6 +225,8 @@ static void work(void) {
         snprintf(current, sizeof(current), "Removing %s ...", app_dir);
         if (c_remove_all(app_dir) < 0) { snprintf(problem, sizeof(problem), "%s could not be removed.", head->name); step = S_PROBLEM; return; }
         pref_key(key, sizeof(key));
+        if (!runtime) c_pref_delete(key);
+        since_key(key, sizeof(key));
         if (!runtime) c_pref_delete(key);
         step = S_DONE;
         return;
@@ -223,7 +241,7 @@ static void work(void) {
         snprintf(current, sizeof(current), "%s", f->path);
         if (c_crc32(data, f->size) != f->crc) { snprintf(problem, sizeof(problem), "%s is damaged in the package.", f->path); step = S_PROBLEM; c_remove_all(app_dir); return; }
         snprintf(p, sizeof(p), "%s/%s", app_dir, f->path);
-        make_dirs_for(p);
+        c_make_folders(p);
         o = fopen(p, "w");
         if (!o || fwrite(data, 1, f->size, o) != f->size) {
             if (o) fclose(o);
@@ -240,8 +258,11 @@ static void work(void) {
         char key[64], p[200];
         FILE *o;
         pref_key(key, sizeof(key));
-        if (!runtime) c_pref_set_text(key, head->version);           /* a receipt, like macOS keeps one */
-        else if ((o = fopen((snprintf(p, sizeof(p), "%s/version", app_dir), p), "w"))) {   /* (an older package has none) */
+        if (!runtime) {
+            c_pref_set_text(key, head->version);                      /* a receipt, like macOS keeps one */
+            since_key(key, sizeof(key));
+            if (c_pref_int(key, 0) <= 0) c_pref_set_int(key, C_PREF_INT, time(0) > 0 ? (long long)time(0) : 1);   /* (an update keeps its place) */
+        } else if ((o = fopen((snprintf(p, sizeof(p), "%s/version", app_dir), p), "w"))) {   /* (an older package has none) */
             fprintf(o, "%s\n", head->version);
             fclose(o);
         }
@@ -299,13 +320,17 @@ static void draw_intro(int x, int w) {
     y += 34;
     y += c_text_wrap(&win, x, y, w, head->description, C_FONT_NORMAL, c_theme.text) + 22;
     c_size_text(size, sizeof(size), head->size);
-    y = c_group(&win, x, y, w, 0, 4);
-    c_group_row(&win, x, y, w, 0, "Kind", runtime ? "Runtime (for other programs)" : "App");
-    c_group_row(&win, x, y + C_ROW_H, w, 1, "Size", size);
-    c_group_row(&win, x, y + 2 * C_ROW_H, w, 2, "Goes to", app_dir);
-    snprintf(line, sizeof(line), "%u", head->files);
-    c_group_row(&win, x, y + 3 * C_ROW_H, w, 3, "Files", line);
-    y += 4 * C_ROW_H + 18;
+    {
+        int rows = opens[0] ? 5 : 4;
+        y = c_group(&win, x, y, w, 0, rows);
+        c_group_row(&win, x, y, w, 0, "Kind", runtime ? "Runtime (for other programs)" : "App");
+        c_group_row(&win, x, y + C_ROW_H, w, 1, "Size", size);
+        c_group_row(&win, x, y + 2 * C_ROW_H, w, 2, "Goes to", app_dir);
+        snprintf(line, sizeof(line), "%u", head->files);
+        c_group_row(&win, x, y + 3 * C_ROW_H, w, 3, "Files", line);
+        if (opens[0]) c_group_row(&win, x, y + 4 * C_ROW_H, w, 4, "Opens", opens);   /* (an app already there keeps them; Settings, Default Apps) */
+        y += rows * C_ROW_H + 18;
+    }
     if (missing[0]) {
         snprintf(line, sizeof(line), "Needs first: %s. Install that runtime, then this package.", missing);
         y += c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, C_RGB(230, 70, 70)) + 8;

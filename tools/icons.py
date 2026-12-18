@@ -252,6 +252,20 @@ def birdwatcher():
     save(flat((60, 210, 120), (20, 140, 90), m), "birdwatcher")
 
 
+def preview():
+    """An eye: just looking"""
+    m, d = new_mask()
+    outer = Image.new("L", (S, S), 0)
+    a, b = Image.new("L", (S, S), 0), Image.new("L", (S, S), 0)
+    ImageDraw.Draw(a).ellipse([512 - 360, 600 - 360, 512 + 360, 600 + 360], fill=255)      # where two circles overlap: the eye's shape
+    ImageDraw.Draw(b).ellipse([512 - 360, 424 - 360, 512 + 360, 424 + 360], fill=255)
+    outer = ImageChops.darker(a, b)
+    m.paste(outer)
+    d.ellipse([512 - 128, 512 - 128, 512 + 128, 512 + 128], fill=0)
+    d.ellipse([512 - 74, 512 - 74, 512 + 74, 512 + 74], fill=255)
+    save(flat((255, 128, 120), (214, 52, 108), m), "preview")
+
+
 def streamer():
     """A screen that sends: waves above its corner"""
     m, d = new_mask()
@@ -268,4 +282,4 @@ def streamer():
 
 
 if __name__ == "__main__":
-    calculator(); files(); settings(); terminal(); texteditor(); powerbird(); pagebird(); countbird(); browser(); birdwatcher(); streamer()
+    calculator(); files(); settings(); terminal(); texteditor(); powerbird(); pagebird(); countbird(); browser(); birdwatcher(); preview(); streamer()

@@ -62,6 +62,7 @@ static void full_path(Node *n, char *out, int max) {
 /* A path relative to dirfd (openat & co). 1 fine, 0 bad address, -1 not allowed, -2 bad fd */
 static int at_path(int dirfd, u64 upath, char *out, int max) {
     char raw[256], base[256];
+    int r;
     if (!fetch_string(upath, raw, sizeof(raw))) return 0;
     if (raw[0] == '/' || dirfd == L_AT_FDCWD) base[0] = 0;
     else {
@@ -70,7 +71,7 @@ static int at_path(int dirfd, u64 upath, char *out, int max) {
         full_path(o->node, base, sizeof(base));
     }
     if (!base[0]) format(base, sizeof(base), "%s", current->cwd[0] ? current->cwd : "/");
-    if (raw[0] && !path_resolve(raw, base, out, max)) return 0;
+    if (raw[0] && (r = path_resolve(raw, base, out, max)) <= 0) return r;
     if (!raw[0]) format(out, max, "%s", base);
     return users_denied(out, current->sudo_until > ticks) ? -1 : 1;
 }
@@ -96,6 +97,8 @@ static u64 chardev_rdev(CharDev *d);
 static CharDev *chardev_of(struct CharOpen *c);
 static i64 chardev_mmap(struct CharOpen *c, u64 addr, u64 len, u32 prot, int fixed, u64 off);
 static int chardev_poll(struct CharOpen *c, int want);
+static i64 chardev_resize(struct CharOpen *c, u64 size);
+static i64 shared_new(void);                                    /* shared.c */
 
 static void stat_fill(Node *node, OpenFile *o, u64 b) {
     memset((void *)b, 0, 144);
@@ -454,7 +457,7 @@ static Frame *linux_syscall(Frame *f) {
         if (r <= 0) { ret = path_err(r); break; }
         ret = node_find(path) || chardev_find(path) || dev_kind(path) ? 0 : -C_ENOENT;
         break;
-    case 89: case 267: {                                                            /* readlink, readlinkat */
+    case SYS_READLINK: case 267: {                                                  /* readlink, readlinkat */
         u64 up = nr == 89 ? a : b, buf = nr == 89 ? b : c, max = nr == 89 ? c : d;
         char raw[256];
         if (!fetch_string(up, raw, sizeof(raw))) { ret = -C_EFAULT; break; }
@@ -515,8 +518,10 @@ static Frame *linux_syscall(Frame *f) {
         ret = node_delete(n);
         break;
     }
+    case 319: ret = shared_new(); break;                                            /* memfd_create(name, flags) */
     case 77: {                                                                      /* ftruncate */
         OpenFile *o = fd_get((int)a);
+        if (o && o->chr) { ret = chardev_resize(o->chr, b); break; }                /* shared memory (shared.c) */
         if (!o || !o->node || o->node->is_dir || (o->flags & 3) == C_O_RDONLY) { ret = -C_EBADF; break; }     /* (opened for reading only) */
         node_truncate(o->node, b);
         files_changed(o->node);

@@ -26,19 +26,6 @@ static int raw;                                 /* every key goes there at once 
 
 static void raw_off(void) { if (raw) tcsetattr(0, TCSANOW, &usual); raw = 0; }
 
-/* a name or an address -> address; 0 = could not (message printed) */
-static int net_resolve(const char *host, unsigned *ip) {
-    CNetInfo ni;
-    int r;
-    if (c_net_info(&ni) == 0 && ni.state != 3) {
-        fail("%s: no network (%s)", host, ni.state == 0 ? "no network card" : ni.state == 1 ? "not connected" : "still getting an address");
-        return 0;
-    }
-    if ((r = c_dns_lookup(host, ip, 5000)) == 0) return 1;
-    fail("%s: %s", host, r == -C_ENOENT ? "no such name" : "no answer from the name server");
-    return 0;
-}
-
 static int die(const char *reason) { raw_off(); fail("%s", reason); if (s) { ssh_disconnect(s, 11, "bye"); c_tcp_close(s->h); } return 255; }
 
 /* wait for a message of one of these types (others the connection itself answers) */

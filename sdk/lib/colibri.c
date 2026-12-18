@@ -24,13 +24,36 @@ int c_windows(CWindowInfo *list, int max) { return (int)c_syscall(SYS_WINDOWS, (
 int c_window_action(int id, int action) { return (int)c_syscall(SYS_WINDOW_ACTION, id, action, 0, 0, 0); }
 void c_reboot(void) { c_syscall(SYS_REBOOT, 0, 0, 0, 0, 0); }
 int c_lock(void) { return (int)c_syscall(SYS_LOCK, 0, 0, 0, 0, 0); }
-int c_menu_set(CWindow *win, const CMenuItem *items, int count) {
+/* The menus as the app gave them (English): when the language changes, c_event sends them again */
+static char menu_en[4096];
+static int menu_win = -1;
+
+static int menu_send(void) {
     static char t[4096];
     int n = 0;
-    for (int i = 0; i < count && n < (int)sizeof(t) - 200; i++)
-        n += snprintf(t + n, sizeof(t) - n, "%s\t%s\t%s\t%d\n", items[i].menu, items[i].item,
+    for (char *line = menu_en; *line && n < (int)sizeof(t) - 200; ) {
+        char *f[4] = {line, 0, 0, 0}, *end = strchr(line, '\n');
+        if (!end) break;
+        *end = 0;
+        for (int k = 1; k < 4; k++) { f[k] = strchr(f[k - 1], '\t'); if (!f[k]) break; *f[k]++ = 0; }
+        if (f[3]) {
+            char keys[40];
+            n += snprintf(t + n, sizeof(t) - n, "%s\t%s\t%s\t%s\n", c_tr(f[0]), c_tr(f[1]), c_tr_keys(f[2], keys, sizeof(keys)), f[3]);
+            for (int k = 1; k < 4; k++) f[k][-1] = '\t';
+        }
+        *end = '\n';
+        line = end + 1;
+    }
+    return (int)c_syscall(SYS_MENU_SET, menu_win, (long)t, n, 0, 0);
+}
+
+int c_menu_set(CWindow *win, const CMenuItem *items, int count) {
+    int n = 0;
+    for (int i = 0; i < count && n < (int)sizeof(menu_en) - 200; i++)
+        n += snprintf(menu_en + n, sizeof(menu_en) - n, "%s\t%s\t%s\t%d\n", items[i].menu, items[i].item,
                       items[i].keys ? items[i].keys : "", items[i].id);
-    return (int)c_syscall(SYS_MENU_SET, win->id, (long)t, n, 0, 0);
+    menu_win = win->id;
+    return menu_send();
 }
 int c_menu_get(int window_id, char *text, int max) { return (int)c_syscall(SYS_MENU_GET, window_id, (long)text, max, 0, 0); }
 int c_menu_pick(int window_id, int item) { return (int)c_syscall(SYS_MENU_PICK, window_id, item, 0, 0, 0); }
@@ -159,8 +182,22 @@ void c_canvas_free(CWindow *c) { free(c->pixels); c->pixels = 0; }
 int c_power_later(int mode, int seconds) { return (int)c_syscall(SYS_POWER_LATER, mode, seconds, 0, 0, 0); }
 int c_notify(const char *text) {
     long n = 0;
-    while (text[n] && n < 127) n++;
+    text = c_tr(text);
+    while (text[n] && n < 255) n++;
+    while (n && text[n] && ((unsigned char)text[n] & 0xC0) == 0x80) n--;     /* (cut between letters, not inside one) */
     return n ? (int)c_syscall(SYS_NOTIFY, (long)text, n, 0, 0, 0) : 0;
+}
+int c_copy_text(const char *text, size_t n) { return (int)c_syscall(SYS_CLIPBOARD, C_CLIPBOARD_SET, (long)text, (long)n, 0, 0); }
+char *c_paste_text(size_t *n) {
+    long all = c_syscall(SYS_CLIPBOARD, C_CLIPBOARD_GET, 0, 0, 0, 0), got;
+    char *t = all > 0 ? malloc((size_t)all + 1) : 0;
+    if (!t) return 0;
+    got = c_syscall(SYS_CLIPBOARD, C_CLIPBOARD_GET, (long)t, all, 0, 0);       /* (it may have changed meanwhile) */
+    if (got <= 0) { free(t); return 0; }
+    if (got > all) got = all;
+    t[got] = 0;
+    if (n) *n = (size_t)got;
+    return t;
 }
 int c_wifi(int what, char *text, int max) { return (int)c_syscall(SYS_WIFI, what, (long)text, max, 0, 0); }
 int c_wifi_status(CWifiStatus *st) { return c_wifi(7, (char *)st, sizeof(*st)) == (int)sizeof(*st) ? 0 : -1; }
@@ -188,13 +225,13 @@ void c_battery_text(const CBattery *b, char *out, int max) {
     if (b->minutes >= 60) snprintf(t, sizeof(t), "%d h %d min", b->minutes / 60, b->minutes % 60);
     else if (b->minutes >= 0) snprintf(t, sizeof(t), "%d min", b->minutes);
     switch (b->state) {
-    case C_BATTERY_DISCHARGING: snprintf(out, (size_t)max, *t ? "%s left" : "On battery", t); break;
-    case C_BATTERY_CHARGING: snprintf(out, (size_t)max, *t ? "Charging, full in %s" : "Charging", t); break;
-    case C_BATTERY_FULL: snprintf(out, (size_t)max, "Full, plugged in"); break;
-    case C_BATTERY_IDLE: snprintf(out, (size_t)max, "Plugged in, not charging"); break;
-    case C_BATTERY_WAIT: snprintf(out, (size_t)max, "Being read ..."); break;
-    case C_BATTERY_FAILED: snprintf(out, (size_t)max, "%s", b->why); break;
-    default: snprintf(out, (size_t)max, "No battery");
+    case C_BATTERY_DISCHARGING: snprintf(out, (size_t)max, c_tr(*t ? "%s left" : "On battery"), t); break;
+    case C_BATTERY_CHARGING: snprintf(out, (size_t)max, c_tr(*t ? "Charging, full in %s" : "Charging"), t); break;
+    case C_BATTERY_FULL: snprintf(out, (size_t)max, "%s", c_tr("Full, plugged in")); break;
+    case C_BATTERY_IDLE: snprintf(out, (size_t)max, "%s", c_tr("Plugged in, not charging")); break;
+    case C_BATTERY_WAIT: snprintf(out, (size_t)max, "%s", c_tr("Being read ...")); break;
+    case C_BATTERY_FAILED: snprintf(out, (size_t)max, "%s", c_tr(b->why)); break;
+    default: snprintf(out, (size_t)max, "%s", c_tr("No battery"));
     }
 }
 int c_gpu(int what, char *text, int max) { return (int)c_syscall(SYS_GPU, what, (long)text, max, 0, 0); }
@@ -256,10 +293,20 @@ void c_theme_load(void) {
 }
 
 /* --- Windows ------------------------------------------------------------- */
+int c_window_fullscreen(CWindow *win, int on) { return (int)c_syscall(SYS_WINDOW_ACTION, win->id, on ? WA_FULLSCREEN : WA_WINDOWED, 0, 0, 0); }
+/* The last title (English) of each window: when the language changes, c_event sends them again */
+#define TITLES_KEPT 8
+static struct { int id; char text[160]; } titles[TITLES_KEPT];
+static void title_keep(int id, const char *t) {
+    int k = 0;
+    for (int i = 0; i < TITLES_KEPT; i++) if (titles[i].id == id + 1 || !titles[i].id) { k = i; if (titles[i].id) break; }
+    titles[k].id = id + 1;
+    snprintf(titles[k].text, sizeof(titles[k].text), "%s", t);
+}
 int c_window_open(CWindow *win, int w, int h, const char *title, int flags) {
     uint64_t buffer = 0;
     long id;
-    if (!(flags & (WINDOW_PANEL | WINDOW_BACKGROUND | WINDOW_OVERLAY))) {   /* too big for this screen? make it fit (like macOS does);
+    if (!(flags & (WINDOW_PANEL | WINDOW_BACKGROUND | WINDOW_OVERLAY | WINDOW_FULLSCREEN))) {   /* too big for this screen? make it fit (like macOS does);
                                                               the desktop always covers the whole screen */
         CSysInfo s;
         if (c_sysinfo(&s) == 0 && s.screen_w > 0 && s.screen_h > 0) {
@@ -271,9 +318,10 @@ int c_window_open(CWindow *win, int w, int h, const char *title, int flags) {
             if (h < 40) h = 40;
         }
     }
-    id = c_syscall(SYS_WINDOW_NEW, w | flags, h, (long)title, (long)&buffer, 0);
+    id = c_syscall(SYS_WINDOW_NEW, w | flags, h, (long)(title ? c_tr(title) : title), (long)&buffer, 0);
     if (id < 0) return (int)id;
     win->id = (int)id;
+    if (title) title_keep(win->id, title);
     win->w = w;
     win->h = h;
     win->scale = c_scale();
@@ -293,7 +341,10 @@ void c_window_title_color(CWindow *win, CColor color) {
     c_syscall(SYS_WINDOW_TITLE_COLOR, win->id, color ? (long)((color & 0xFFFFFF) | 0x1000000) : 0, 0, 0, 0);   /* bit 24: black counts too */
 }
 void c_window_min_size(CWindow *win, int w, int h) { c_syscall(SYS_WINDOW_MIN_SIZE, win->id, w, h, 0, 0); }
-void c_window_title(CWindow *win, const char *t) { c_syscall(SYS_WINDOW_TITLE, win->id, (long)t, 0, 0, 0); }
+void c_window_title(CWindow *win, const char *t) {
+    title_keep(win->id, t);
+    c_syscall(SYS_WINDOW_TITLE, win->id, (long)c_tr(t), 0, 0, 0);
+}
 int c_window_resize(CWindow *win, int w, int h) {
     uint64_t buffer = 0;
     long r = c_syscall(SYS_WINDOW_RESIZE, win->id, w, h, (long)&buffer, 0);
@@ -355,7 +406,10 @@ int c_pref_set_text(const char *key, const char *text) {
 }
 int c_pref_delete(const char *key) { return (int)c_syscall(SYS_PREF_SET, (long)key, 0, 0, 0, 0); }
 int c_pref_list(int index, char key[48]) { return (int)c_syscall(SYS_PREF_LIST, index, (long)key, 0, 0, 0); }
-void c_window_close(CWindow *win) { c_syscall(SYS_WINDOW_CLOSE, win->id, 0, 0, 0, 0); }
+void c_window_close(CWindow *win) {
+    for (int i = 0; i < TITLES_KEPT; i++) if (titles[i].id == win->id + 1) titles[i].id = 0;
+    c_syscall(SYS_WINDOW_CLOSE, win->id, 0, 0, 0, 0);
+}
 /* copy the finished part (points) from the unseen picture to the shown one */
 static void copy_shown(CWindow *win, int x, int y, int w, int h) {
     int S = win->scale;
@@ -418,7 +472,14 @@ int c_event(CEvent *e, int timeout_ms) {
     int r;
     if (c_dialog_kept_event(e)) r = 1;          /* events that waited while an Open/Save window was open */
     else r = (int)c_syscall(SYS_EVENT, (long)e, timeout_ms, 0, 0, 0);
-    if (r == 1 && e->type == EV_REDRAW) c_theme_load();
+    if (r == 1 && e->type == EV_REDRAW) {
+        c_theme_load();
+        if (c_language_check()) {                       /* another language: menus and titles in it */
+            if (menu_win >= 0) menu_send();
+            for (int i = 0; i < TITLES_KEPT; i++)
+                if (titles[i].id) c_syscall(SYS_WINDOW_TITLE, titles[i].id - 1, (long)c_tr(titles[i].text), 0, 0, 0);
+        }
+    }
     return r;
 }
 
@@ -574,40 +635,6 @@ void c_image(CWindow *win, int x, int y, int w, int h, const uint32_t *p) {
         for (i = 0; i < w; i++) plot(win, x + i, y + j, p[j * w + i] | 0, 255);
 }
 
-/* --- Text ---------------------------------------------------------------- */
-int c_utf8_decode(const char **s) {
-    const unsigned char *p = (const unsigned char *)*s;
-    int c = *p++;
-    if (c >= 0xF0 && p[0] && p[1] && p[2]) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
-    else if (c >= 0xE0 && p[0] && p[1]) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
-    else if (c >= 0xC0 && p[0]) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
-    *s = (const char *)p;
-    return c;
-}
-int c_utf8_encode(char *dst, int c) {
-    if (c < 0x80) { dst[0] = (char)c; return 1; }
-    if (c < 0x800) { dst[0] = (char)(0xC0 | (c >> 6)); dst[1] = (char)(0x80 | (c & 63)); return 2; }
-    dst[0] = (char)(0xE0 | (c >> 12)); dst[1] = (char)(0x80 | ((c >> 6) & 63)); dst[2] = (char)(0x80 | (c & 63));
-    return 3;
-}
-
-#define UTF8_MORE(c) (((unsigned char)(c) & 0xC0) == 0x80)     /* a byte inside a character, not its start */
-int c_utf8_next(const char *s, int n, int i) {
-    if (n < 0 ? !s[i] : i >= n) return n < 0 ? i : n;
-    do i++; while ((n < 0 || i < n) && UTF8_MORE(s[i]));       /* (the 0 at the end is no UTF8_MORE) */
-    return i;
-}
-int c_utf8_prev(const char *s, int i) {
-    if (i <= 0) return 0;
-    do i--; while (i > 0 && UTF8_MORE(s[i]));
-    return i;
-}
-int c_utf8_count(const char *s, int n) {
-    int k = 0;
-    for (int i = 0; n < 0 ? s[i] != 0 : i < n; i++) if (!UTF8_MORE(s[i])) k++;
-    return k;
-}
-
 /* --- Fonts: the standard ones are set up the first time they are used ------- */
 static const struct { const char *name; int size; } standard[C_FONT_FIRST_FREE] = {
     {"Inter-Regular", 15}, {"Inter-SemiBold", 15}, {"InterDisplay-SemiBold", 24},
@@ -738,8 +765,8 @@ int c_ask_room(CWindow *win, CUi *ui, const char *title, const char *text, const
     c_round_rect(win, dx, dy, dw, dh, 16, c_theme.dark ? C_RGB(44, 47, 56) : C_RGB(250, 250, 252));
     c_round_outline(win, dx, dy, dw, dh, 16, c_theme.line);
     c_clip(win, dx + 10, dy, dw - 20, dh);                                         /* (a long name) */
-    c_text(win, dx + 22, dy + 22, title, C_FONT_BOLD, c_theme.text);
-    if (text) c_text(win, dx + 22, dy + 48, text, C_FONT_NORMAL, c_theme.text_dim);
+    c_text(win, dx + 22, dy + 22, c_tr(title), C_FONT_BOLD, c_theme.text);
+    if (text) c_text(win, dx + 22, dy + 48, c_tr(text), C_FONT_NORMAL, c_theme.text_dim);
     c_clip(win, 0, 0, 0, 0);
     if (rx) *rx = dx + 22;
     if (ry) *ry = dy + top;
@@ -755,6 +782,77 @@ int c_ask(CWindow *win, CUi *ui, const char *title, const char *text, const char
     return c_ask_room(win, ui, title, text, yes, no, 0, 0, 0, 0);
 }
 
+int c_ask_sudo(CWindow *win, CUi *ui, const char *title, const char *text) {
+    static char pw[130], note[96];
+    static int open_;
+    int rx, ry, rw, a, first = c_sudo(0, 0) == 1, ok;
+    if (!open_) { open_ = 1; pw[0] = note[0] = 0; if (c_sudo(0, 0) == 0) { open_ = 0; return 1; } }
+    a = c_ask_room(win, ui, title, text, "OK", 0, 92, &rx, &ry, &rw);
+    c_text(win, rx, ry, c_tr(first ? "Choose a sudo password (at least 4 characters):" : "The sudo password:"), C_FONT_NORMAL, c_theme.text_dim);
+    ui->focus = C_ASK_SUDO_FIELD;
+    ok = c_password_field(win, ui, C_ASK_SUDO_FIELD, rx, ry + 24, rw, pw, sizeof(pw), "Password") || a == 1;
+    if (note[0]) c_text(win, rx, ry + 68, note, C_FONT_NORMAL, C_COLOR_BAD);
+    if (ok) {
+        int r = !first ? c_sudo(pw, 0) : strlen(pw) >= 4 ? c_sudo(0, pw) : -2;
+        if (r == 0) a = 1;
+        else { a = 0; snprintf(note, sizeof(note), "%s", c_tr(r == -2 ? "At least 4 characters, please." : c_sudo_text(r))); }
+        memset(pw, 0, sizeof(pw));
+    }
+    if (a) { memset(pw, 0, sizeof(pw)); open_ = 0; ui->focus = 0; }
+    return a;
+}
+
+int c_ask_save(CWindow *win, CUi *ui, const char *what) {
+    char t[160];
+    snprintf(t, sizeof(t), "Save the changes%s%s?", what ? " " : "", what ? what : "");   /* the whole question is translated */
+    return c_ask(win, ui, t, "Otherwise they are lost.", "Save", "Don't Save");
+}
+
+void c_window_document(CWindow *win, const char *path, const char *untitled, int modified) {
+    static char last[300];
+    static int last_id = -1;
+    char t[300];
+    snprintf(t, sizeof(t), "%s%s", path && path[0] ? c_path_name(path) : c_tr(untitled ? untitled : "Untitled"), modified ? " \xE2\x80\xA2" : "");
+    if (win->id == last_id && !strcmp(t, last)) return;
+    last_id = win->id;
+    snprintf(last, sizeof(last), "%s", t);
+    c_window_title(win, t);
+}
+
+/* --- The search strip ---------------------------------------------------------------------------- */
+void c_find_bar_open(CFindBar *f, CUi *ui) { f->on = 1; ui->focus = C_FINDBAR_FIELD; }
+void c_find_bar_close(CFindBar *f, CUi *ui) {
+    f->on = 0;
+    f->searched[0] = 0;
+    if (ui->focus == C_FINDBAR_FIELD) ui->focus = 0;
+}
+int c_find_step(CFindBar *f, int dir) {
+    if (!f->text[0]) return C_FINDBAR_NOTHING;
+    if (strcmp(f->text, f->searched)) { snprintf(f->searched, sizeof(f->searched), "%s", f->text); return C_FINDBAR_NEW; }
+    return dir < 0 ? C_FINDBAR_BEFORE : C_FINDBAR_NEXT;
+}
+int c_find_bar(CWindow *win, CUi *ui, CFindBar *f, int x, int y, int w, int found, int at) {
+    int r = C_FINDBAR_NOTHING, fw = w - 290 < 250 ? w - 290 : 250, esc;
+    char t[40];
+    if (!f->on) return r;
+    esc = ui->focus == C_FINDBAR_FIELD && ui->key == K_ESC;     /* (before the field takes the key) */
+    if (fw < 120) fw = 120;
+    c_fill(win, x, y, w, 1, c_theme.line);
+    if (c_textfield(win, ui, C_FINDBAR_FIELD, x + 12, y + 8, fw, f->text, sizeof(f->text), "Find")) r = c_find_step(f, 1);
+    if (f->searched[0] && !strcmp(f->searched, f->text)) {
+        if (found) snprintf(t, sizeof(t), c_tr("%d of %d"), at, found); else snprintf(t, sizeof(t), "%s", c_tr("Not found"));
+        c_text(win, x + fw + 26, y + 18, t, C_FONT_NORMAL, c_theme.text_dim);
+    }
+    if (c_button(win, ui, x + w - 76, y + 11, 60, C_BUTTON_H, "Done", 0) || esc) {
+        if (esc) ui->key = 0;
+        c_find_bar_close(f, ui);
+        return C_FINDBAR_DONE;
+    }
+    if (c_button(win, ui, x + w - 120, y + 11, 38, C_BUTTON_H, "\xE2\x80\xBA", 0)) r = c_find_step(f, 1);
+    if (c_button(win, ui, x + w - 162, y + 11, 38, C_BUTTON_H, "\xE2\x80\xB9", 0)) r = c_find_step(f, -1);
+    return r;
+}
+
 int c_menu(CWindow *win, CUi *ui, CMenu *m, const char *const *items, int n) {
     int i, w = 0, h = 10, x, y, cy, choice = -1, fh = c_font_height(C_FONT_NORMAL);
     if (!m->open) return -1;
@@ -764,7 +862,7 @@ int c_menu(CWindow *win, CUi *ui, CMenu *m, const char *const *items, int n) {
         m->hidden = 0;
     }
     for (i = 0; i < n; i++) {
-        const char *t = items[i][0] == '!' ? items[i] + 1 : items[i];
+        const char *t = c_tr(items[i][0] == '!' ? items[i] + 1 : items[i]);
         int tw = c_text_width(t, C_FONT_NORMAL);
         if (strcmp(items[i], "-") && tw > w) w = tw;
         h += strcmp(items[i], "-") ? MENU_ROW : MENU_LINE;
@@ -797,7 +895,7 @@ int c_menu(CWindow *win, CUi *ui, CMenu *m, const char *const *items, int n) {
     cy = y + 5;
     for (i = 0; i < n; i++) {
         int off = items[i][0] == '!', over;
-        const char *t = off ? items[i] + 1 : items[i];
+        const char *t = c_tr(off ? items[i] + 1 : items[i]);
         if (!strcmp(items[i], "-")) {
             c_fill(win, x + 10, cy + MENU_LINE / 2, w - 20, 1, c_theme.line);
             cy += MENU_LINE;
@@ -836,7 +934,9 @@ int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text
     int r = h / 2 < 8 ? h / 2 : 8;
     CColor bg = style ? c_theme.accent : (!c_theme.dark && !transparent ? C_RGB(255, 255, 255) : c_theme.surface2);
     CColor fg = style ? c_theme.accent_text : c_theme.text;
-    int tw = c_text_width(text, C_FONT_BOLD);
+    int tw;
+    text = c_tr(text);
+    tw = c_text_width(text, C_FONT_BOLD);
     if (pressed) bg = brighten(bg, c_theme.dark ? 25 : -22);
     else if (hover) bg = brighten(bg, c_theme.dark ? 12 : -8);
     c_round_rect(win, x, y + 1, w, h, r, C_RGBA(0, 0, 0, c_theme.dark ? 70 : 30));        /* soft line below */
@@ -880,6 +980,22 @@ int c_slider(CWindow *win, CUi *ui, int x, int y, int w, int *value, int lo, int
 
 /* An eye (show/hide password), drawn smooth: every pixel is sampled 4x4 times.
    crossed: a line through it (the password is visible now). */
+int c_scrollbar(CWindow *win, CUi *ui, int x, int y, int w, int h, long total, long shown, long *at) {
+    long range = total - shown, old = *at;
+    int th, ty, over;
+    if (range <= 0 || h < 30) return 0;
+    th = (int)(h * shown / total);
+    if (th < 28) th = 28;
+    if (ui->down && ui->press_x >= x && ui->press_x < x + w && ui->press_y >= y && ui->press_y < y + h) {
+        long p = (long)(ui->my - y - th / 2) * range / (h - th > 0 ? h - th : 1);
+        *at = p < 0 ? 0 : p > range ? range : p;
+    }
+    ty = y + (int)((long)(h - th) * (*at > range ? range : *at < 0 ? 0 : *at) / range);
+    over = c_ui_hover(ui, x, y, w, h) || (ui->down && ui->press_x >= x && ui->press_x < x + w);
+    c_round_rect(win, x + w - (over ? 10 : 8), ty + 2, over ? 8 : 6, th - 4, over ? 4 : 3, c_theme.dark ? C_RGBA(255, 255, 255, over ? 130 : 70) : C_RGBA(0, 0, 0, over ? 130 : 70));
+    return *at != old;
+}
+
 static void draw_eye(CWindow *win, int cx, int cy, int size, CColor color, int crossed) {
     int S = win->scale, W = size * S / 2, H = size * S * 3 / 10, R = size * S / 7 + 1;
     float th = S * 1.6f;
@@ -954,7 +1070,7 @@ static int textfield(CWindow *win, CUi *ui, int id, int x, int y, int w, char *t
             dots[n] = 0;
             tw = c_text(win, x + 12, ty, dots, C_FONT_NORMAL, c_theme.text);
         } else if (text[0]) tw = c_text(win, x + 12, ty, text, C_FONT_NORMAL, c_theme.text);
-        else { tw = 0; if (placeholder) c_text(win, x + 12 + (focus ? 6 : 0), ty, placeholder, C_FONT_NORMAL, c_theme.text_dim); }  /* the cursor stands before it, not in its first letter */
+        else { tw = 0; if (placeholder) c_text(win, x + 12 + (focus ? 6 : 0), ty, c_tr(placeholder), C_FONT_NORMAL, c_theme.text_dim); }  /* the cursor stands before it, not in its first letter */
         if (focus && (c_millis() / 530) % 2 == 0) c_fill(win, x + 13 + tw, ty + 1, 2, c_font_height(C_FONT_NORMAL) - 2, c_theme.accent);
     }
     c_clip(win, 0, 0, 0, 0);
@@ -986,6 +1102,22 @@ void c_draw_folder_icon(CWindow *win, int x, int y, int s) {
     c_round_rect(win, x, y + s * 3 / 8, s, s * 5 / 8 - 1, r + 1, front);
 }
 
+/* the colour of a kind of file */
+static CColor group_color(int group) {
+    switch (group) {
+    case C_TYPE_TEXT: case C_TYPE_MARKDOWN: return C_RGB(90, 120, 230);
+    case C_TYPE_CODE: return C_RGB(60, 170, 120);
+    case C_TYPE_IMAGE: case C_TYPE_VECTOR: return C_RGB(230, 120, 60);
+    case C_TYPE_PDF: return C_RGB(214, 56, 56);
+    case C_TYPE_MODEL: return C_RGB(150, 96, 220);
+    case C_TYPE_TABLE: return C_RGB(40, 150, 84);
+    case C_TYPE_ARCHIVE: return C_RGB(160, 120, 70);
+    case C_TYPE_FONT: return C_RGB(40, 150, 190);
+    case C_TYPE_SOUND: case C_TYPE_FILM: return C_RGB(214, 70, 150);
+    }
+    return C_RGB(140, 146, 160);
+}
+
 void c_draw_file_icon(CWindow *win, int x, int y, int s, const char *name) {
     int w = s * 3 / 4, ox = x + (s - w) / 2, corner = s / 4;
     const char *e = strrchr(name, '.');
@@ -1009,9 +1141,7 @@ void c_draw_file_icon(CWindow *win, int x, int y, int s, const char *name) {
         int i, lh = s >= 40 ? 16 : 9;
         for (i = 0; i < 3 && e[i + 1]; i++) t[i] = (char)toupper((unsigned char)e[i + 1]);
         t[i] = 0;
-        if (!strcasecmp(e, ".txt") || !strcasecmp(e, ".md")) color = C_RGB(90, 120, 230);
-        else if (!strcasecmp(e, ".c") || !strcasecmp(e, ".h")) color = C_RGB(60, 170, 120);
-        else if (!strcasecmp(e, ".rgba") || !strcasecmp(e, ".png") || !strcasecmp(e, ".raw")) color = C_RGB(230, 120, 60);
+        color = group_color(c_file_type_name(name)->group);
         c_round_rect(win, ox - 2, y + s - lh - 2, w + 4, lh, 3, color);
         if (s >= 40) c_text(win, ox + (w - c_text_width(t, C_FONT_BOLD)) / 2, y + s - lh - 2, t, C_FONT_BOLD, C_RGB(255, 255, 255));
     }
@@ -1067,19 +1197,14 @@ uint32_t *c_icon_scaled(const uint32_t *raw, int size) {
 }
 
 int c_is_text_file(const char *name) {
-    static const char *ext[] = {".txt", ".md", ".c", ".h", ".py", ".json", ".cfg", ".ini", ".log", ".csv", ".html", ".css", ".js", ".sh"};
-    const char *p = strrchr(name, '.');
-    if (!p) return 1;                               /* no extension: try as text */
-    for (unsigned i = 0; i < sizeof(ext) / sizeof(ext[0]); i++) if (!strcasecmp(p, ext[i])) return 1;
-    return 0;
+    int g = c_file_type_name(name)->group;
+    return g >= C_TYPE_MARKDOWN || g == C_TYPE_TABLE || !strchr(c_path_name(name), '.');       /* no ending: try as text */
 }
 
 /* --- Saving a document safely (see colibri.h) ---------------------------------- */
 FILE *c_save_begin(const char *path) {
-    char dir[512], tmp[520];
-    snprintf(dir, sizeof(dir), "%s", path);
-    for (char *p = dir + 1; *p; p++)                 /* the folders on the way */
-        if (*p == '/') { *p = 0; mkdir(dir, 0755); *p = '/'; }
+    char tmp[520];
+    c_make_folders(path);                            /* the folders on the way */
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     return fopen(tmp, "w");
 }
@@ -1196,17 +1321,21 @@ int c_spawn_app(const char *app, const char *file) {
     return file ? c_spawn_with(p, file) : c_spawn(p);
 }
 
+void lang_tr_in(const char *folder, const char *s, char *out, int max);      /* (lang.c) */
 void c_app_title(const char *app, char *out, int max) {
-    char p[200];
+    char p[200], name[200];
     FILE *f;
     snprintf(p, sizeof(p), "/apps/%s/name.txt", app);
-    snprintf(out, (size_t)max, "%s", app);
-    if (!(f = fopen(p, "r"))) return;
-    if (fgets(p, sizeof(p), f)) {
-        p[strcspn(p, "\r\n")] = 0;
-        if (p[0]) snprintf(out, (size_t)max, "%s", p);
+    snprintf(name, sizeof(name), "%s", app);
+    if ((f = fopen(p, "r"))) {
+        if (fgets(p, sizeof(p), f)) {
+            p[strcspn(p, "\r\n")] = 0;
+            if (p[0]) snprintf(name, sizeof(name), "%s", p);
+        }
+        fclose(f);
     }
-    fclose(f);
+    snprintf(p, sizeof(p), "/apps/%s", app);
+    lang_tr_in(p, name, out, max);                              /* in the system language: the app's own word for it first */
 }
 
 /* The same rule as the kernel's path_system (kernel/process.c), which has the last word:
@@ -1249,27 +1378,6 @@ int c_shortcut_app(const char *path, char *app, int max) {
     return 1;
 }
 
-int c_open_path(const char *path) {
-    struct stat st;
-    const char *name = strrchr(path, '/');
-    name = name ? name + 1 : path;
-    if (stat(path, &st) < 0) return -1;
-    if (S_ISDIR(st.st_mode)) {
-        char p[320];
-        if (c_app_program(path, p, sizeof(p))) return c_spawn(p);
-        return c_spawn_app("files", path);
-    }
-    if (c_is_app_file(name) || !strcmp(name, "program")) return c_spawn(path);
-    if (strlen(name) > 8 && !strcasecmp(name + strlen(name) - 8, ".colibri")) return c_spawn_app("installer", path);
-    {
-        char app[300];
-        if (c_shortcut_app(path, app, sizeof(app))) return c_spawn_app(app, 0);
-        if (c_app_for_file(name, app, sizeof(app))) return c_spawn_with(app, path);
-    }
-    if (c_is_text_file(name)) return c_spawn_app("texteditor", path);
-    return -1;
-}
-
 int c_load_wallpaper(uint32_t *out, int w, int h) {
     FILE *f = fopen("/system/wallpaper.raw", "r");
     uint32_t head[2], *img;
@@ -1289,35 +1397,6 @@ int c_load_wallpaper(uint32_t *out, int w, int h) {
     }
     free(img);
     return 1;
-}
-
-int c_app_for_file(const char *name, char *path, int max) {
-    const char *e = strrchr(name, '.');
-    DIR *d;
-    struct dirent *de;
-    int found = 0;
-    if (!e || !e[1]) return 0;
-    e++;
-    if (!(d = opendir("/apps"))) return 0;
-    while (!found && (de = readdir(d))) {
-        char p[300], buf[256], *t;
-        int fd, n;
-        if (de->d_name[0] == '.') continue;
-        snprintf(p, sizeof(p), "/apps/%s/opens.txt", de->d_name);
-        if ((fd = open(p, O_RDONLY)) < 0) continue;
-        n = (int)read(fd, buf, sizeof(buf) - 1);
-        close(fd);
-        if (n <= 0) continue;
-        buf[n] = 0;
-        for (t = strtok(buf, " ,.\r\n\t"); t; t = strtok(0, " ,.\r\n\t"))
-            if (!strcasecmp(t, e)) { found = 1; break; }
-        if (found) {
-            snprintf(p, sizeof(p), "/apps/%s", de->d_name);
-            found = c_app_program(p, path, max);
-        }
-    }
-    closedir(d);
-    return found;
 }
 
 /* --- Layout: the same building blocks in every app ------------------------ */
@@ -1471,7 +1550,7 @@ int c_sidebar(CWindow *win, CUi *ui, const char *heading, const CSidebarItem *it
     c_fill(win, 0, 0, C_SIDEBAR_W, win->h, c_sidebar_color());
     c_fill(win, C_SIDEBAR_W - 1, 0, 1, win->h, c_theme.line);
     if (heading) {
-        c_text(win, 20, y, heading, C_FONT_BOLD, c_theme.text_dim);
+        c_text(win, 20, y, c_tr(heading), C_FONT_BOLD, c_theme.text_dim);
         y += 32;
     }
     for (int i = 0; i < count; i++, y += 36) {
@@ -1479,7 +1558,7 @@ int c_sidebar(CWindow *win, CUi *ui, const char *heading, const CSidebarItem *it
         if (active) c_round_rect(win, 8, y, C_SIDEBAR_W - 16, 32, 8, (c_theme.accent & 0xFFFFFF) | 0x40000000u);
         else if (hover) c_round_rect(win, 8, y, C_SIDEBAR_W - 16, 32, 8, c_theme.surface);
         if (items[i].symbol) c_draw_symbol(win, 16, y + 5, 22, items[i].symbol, items[i].color);
-        c_text(win, items[i].symbol ? 48 : 20, y + (32 - c_font_height(C_FONT_NORMAL)) / 2, items[i].label,
+        c_text(win, items[i].symbol ? 48 : 20, y + (32 - c_font_height(C_FONT_NORMAL)) / 2, c_tr(items[i].label),
                active ? C_FONT_BOLD : C_FONT_NORMAL, c_theme.text);
         if (hover && ui->clicked && pressed_inside(ui, 8, y, C_SIDEBAR_W - 16, 32)) clicked = i;
     }
@@ -1490,7 +1569,7 @@ int c_toolbar(CWindow *win, int x, const char *title) {
     c_fill(win, x, C_TOOLBAR_H - 1, win->w - x, 1, c_theme.line);
     if (title) {
         c_clip(win, x, 0, win->w - x, C_TOOLBAR_H);
-        c_text(win, x + 20, (C_TOOLBAR_H - c_font_height(C_FONT_LARGE)) / 2, title, C_FONT_LARGE, c_theme.text);
+        c_text(win, x + 20, (C_TOOLBAR_H - c_font_height(C_FONT_LARGE)) / 2, c_tr(title), C_FONT_LARGE, c_theme.text);
         c_clip(win, 0, 0, 0, 0);
     }
     return C_TOOLBAR_H;
@@ -1506,7 +1585,7 @@ int c_toolbar_button(CWindow *win, CUi *ui, int *right, int width, const char *l
 
 int c_group(CWindow *win, int x, int y, int w, const char *heading, int rows) {
     if (heading) {
-        c_text(win, x + 4, y, heading, C_FONT_BOLD, c_theme.text_dim);
+        c_text(win, x + 4, y, c_tr(heading), C_FONT_BOLD, c_theme.text_dim);
         y += 26;
     }
     c_round_rect(win, x, y, w, rows * C_ROW_H, 12, c_theme.surface);
@@ -1516,7 +1595,7 @@ int c_group(CWindow *win, int x, int y, int w, const char *heading, int rows) {
 void c_group_row(CWindow *win, int x, int y, int w, int index, const char *label, const char *value) {
     int ty = y + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2;
     if (index > 0) c_fill(win, x + 16, y, w - 32, 1, c_theme.line);
-    c_text(win, x + 16, ty, label, C_FONT_NORMAL, c_theme.text);
+    c_text(win, x + 16, ty, c_tr(label), C_FONT_NORMAL, c_theme.text);
     if (value) c_text(win, x + w - 16 - c_text_width(value, C_FONT_NORMAL), ty, value, C_FONT_NORMAL, c_theme.text_dim);
 }
 
@@ -1526,10 +1605,11 @@ int c_text_right(CWindow *win, int right, int y, const char *text, int font, CCo
 }
 
 void c_size_text(char *out, int max, unsigned long long n) {
-    if (n < 1024) snprintf(out, max, "%llu bytes", n);
-    else if (n < (1ull << 20)) snprintf(out, max, "%llu.%llu KB", n >> 10, (n & 1023) * 10 / 1024);
-    else if (n < (1ull << 30)) snprintf(out, max, "%llu.%llu MB", n >> 20, (n & ((1ull << 20) - 1)) * 10 >> 20);
-    else snprintf(out, max, "%llu.%llu GB", n >> 30, (n & ((1ull << 30) - 1)) * 10 >> 30);
+    char dot = c_decimal_point();
+    if (n < 1024) snprintf(out, max, c_tr(n == 1 ? "%llu byte" : "%llu bytes"), n);
+    else if (n < (1ull << 20)) snprintf(out, max, "%llu%c%llu KB", n >> 10, dot, (n & 1023) * 10 / 1024);
+    else if (n < (1ull << 30)) snprintf(out, max, "%llu%c%llu MB", n >> 20, dot, (n & ((1ull << 20) - 1)) * 10 >> 20);
+    else snprintf(out, max, "%llu%c%llu GB", n >> 30, dot, (n & ((1ull << 30) - 1)) * 10 >> 30);
 }
 
 float c_ease(float t) { return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t); }

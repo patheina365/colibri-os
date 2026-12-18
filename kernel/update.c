@@ -43,10 +43,14 @@ static char up_error[120];
 
 static int up_fail(const char *f, ...) {
     va_list va;
+    char log[sizeof(up_error)];
     va_start(va, f);
-    vformat(up_error, sizeof(up_error), f, va);
+    vformat(log, sizeof(log), f, va);
     va_end(va);
-    klog("Update: %s", up_error);
+    va_start(va, f);
+    vformat(up_error, sizeof(up_error), tr(f), va);     /* for the person: in the system language */
+    va_end(va);
+    klog("Update: %s", log);
     return -1;
 }
 
@@ -297,7 +301,7 @@ int update_run(CUpdate *u) {
     Volume home;
     int r;
     up_error[0] = 0;
-    if (fat_flush() < 0) { format(u->error, sizeof(u->error), "Your changes could not be saved first"); return -C_EIO; }
+    if (fat_flush() < 0) { format(u->error, sizeof(u->error), "%s", tr("Your changes could not be saved first")); return -C_EIO; }
     if (!fat_take()) return -C_EAGAIN;
     if (!up_look(u)) { fat_give(); return -C_ENOENT; }
     klog("Update: %s -> %s on drive %d (%s)", u->old_version[0] ? u->old_version : "?", u->new_version, up_to.disk, u->drive);
@@ -339,6 +343,6 @@ void update_service(void) {
     at = 0;
     if (u.state != C_UPDATE_READY) return;
     klog("Update: %s is ready for %s", u.new_version, u.drive);
-    format(t, sizeof(t), "Colibri %s is here. Update in Settings > General.", u.new_version);
+    format(t, sizeof(t), tr("Colibri %s is here. Update in Settings > General."), u.new_version);
     toast(t);
 }

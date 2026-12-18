@@ -1104,9 +1104,15 @@ static int parse_number(const char *t, double *v, int *percent) {
     char *end;
     double x;
     int digit = 0;
+    char dot[64];
     while (*s == ' ') s++;
     if (!*s || isalpha((unsigned char)*s)) return 0;
-    x = strtod(s, &end);
+    if (strchr(s, ',') && !strchr(s, '.') && strlen(s) < sizeof(dot)) {     /* German 1,5 (strtod takes only the point) */
+        snprintf(dot, sizeof(dot), "%s", s);
+        *strchr(dot, ',') = '.';
+        x = strtod(dot, &end);
+        end = (char *)s + (end - dot);
+    } else x = strtod(s, &end);
     if (end == s) return 0;
     for (q = s; q < end; q++) if (isdigit((unsigned char)*q)) digit = 1;
     if (!digit) return 0;
@@ -1802,17 +1808,17 @@ static int load_xlsx(const char *p) {
     unsigned *styles;
     XFormula *fl = 0;
     int nfl = 0, capfl = 0;
-    if (!f) { c_notify("CountBird: the file could not be opened"); return -1; }
+    if (!f) { c_notify("The file could not be opened"); return -1; }
     fseek(f, 0, SEEK_END);
     size = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (size <= 0 || size > 48L * 1024 * 1024) { fclose(f); c_notify("CountBird: this Excel file is too big"); return -1; }
+    if (size <= 0 || size > 48L * 1024 * 1024) { fclose(f); c_notify("This Excel file is too big"); return -1; }
     data = malloc((size_t)size);
-    if (!data || fread(data, 1, (size_t)size, f) != (size_t)size) { fclose(f); free(data); c_notify("CountBird: the file could not be read"); return -1; }
+    if (!data || fread(data, 1, (size_t)size, f) != (size_t)size) { fclose(f); free(data); c_notify("The file could not be read"); return -1; }
     fclose(f);
     if (!zip_open(&z, data, (size_t)size) || !(wb = zip_get(&z, "xl/workbook.xml", &len))) {
         free(data);
-        c_notify("CountBird: this is not an Excel file (.xlsx)");
+        c_notify("This is not an Excel file (.xlsx)");
         return -1;
     }
     rels = zip_get(&z, "xl/_rels/workbook.xml.rels", &len);
@@ -1991,7 +1997,7 @@ static int load_xlsx(const char *p) {
     free(wb);
     free(rels);
     free(data);
-    if (!nsheet) { clear_sheet(); c_notify("CountBird: no sheets found in this Excel file"); return -1; }
+    if (!nsheet) { clear_sheet(); c_notify("No sheets found in this Excel file"); return -1; }
     show_sheet(0);
     need_recalc = 1;
     clear_history();
@@ -2002,10 +2008,10 @@ static int load_xlsx(const char *p) {
     start_screen = 0;
     c_office_recent_remember(p);
     update_title();
-    if (cut) c_notify("CountBird: only columns A to Z and rows 1 to 999 were opened");
+    if (cut) c_notify("Only columns A to Z and rows 1 to 999 were opened");
     else if (unknown) {
         char m[120];
-        snprintf(m, sizeof(m), "CountBird: %d formula%s CountBird does not know - shown as numbers", unknown, unknown == 1 ? "" : "s");
+        snprintf(m, sizeof(m), "%d formula%s CountBird does not know - shown as numbers", unknown, unknown == 1 ? "" : "s");
         c_notify(m);
     }
     return 0;
@@ -2016,7 +2022,7 @@ static int load(const char *p) {
     FILE *f = fopen(p, "r");
     char line[MAXTEXT + 64];
     int csv = c_ends_with(p, ".csv"), r = 0;
-    if (!f) { c_notify("CountBird: the file could not be opened"); return -1; }
+    if (!f) { c_notify("The file could not be opened"); return -1; }
     clear_sheet();
     if (csv) {
         char sep = ',';
@@ -2036,7 +2042,7 @@ static int load(const char *p) {
         int seen_sheet = 0;
         if (!fgets(line, sizeof(line), f) || strncmp(line, "COUNTBIRD", 9)) {
             fclose(f);
-            c_notify("CountBird: this is not a CountBird sheet");
+            c_notify("This is not a CountBird sheet");
             return -1;
         }
         while (fgets(line, sizeof(line), f)) {
@@ -2160,10 +2166,10 @@ static int save(const char *p) {
     snprintf(full, sizeof(full), "%s", p);
     if (!c_ends_with(full, ".count") && !c_ends_with(full, ".csv") && strlen(full) < sizeof(full) - 7) strcat(full, ".count");
     if (c_ends_with(full, ".csv")) {
-        if (write_csv(full, 0) < 0) { c_notify("CountBird: could not save here"); return -1; }
+        if (write_csv(full, 0) < 0) { c_notify("Could not save here"); return -1; }
     } else {
-        if (!(f = c_save_begin(full))) { c_notify("CountBird: could not save here"); return -1; }
-        fputs("COUNTBIRD 2\n", f);
+        if (!(f = c_save_begin(full))) { c_notify("Could not save here"); return -1; }
+        fputs("COUNTBIRD 2\n", f);              /* (sdk/lib/doctext.c reads this too: a new version or layout -> change it there) */
         for (int k = 0; k < nsheets; k++) {
             Sheet *h = sheets[k];
             fprintf(f, "S\t%s\n", h->name);
@@ -2196,7 +2202,7 @@ static int save(const char *p) {
                 fprintf(f, "\t%s\n", h->cell[i] ? h->cell[i] : "");
             }
         }
-        if (c_save_end(f, full) < 0) { c_notify("CountBird: could not save (the old file is unchanged)"); return -1; }
+        if (c_save_end(f, full) < 0) { c_notify("Could not save (the old file is unchanged)"); return -1; }
     }
     snprintf(path, sizeof(path), "%s", full);
     modified = 0;
@@ -3419,7 +3425,7 @@ static int rule_number(const char *t, double *v) {
 static const char *read_rule(Rule *u) {
     int ask = rule_kinds[rule_op].ask, error = 0;
     memset(u, 0, sizeof(*u));
-    if (!parse_range(rule_cells, &u->c0, &u->r0, &u->c1, &u->r1)) return "CountBird: please type the cells like B2:B20";
+    if (!parse_range(rule_cells, &u->c0, &u->r0, &u->c1, &u->r1)) return "Please type the cells like B2:B20";
     u->op = rule_op;
     u->fill = rule_color;
     u->look = rule_look;
@@ -3427,25 +3433,25 @@ static const char *read_rule(Rule *u) {
     if ((rule_op == RULE_GT || rule_op == RULE_LT) && parse_date(rule_a, &u->a)) { u->op = rule_op == RULE_GT ? RULE_AFTER : RULE_BEFORE; return 0; }
     switch (ask) {
     case ASK_TWO:
-        if (!rule_number(rule_b, &u->b)) return "CountBird: please type two numbers for the rule";
+        if (!rule_number(rule_b, &u->b)) return "Please type two numbers for the rule";
         /* and the first number */
     case ASK_NUMBER:
-        return rule_number(rule_a, &u->a) ? 0 : "CountBird: please type a number for the rule";
+        return rule_number(rule_a, &u->a) ? 0 : "Please type a number for the rule";
     case ASK_COUNT:
         if (!rule_a[0]) u->a = atoi(rule_kinds[rule_op].hint);
-        else if (!rule_number(rule_a, &u->a) || u->a < 0 || u->a > 99999) return "CountBird: please type how many";
+        else if (!rule_number(rule_a, &u->a) || u->a < 0 || u->a > 99999) return "Please type how many";
         u->a = floor(u->a);
         return 0;
     case ASK_DATE:
-        return parse_date(rule_a, &u->a) ? 0 : "CountBird: please type a date like 24.12.2026";
+        return parse_date(rule_a, &u->a) ? 0 : "Please type a date like 24.12.2026";
     case ASK_TEXT:
-        if (!rule_a[0]) return "CountBird: please type the text to look for";
+        if (!rule_a[0]) return "Please type the text to look for";
         snprintf(u->t, sizeof(u->t), "%s", rule_a);
         break;
     case ASK_FORMULA:
         snprintf(u->t, sizeof(u->t), "%s%.90s", rule_a[0] == '=' ? "" : "=", rule_a);
         rule_formula(u, u->c0, u->r0, &error);
-        if (!rule_a[0] || error == E_SYNTAX || error == E_NAME) return "CountBird: please type a formula like =B1>C1";
+        if (!rule_a[0] || error == E_SYNTAX || error == E_NAME) return "Please type a formula like =B1>C1";
         break;
     }
     for (char *q = u->t; *q; q++) if (*q == '\t' || *q == '\n') *q = ' ';        /* those end a field in the file */
@@ -3456,7 +3462,7 @@ static void save_rule(void) {
     Rule u;
     const char *wrong = read_rule(&u);
     char *before;
-    if (!wrong && rule_edit < 0 && nrules >= MAXRULES) wrong = "CountBird: there are too many rules already";
+    if (!wrong && rule_edit < 0 && nrules >= MAXRULES) wrong = "There are too many rules already";
     if (wrong) { c_notify(wrong); return; }
     before = extra_text(S, EXTRA_RULES);
     say(rule_edit < 0 ? "Rule added" : "Rule changed");
@@ -5309,7 +5315,7 @@ static void draw_dialog(void) {
                 need_recalc = 1;
                 dialog = 0;
                 say("Exchange rate saved");
-            } else c_notify("CountBird: please type a number, for example 0.86");
+            } else c_notify("Please type a number, for example 0.86");
         }
         return;
     }
@@ -5529,7 +5535,7 @@ static void run_file_dialog(void) {
         strcat(suggest, ".csv");
         if (c_save_dialog(&win, "Export as CSV (values only)", suggest, out, sizeof(out))) {
             if (write_csv(out, 1) == 0) say("Exported as CSV");
-            else c_notify("CountBird: could not export");
+            else c_notify("Could not export");
         }
         return;
     }

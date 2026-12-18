@@ -29,6 +29,32 @@ long c_syscall(long nr, long a, long b, long c, long d, long e) {
                      : "rcx", "r11", "memory");
     return ret;
 }
+/* Memory that another program sees too (colibri.h): the only call with six arguments */
+static long syscall6(long nr, long a, long b, long c, long d, long e, long g) {
+    long ret;
+    register long r10 __asm__("r10") = d;
+    register long r8 __asm__("r8") = e;
+    register long r9 __asm__("r9") = g;
+    __asm__ volatile("syscall" : "=a"(ret) : "a"(nr), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
+                     : "rcx", "r11", "memory");
+    return ret;
+}
+int c_shared_make(size_t n) {
+    long fd = c_syscall(SYS_MEMFD_CREATE, (long)"shared", 0, 0, 0, 0), r;
+    if (fd < 0) return (int)fd;
+    r = c_syscall(SYS_FTRUNCATE, fd, (long)n, 0, 0, 0);
+    if (r < 0) { close((int)fd); return (int)r; }
+    return (int)fd;
+}
+void *c_shared_map(int fd, size_t n) {
+    long a = syscall6(SYS_MMAP, 0, (long)n, 3, 1 /* MAP_SHARED */, fd, 0);
+    return a < 0 ? 0 : (void *)a;
+}
+void c_keep_on_broken_pipe(void) {
+    unsigned long ignore[4] = {1 /* SIG_IGN */, 0, 0, 0};
+    c_syscall(SYS_SIGACTION, 13 /* SIGPIPE */, (long)ignore, 0, 8, 0);
+}
+void c_shared_unmap(void *p, size_t n) { if (p) c_syscall(SYS_MUNMAP, (long)p, (long)n, 0, 0, 0); }
 #define SC(nr, a, b, c) c_syscall(nr, (long)(a), (long)(b), (long)(c), 0, 0)
 
 static long check_err(long r) {
@@ -518,7 +544,7 @@ double strtod(const char *s, char **end) {
     else if (*s == '+') s++;
     start = s;
     while (isdigit((unsigned char)*s)) w = w * 10 + (*s++ - '0');
-    if (*s == '.' || *s == ',') {
+    if (*s == '.') {                                    /* (only the point: "1,2" is two numbers; a German 1,5 is changed first) */
         s++;
         while (isdigit((unsigned char)*s)) { frac /= 10; w += (*s++ - '0') * frac; }
     }
@@ -527,7 +553,7 @@ double strtod(const char *s, char **end) {
         if (*e == '-') { exneg = 1; e++; }
         else if (*e == '+') e++;
         if (isdigit((unsigned char)*e)) {
-            while (isdigit((unsigned char)*e)) ex = ex * 10 + (*e++ - '0');
+            while (isdigit((unsigned char)*e)) { if (ex < 1000) ex = ex * 10 + (*e - '0'); e++; }   /* (1e999999999 must not count for ever) */
             s = e;
             while (ex--) w = exneg ? w / 10 : w * 10;
         }

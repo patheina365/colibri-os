@@ -161,7 +161,7 @@ static void in_scan(void) {
 }
 
 /* --- Step 1: the part table ------------------------------------------------------- */
-static void in_fail(const char *why) { format(in_error, sizeof(in_error), "%s", why); klog("Install: %s", why); }
+static void in_fail(const char *why) { format(in_error, sizeof(in_error), "%s", tr(why)); klog("Install: %s", why); }
 
 static void gpt_fix_crc(GptHeader *h, const GptEntry *ents) {
     h->table_crc = crc32(ents, (u64)h->count * sizeof(GptEntry));

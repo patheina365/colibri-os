@@ -2,9 +2,11 @@
    stands (the dock makes room), Win+I again or Esc takes it away.
      The bar      whole screen or a part of it; photo or video; take it
      The part     drawn with the mouse over the darkened screen, its edges can be moved
-     A question   when another program wants to see the screen (c_capture_ask), the same bar
-                  asks which part it may see, or not at all. Only this program can answer
-                  the kernel (kernel/capture.c), and only after a click here
+     A question   when another program wants to see the screen (c_capture_ask): a small window
+                  in the middle says who and what for; the dock stays. After a yes the program
+                  sees the screen and decides itself what it takes (c_capture_area). Only this
+                  program can answer the kernel (kernel/capture.c), and only after a click here
+     "show"       started so by the menu bar: frames what each program sees, for a few seconds
    Photos (.png) and films (.mp4) go to the desktop. While a film is made the bar is gone;
    the red sign in the menu bar shows it and ends it. */
 #include <stdio.h>
@@ -36,7 +38,7 @@ static int grab, gx, gy;                    /* held edges: 1 left 2 right 4 top 
 static CRect was;
 
 static CRect bar_rect(void) {
-    int n = question.handle ? 2 : 4, w = n * SEG + 40 + 130 + (question.handle ? 130 : 0) + 44;
+    int w = 4 * SEG + 40 + 130 + 44;
     return (CRect){(sw - w) / 2, sh - BAR_H - 14, w, BAR_H};
 }
 static int in(CRect r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
@@ -80,8 +82,10 @@ static void load_choice(void) {
     if (sel.x < 0 || sel.y < 0 || sel.w < SMALLEST || sel.h < SMALLEST || sel.x + sel.w > sw || sel.y + sel.h > sh) sel = (CRect){sw / 4, sh / 4, sw / 2 & ~1, sh / 2 & ~1};
 }
 static void save_choice(void) {
-    if (!question.handle) c_pref_set_int("video", C_PREF_BOOL, video);
-    c_pref_set_int("part", C_PREF_BOOL, part);
+    if (!question.handle) {                 /* (a program's question chose nothing of these) */
+        c_pref_set_int("video", C_PREF_BOOL, video);
+        c_pref_set_int("part", C_PREF_BOOL, part);
+    }
     c_pref_set_int("x", C_PREF_INT, sel.x); c_pref_set_int("y", C_PREF_INT, sel.y);
     c_pref_set_int("w", C_PREF_INT, sel.w); c_pref_set_int("h", C_PREF_INT, sel.h);
 }
@@ -95,12 +99,13 @@ static void look_for_question(void) {
     for (int i = 0; i < n; i++) if (asks[i].state == C_CAPTURE_ASKING) { question = asks[i]; break; }
     asked_at = question.handle == before ? then : c_millis();
 }
-static void answer(int yes) {
+static void answer(int yes, CRect area) {          /* (w = 0: no) */
     CCapture c;
     memset(&c, 0, sizeof(c));
-    if (yes) c.area = part ? sel : (CRect){0, 0, sw, sh};
+    if (yes) c.area = area;
     c_syscall(SYS_CAPTURE, C_CAP_ANSWER, question.handle, (long)&c, 0, 0);
 }
+static CRect whole(void) { return (CRect){0, 0, sw, sh}; }
 
 /* --- Drawing ----------------------------------------------------------------------------------- */
 enum { SIGN_WHOLE, SIGN_PART, SIGN_PHOTO, SIGN_VIDEO };
@@ -155,23 +160,70 @@ static void draw_part(void) {
 }
 
 enum { NOTHING, TAKE, AWAY };
+
+/* the whole window in one colour (c_fill blends: a see-through colour would grow darker every picture) */
+static void veil(uint32_t argb) {
+    for (long i = 0, n = (long)win.pw * win.ph; i < n; i++) win.pixels[i] = argb;
+}
+
+/* --- A program's question: a small window in the middle, the dock stays where it is ----------------- */
+#define Q_W 460
+static int draw_question(void) {
+    char t[160];
+    CRect card;
+    int fh = c_font_height(C_FONT_NORMAL), bh = c_font_height(C_FONT_BOLD), x, y, h, inner = Q_W - 48, r = NOTHING;
+    int early = c_millis() - asked_at < 800;            /* (a click meant for something else is no yes) */
+    veil(C_RGBA(0, 0, 0, 90));
+    h = 24 + bh + 8 + 2 * (fh + 4) + 12 + 3 * (fh + 4) + 20 + 32 + 24;
+    card = (CRect){(sw - Q_W) / 2, (sh - h) / 2, Q_W, h};
+    c_round_rect(&win, card.x - 1, card.y + 10, card.w + 2, card.h + 2, 17, C_RGBA(0, 0, 0, 70));     /* shadow */
+    c_round_rect(&win, card.x, card.y, card.w, card.h, 16, CARD);
+    c_round_outline(&win, card.x, card.y, card.w, card.h, 16, LINE);
+    x = card.x + 24;
+    y = card.y + 24;
+    snprintf(t, sizeof(t), "\xE2\x80\x9C%s\xE2\x80\x9D wants to see your screen", question.program);
+    c_text(&win, x, y, t, C_FONT_BOLD, TEXT);
+    y += bh + 8;
+    c_text_wrap(&win, x, y, inner, question.what, C_FONT_NORMAL, TEXT);
+    y += 2 * (fh + 4) + 12;
+    c_text_wrap(&win, x, y, inner, "It sees everything on the screen and decides itself what it keeps. The red sign in the menu "
+                "bar shows it as long as it runs: a click there shows what it sees, or ends it.", C_FONT_NORMAL, DIM);
+    y += 3 * (fh + 4) + 20;
+    if (c_button(&win, &ui, card.x + card.w - 24 - 120 - 10 - 120, y, 120, 32, "Don't Allow", 0)) r = AWAY;
+    if (c_button(&win, &ui, card.x + card.w - 24 - 120, y, 120, 32, "Allow", !early) && !early) r = TAKE;    /* (no key: nobody types it by accident) */
+    return r;
+}
+
+/* --- "show": what each program sees, framed, for a few seconds (from the menu bar) ------------------- */
+static int show_seen(void) {
+    CEvent e;
+    uint64_t end = c_millis() + 5000;
+    int n = c_captures(asks);
+    if (c_window_open(&win, sw, sh, "Capture", WINDOW_PANEL | WINDOW_TRANSPARENT) < 0) return 1;
+    veil(0);
+    for (int i = 0; i < n; i++) {
+        CRect a = asks[i].area;
+        char t[80];
+        int tw;
+        if (asks[i].state != C_CAPTURE_ON) continue;
+        for (int k = 0; k < 3; k++) c_round_outline(&win, a.x + k, a.y + k, a.w - 2 * k, a.h - 2 * k, 6, C_COLOR_BAD);
+        snprintf(t, sizeof(t), "\xE2\x80\x9C%s\xE2\x80\x9D sees this", strcmp(asks[i].program, "capture") ? asks[i].program : "Recording");
+        tw = c_text_width(t, C_FONT_BOLD) + 24;
+        c_round_rect(&win, a.x + (a.w - tw) / 2, a.y + 40, tw, 30, 10, C_COLOR_BAD);
+        c_text(&win, a.x + (a.w - tw) / 2 + 12, a.y + 40 + (30 - c_font_height(C_FONT_BOLD)) / 2, t, C_FONT_BOLD, TEXT);
+    }
+    c_present(&win);
+    while (c_millis() < end)                                    /* a click or a key ends it sooner */
+        if (c_event(&e, 100) && (e.type == EV_MOUSE_DOWN || e.type == EV_KEY || e.type == EV_CLOSE)) break;
+    return 0;
+}
+
 static int draw(void) {
     CRect b = bar_rect();
     int x = b.x + 12, r = NOTHING;
-    c_fill(&win, 0, 0, sw, sh, C_RGBA(0, 0, 0, 0));
+    veil(0);
+    if (question.handle) return draw_question();
     if (part) draw_part();
-    if (question.handle) {                                      /* who asks, and what for */
-        char t[160];
-        int w;
-        snprintf(t, sizeof(t), "\xE2\x80\x9C%s\xE2\x80\x9D wants to see your screen", question.program);
-        w = c_text_width(t, C_FONT_BOLD);
-        if (c_text_width(question.what, C_FONT_NORMAL) > w) w = c_text_width(question.what, C_FONT_NORMAL);
-        w += 40;
-        c_round_rect(&win, (sw - w) / 2, b.y - 74, w, 62, 14, CARD);
-        c_round_outline(&win, (sw - w) / 2, b.y - 74, w, 62, 14, LINE);
-        c_text(&win, (sw - c_text_width(t, C_FONT_BOLD)) / 2, b.y - 66, t, C_FONT_BOLD, TEXT);
-        c_text(&win, (sw - c_text_width(question.what, C_FONT_NORMAL)) / 2, b.y - 42, question.what, C_FONT_NORMAL, DIM);
-    }
     c_round_rect(&win, b.x, b.y, b.w, b.h, 18, CARD);
     c_round_outline(&win, b.x, b.y, b.w, b.h, 18, LINE);
     if (segment(x, b.y, SIGN_WHOLE, "Whole Screen", !part)) part = 0;
@@ -179,19 +231,12 @@ static int draw(void) {
     x += 2 * SEG + 4;
     c_fill(&win, x, b.y + 16, 1, BAR_H - 32, LINE);
     x += 10;
-    if (!question.handle) {
-        if (segment(x, b.y, SIGN_PHOTO, "Photo", !video)) video = 0;
-        if (segment(x + SEG, b.y, SIGN_VIDEO, "Video", video)) video = 1;
-        x += 2 * SEG + 4;
-        c_fill(&win, x, b.y + 16, 1, BAR_H - 32, LINE);
-        x += 12;
-        if (c_button(&win, &ui, x, b.y + 20, 118, 32, video ? "Record" : "Take Photo", 1) || ui.key == K_ENTER) r = TAKE;
-        x += 118;
-    } else {
-        if (c_button(&win, &ui, x, b.y + 20, 118, 32, "Don't Allow", 0)) r = AWAY;
-        if (c_button(&win, &ui, x + 128, b.y + 20, 118, 32, "Allow", 1) && c_millis() - asked_at > 800) r = TAKE;      /* (no key: nobody types it by accident) */
-        x += 246;
-    }
+    if (segment(x, b.y, SIGN_PHOTO, "Photo", !video)) video = 0;
+    if (segment(x + SEG, b.y, SIGN_VIDEO, "Video", video)) video = 1;
+    x += 2 * SEG + 4;
+    c_fill(&win, x, b.y + 16, 1, BAR_H - 32, LINE);
+    x += 12;
+    if (c_button(&win, &ui, x, b.y + 20, 118, 32, video ? "Record" : "Take Photo", 1) || ui.key == K_ENTER) r = TAKE;
     if (c_ui_hover(&ui, b.x + b.w - 34, b.y + 20, 28, 32) && ui.clicked) r = AWAY;
     c_text(&win, b.x + b.w - 26, b.y + 26, "\xC3\x97", C_FONT_BOLD, DIM);
     return r;
@@ -214,7 +259,7 @@ static int begin(CCapture *c, const char *what) {
     int h = c_capture_ask(what);
     if (h < 0) return h;
     question.handle = h;
-    answer(1);
+    answer(1, part ? sel : whole());
     question.handle = 0;
     return c_capture_state(h, c) == C_CAPTURE_ON ? h : -1;
 }
@@ -299,7 +344,7 @@ static int film(void) {
     return n != 0;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     CSysInfo si;
     CEvent e;
     int r = NOTHING, dirty = 1;
@@ -308,6 +353,7 @@ int main(void) {
     sh = si.screen_h;
     small = c_font("Inter-Regular", 12);
     if (small < 0) small = C_FONT_NORMAL;
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "show")) return show_seen();
     look_for_question();
     load_choice();
     if (c_window_open(&win, sw, sh, "Capture", WINDOW_PANEL | WINDOW_TRANSPARENT) < 0) return 1;
@@ -319,9 +365,15 @@ int main(void) {
             c_present_changes(&win);
             dirty = 0;
         }
-        if (r == AWAY && question.handle) { answer(0); look_for_question(); r = NOTHING; if (!question.handle) return 0; dirty = 1; continue; }
+        if ((r == AWAY || r == TAKE) && question.handle) {
+            answer(r == TAKE, whole());
+            look_for_question();
+            r = NOTHING;
+            if (!question.handle) return 0;
+            dirty = 1;
+            continue;
+        }
         if (r == AWAY) return 0;
-        if (r == TAKE && question.handle) { save_choice(); answer(1); look_for_question(); r = NOTHING; if (!question.handle) return 0; dirty = 1; continue; }
         if (r == TAKE) break;
         if (!c_event(&e, 1000)) {
             if (question.handle) { int was_ = question.handle; look_for_question(); if (question.handle != was_) { if (!question.handle) return 0; dirty = 1; } }
@@ -330,8 +382,9 @@ int main(void) {
         dirty = 1;
         if (e.type == EV_CLOSE) return 0;
         if (e.type == EV_KEY && e.key == K_CAPTURE_BAR && (e.mods & MOD_CTRL)) { look_for_question(); continue; }
-        if (e.type == EV_KEY && (e.key == K_CAPTURE_BAR || e.key == K_ESC)) { r = AWAY; dirty = 0; if (!question.handle) return 0; answer(0); return 0; }
-        if (e.type == EV_MOUSE_DOWN && part && !in(bar_rect(), e.x, e.y)) { was = sel; gx = e.x; gy = e.y; grab = edges_at(e.x, e.y); }
+        if (e.type == EV_KEY && e.key == K_CAPTURE_BAR && question.handle) continue;      /* (Win+I is no answer) */
+        if (e.type == EV_KEY && (e.key == K_CAPTURE_BAR || e.key == K_ESC)) { if (!question.handle) return 0; r = AWAY; continue; }
+        if (e.type == EV_MOUSE_DOWN && !question.handle && part && !in(bar_rect(), e.x, e.y)) { was = sel; gx = e.x; gy = e.y; grab = edges_at(e.x, e.y); }
         if (grab && e.type == EV_MOUSE_MOVE) drag(e.x, e.y);
         if (grab && e.type == EV_MOUSE_UP) { drag(e.x, e.y); drag_done(); }
         c_ui_event(&ui, &e);

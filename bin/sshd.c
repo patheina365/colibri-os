@@ -287,6 +287,26 @@ static void auth_fail(Conn *c) {
     ssh_send(c->s, &o);
 }
 
+/* One note on the screen per computer, not one per connection: a program on the Mac (the Streamer's,
+   scp ...) signs in again and again. Said again only after 10 minutes without it. */
+#define TOLD_FOR_MS (10 * 60 * 1000)
+static struct { uint8_t key[32]; uint64_t last; } told[8];
+static int tell_again(const uint8_t key[32]) {
+    uint64_t now = c_millis();
+    int oldest = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!memcmp(told[i].key, key, 32) && told[i].last) {
+            int again = now - told[i].last > TOLD_FOR_MS;
+            told[i].last = now;
+            return again;
+        }
+        if (told[i].last < told[oldest].last) oldest = i;
+    }
+    memcpy(told[oldest].key, key, 32);
+    told[oldest].last = now;
+    return 1;
+}
+
 static void auth_ok(Conn *c, const uint8_t key[32], const char *how) {
     char t[120];
     uint8_t b = SSH_MSG_USERAUTH_SUCCESS;
@@ -294,6 +314,7 @@ static void auth_ok(Conn *c, const uint8_t key[32], const char *how) {
     memcpy(c->key, key, 32);
     ssh_send_raw(c->s, &b, 1);
     fprintf(stderr, "SSH: %s signed in from %s (%s)\n", c->name, c_ip_text(c->ip), how);
+    if (!tell_again(key)) return;
     snprintf(t, sizeof(t), "%s is signed in from another computer (%s)", c->name, c_ip_text(c->ip));
     c_notify(t);
 }

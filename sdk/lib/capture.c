@@ -3,6 +3,12 @@
 #include <string.h>
 
 int c_capture_ask(const char *what) { return (int)c_syscall(SYS_CAPTURE, C_CAP_ASK, (long)what, 0, 0, 0); }
+int c_capture_area(int h, CRect area) {
+    CCapture c;
+    memset(&c, 0, sizeof(c));
+    c.area = area;
+    return (int)c_syscall(SYS_CAPTURE, C_CAP_AREA, h, (long)&c, 0, 0);
+}
 int c_capture_state(int h, CCapture *c) { return (int)c_syscall(SYS_CAPTURE, C_CAP_STATE, h, (long)c, 0, 0); }
 int c_capture_frame(int h, CCapture *c, uint32_t *pixels, int all) {
     c->pixels = pixels;

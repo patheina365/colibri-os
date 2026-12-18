@@ -39,6 +39,7 @@ static void signal_exec_reset(Process *p) {
         if (sig_table(p)[i].handler != SIG_IGN_) memset(&sig_table(p)[i], 0, sizeof(SigAction));
 }
 
+static int signal_ignored(Process *p, int sig) { return sig_table(p)[sig].handler == SIG_IGN_; }
 static u64 sig_bit(int sig) { return 1ull << (sig - 1); }
 
 /* What happens without a handler: 1 = nothing, 0 = the program ends */

@@ -1,0 +1,198 @@
+# Colibri OS -- German texts the kernel shows (kernel/: tr). The boot screen and the emergency
+# console stay English: they come before the settings are read, or when something is broken.
+
+# --- The lock screen -----------------------------------------------------------------------
+%s, %d %s
+= %s, %d. %s
+Enter Password
+= Passwort eingeben
+No password -- press Enter
+= Kein Passwort – drück Enter
+Type your password, then Enter
+= Gib dein Passwort ein, dann Enter
+Pick who you are (click or arrow keys), type the password, then Enter
+= Wähl aus, wer du bist (Klick oder Pfeiltasten), gib das Passwort ein, dann Enter
+Wrong password
+= Falsches Passwort
+Wrong password -- a few more and the PC locks
+= Falsches Passwort – noch ein paar und der PC sperrt sich
+Wait a moment, then try again
+= Warte kurz und versuch es dann noch mal
+Locked after 10 wrong passwords
+= Gesperrt nach 10 falschen Passwörtern
+Hold F8 for 5 seconds to open the emergency console
+= Halte F8 5 Sekunden lang, um die Notfall-Konsole zu öffnen
+Try again in %ld:%02ld
+= Nochmal versuchen in %ld:%02ld
+Try again in %ld:%02ld:%02ld
+= Nochmal versuchen in %ld:%02ld:%02ld
+%d wrong passwords -- after 10 the PC locks
+= %d falsche Passwörter – nach 10 sperrt sich der PC
+To lock the screen, give yourself a password first: Settings > Users.
+= Um den Bildschirm zu sperren, gib dir erst ein Passwort: Einstellungen > Benutzer.
+Shut Down
+= Ausschalten
+Restart
+= Neu starten
+
+# --- Switching off later --------------------------------------------------------------------
+The planned restart was cancelled
+= Der geplante Neustart wurde abgebrochen
+The planned shutdown was cancelled
+= Das geplante Ausschalten wurde abgebrochen
+Colibri restarts in %d seconds
+= Colibri startet in %d Sekunden neu
+Colibri switches off in %d seconds
+= Colibri schaltet sich in %d Sekunden aus
+Colibri restarts in %d minutes
+= Colibri startet in %d Minuten neu
+Colibri switches off in %d minutes
+= Colibri schaltet sich in %d Minuten aus
+Colibri restarts in 1 minute -- save your work
+= Colibri startet in 1 Minute neu – speichere deine Arbeit
+Colibri switches off in 1 minute -- save your work
+= Colibri schaltet sich in 1 Minute aus – speichere deine Arbeit
+
+# --- New keyboards and mice --------------------------------------------------------------------
+New keyboard plugged in
+= Neue Tastatur eingesteckt
+New mouse plugged in
+= Neue Maus eingesteckt
+%s -- it can only be used once you allow it.
+= %s – sie geht erst, wenn du sie erlaubst.
+Type this number on the NEW keyboard, then Enter:
+= Tippe diese Zahl auf der NEUEN Tastatur, dann Enter:
+Esc on your old keyboard blocks it.
+= Esc auf deiner alten Tastatur sperrt sie.
+Allow it?  Enter = yes,  Esc = block
+= Erlauben?  Enter = ja,  Esc = sperren
+(Only you at the old keyboard can answer.)
+= (Nur du an der alten Tastatur kannst antworten.)
+New USB device allowed
+= Neues USB-Gerät erlaubt
+New USB device blocked
+= Neues USB-Gerät gesperrt
+Wrong number. Type it on the new keyboard.
+= Falsche Zahl. Tippe sie auf der neuen Tastatur.
+No keyboard found yet
+= Noch keine Tastatur gefunden
+Keyboard works? Press any key. If not: take a photo of this box.
+= Geht die Tastatur? Drück eine Taste. Wenn nicht: Mach ein Foto von diesem Kasten.
+(no USB devices found)
+= (keine USB-Geräte gefunden)
+
+# --- Notifications ------------------------------------------------------------------------------
+Connected to the internet (WiFi)
+= Mit dem Internet verbunden (WLAN)
+Connected to the internet (cable)
+= Mit dem Internet verbunden (Kabel)
+%s is plugged in.
+= %s ist eingesteckt.
+%s is plugged in, but Colibri cannot use it yet.
+= %s ist eingesteckt, aber Colibri kann es noch nicht benutzen.
+%s was unplugged.
+= %s wurde abgezogen.
+The processor is very hot (%d degrees) -- check the fan
+= Der Prozessor ist sehr heiß (%d Grad) – prüf den Lüfter
+The battery is at %d%%. Plug in the charger soon.
+= Der Akku hat noch %d %%. Schließ bald das Ladegerät an.
+The battery is almost empty (%d%%). Save your work and plug in the charger.
+= Der Akku ist fast leer (%d %%). Speichere deine Arbeit und schließ das Ladegerät an.
+Colibri %s is here. Update in Settings > General.
+= Colibri %s ist da. Aktualisieren in Einstellungen > Allgemein.
+“%s” needs the Linux add-on. Install “Linux Base” first.
+= „%s“ braucht die Linux-Erweiterung. Installiere zuerst „Linux Base“.
+“%s” was closed: %s
+= „%s“ wurde beendet: %s
+“%s” ran into a problem and was closed. Everything else keeps running.
+= „%s“ hatte ein Problem und wurde beendet. Alles andere läuft weiter.
+ended in the emergency console
+= in der Notfall-Konsole beendet
+accessed memory it does not own
+= hat auf fremden Speicher zugegriffen
+division by zero
+= Teilen durch null
+unknown instruction
+= unbekannter Befehl
+forbidden instruction
+= verbotener Befehl
+error
+= Fehler
+it was deleted
+= es wurde gelöscht
+its signal handler broke its stack
+= sein Signal-Handler hat seinen Stack kaputt gemacht
+it crashed the system -- ended by repair
+= es hat das System abstürzen lassen – bei der Reparatur beendet
+%s keeps crashing -- hold F8 for 5 seconds to repair it
+= %s stürzt immer wieder ab – halte F8 5 Sekunden lang, um es zu reparieren
+Open your game first, then Win+G
+= Öffne erst dein Spiel, dann Win+G
+%d notification came while you played
+= %d Mitteilung kam, während du gespielt hast
+%d notifications came while you played
+= %d Mitteilungen kamen, während du gespielt hast
+The game menu does not open: a part of Colibri is missing. Hold F8 for 5 seconds to repair it.
+= Das Spielmenü geht nicht auf: Ein Teil von Colibri fehlt. Halte F8 5 Sekunden lang, um es zu reparieren.
+%sHardware warning: the processor found an error in the %s. If this comes often, that part may be failing.
+= %sHardware-Warnung: Der Prozessor hat einen Fehler gefunden (%s). Kommt das oft, geht dieses Teil vielleicht kaputt.
+%sHardware warning: the processor fixed an error in the %s. If this comes often, that part may be failing.
+= %sHardware-Warnung: Der Prozessor hat einen Fehler behoben (%s). Kommt das oft, geht dieses Teil vielleicht kaputt.
+Hardware warning: the processor still remembers an error from before this start -- %s
+= Hardware-Warnung: Der Prozessor kennt noch einen Fehler von vor diesem Start – %s
+processor
+= Prozessor
+processor core
+= Prozessorkern
+processor cache
+= Prozessor-Cache
+processor fabric
+= Prozessor-Verbindungen
+memory (RAM)
+= Arbeitsspeicher (RAM)
+PCIe slot
+= PCIe-Steckplatz
+mainboard
+= Mainboard
+bus
+= Bus
+A report about the last crash was found and saved (%s).
+= Ein Bericht über den letzten Absturz wurde gefunden und gesichert (%s).
+The graphics card's driver got stuck and was stopped. Everything else keeps running.
+= Der Treiber der Grafikkarte hing und wurde gestoppt. Alles andere läuft weiter.
+
+# --- Installing and updating (shown by Setup and Settings) -------------------------------------------
+at least 2 GB
+= mindestens 2 GB
+copying Colibri failed
+= Colibri zu kopieren hat nicht geklappt
+could not leave the note on the stick
+= konnte die Notiz nicht auf dem Stick ablegen
+could not write the new part table
+= konnte die neue Partitionstabelle nicht schreiben
+formatting failed
+= Formatieren hat nicht geklappt
+the part table could not be read again
+= die Partitionstabelle ließ sich nicht wieder lesen
+the part table is full
+= die Partitionstabelle ist voll
+unknown choice
+= unbekannte Wahl
+writing the part table failed
+= die Partitionstabelle zu schreiben hat nicht geklappt
+%s could not be read from the stick
+= %s ließ sich nicht vom Stick lesen
+%s could not be written
+= %s ließ sich nicht schreiben
+%s does not answer
+= %s antwortet nicht
+%s is damaged on the stick
+= %s ist auf dem Stick beschädigt
+The list of files could not be read from the stick
+= Die Liste der Dateien ließ sich nicht vom Stick lesen
+There is not enough room on %s
+= Auf %s ist nicht genug Platz
+Your changes could not be saved first
+= Deine Änderungen ließen sich vorher nicht speichern
+Please do not switch off the PC or pull out the stick.
+= Bitte schalte den PC nicht aus und zieh den Stick nicht ab.

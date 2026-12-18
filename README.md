@@ -13,7 +13,7 @@ drives; "Replace ..." erases what is named there.
 ## What it can do
 
 - **Windows and desktop:** dock, menu bar, notifications, light and dark look, glass look
-- **Apps:** Files, Text Editor, Terminal, Settings, Calculator, Birdwatcher (programs and
+- **Apps:** Files, Preview (shows pictures, PDFs, 3D models, program code and almost any other file), Text Editor, Terminal, Settings, Calculator, Birdwatcher (programs and
   sensors), PlayBird (game menu) and a Browser of its own with HTML, CSS and some JavaScript
 - **More apps**, as separate downloads: PowerBird (slides), PageBird (text), CountBird (tables), SSH
   (other computers in a window, several at once) and Streamer (this PC's screen on a Mac, see below)

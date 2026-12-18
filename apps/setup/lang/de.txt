@@ -1,0 +1,400 @@
+# Setup -- German. The format: sdk/langtab.h
+
+Choose Your Language
+= Wähle deine Sprache
+↑↓ choose   Enter continue
+= ↑↓ wählen   Enter weiter
+
+# Welcome
+Welcome to Colibri
+= Willkommen bei Colibri
+Let's set up your PC. It only takes a minute.
+= Lass uns deinen PC einrichten. Es dauert nur eine Minute.
+Get Started
+= Los geht's
+
+# Account
+Your Account
+= Dein Konto
+This PC has a password already -- type it.
+= Dieser PC hat schon ein Passwort – gib es ein.
+One password for unlocking and for system changes.
+= Ein Passwort zum Entsperren und für Änderungen am System.
+Your name
+= Dein Name
+Password of this PC
+= Passwort dieses PCs
+Repeat Password
+= Passwort wiederholen
+The same again
+= Noch einmal dasselbe
+Not the same yet
+= Noch nicht gleich
+Please type your name.
+= Bitte gib deinen Namen ein.
+Type a password -- or press "No Password".
+= Gib ein Passwort ein – oder klicke auf „Kein Passwort“.
+The two passwords are not the same.
+= Die beiden Passwörter sind nicht gleich.
+Too short (at least 4)
+= Zu kurz (mindestens 4)
+Easy to guess -- you can still use it
+= Leicht zu erraten – du kannst es trotzdem nehmen
+Good
+= Gut
+Strong
+= Stark
+No Password
+= Kein Passwort
+Sure? Anyone can use this PC
+= Sicher? Jeder kann den PC benutzen
+
+# Look
+Choose Your Look
+= Wähle dein Aussehen
+Light
+= Hell
+Dark
+= Dunkel
+Glass
+= Glas
+Solid
+= Deckend
+←→ light/dark
+= ←→ hell/dunkel
+←→ light/dark   Space glass
+= ←→ hell/dunkel   Leertaste Glas
+
+# Internet
+Unknown maker
+= Unbekannter Hersteller
+Could not start joining.
+= Verbinden ließ sich nicht starten.
+Joining "%s" ...
+= Verbinde mit „%s“ …
+Could not join "%s". Wrong password?
+= Verbinden mit „%s“ hat nicht geklappt. Falsches Passwort?
+Connected by Wi-Fi -- address %s
+= Über WLAN verbunden – Adresse %s
+Connected by cable -- address %s
+= Über Kabel verbunden – Adresse %s
+Joined -- getting an address ...
+= Verbunden – hole eine Adresse …
+This takes a few seconds.
+= Das dauert ein paar Sekunden.
+Continue Offline
+= Ohne Internet weiter
+Password for "%s"
+= Passwort für „%s“
+Colibri remembers it and joins by itself next time.
+= Colibri merkt es sich und verbindet sich nächstes Mal von selbst.
+Wi-Fi password
+= WLAN-Passwort
+Join
+= Verbinden
+A Wi-Fi password has at least 8 characters.
+= Ein WLAN-Passwort hat mindestens 8 Zeichen.
+Looking for Wi-Fi networks ...
+= Suche WLAN-Netze …
+Choose your Wi-Fi network:
+= Wähle dein WLAN:
+Looking ...
+= Suche …
+No networks found yet.
+= Noch keine Netze gefunden.
+password
+= Passwort
+"%s" uses WPA3 only -- not possible yet.
+= „%s“ nutzt nur WPA3 – das geht noch nicht.
+Plug in a network cable, or go on without internet -- you can join a Wi-Fi network later in the menu at the top right.
+= Steck ein Netzwerkkabel ein oder mach ohne Internet weiter – mit einem WLAN verbinden kannst du dich später im Menü oben rechts.
+No network card found. You can go on without internet.
+= Keine Netzwerkkarte gefunden. Du kannst ohne Internet weitermachen.
+Wi-Fi
+= WLAN
+Ethernet (cable)
+= Ethernet (Kabel)
+
+# Where are you?
+Where Are You?
+= Wo bist du?
+Type your city
+= Gib deine Stadt ein
+Not in the list -- try a big city near you.
+= Nicht in der Liste – probier eine große Stadt in deiner Nähe.
+Getting the time from the internet ...
+= Hole die Uhrzeit aus dem Internet …
+exact time from the internet
+= genaue Uhrzeit aus dem Internet
+Right?
+= Stimmt das?
+Day
+= Tag
+Hour
+= Stunde
+Minute
+= Minute
+%s, %d %s %d
+= %s, %d. %s %d
+
+# Keyboard and mouse
+Type This Code
+= Tippe diesen Code
+So only your own keyboard can type on this PC.
+= Damit nur deine eigene Tastatur auf diesem PC tippen kann.
+Your keyboard
+= Deine Tastatur
+Not the code -- try again.
+= Nicht der Code – versuch es noch mal.
+Skip
+= Überspringen
+Type the 4 numbers first -- or Skip.
+= Tippe erst die 4 Ziffern – oder überspringe.
+Click the Dot
+= Klicke auf den Punkt
+So only your own mouse can click on this PC.
+= Damit nur deine eigene Maus auf diesem PC klicken kann.
+Your mouse
+= Deine Maus
+not checked
+= nicht geprüft
+Keyboard and Mouse
+= Tastatur und Maus
+Check new keyboards and mice
+= Neue Tastaturen und Mäuse prüfen
+needs your keyboard
+= braucht deine Tastatur
+On: a new keyboard or mouse must show the check first.
+= An: Eine neue Tastatur oder Maus muss sich erst ausweisen.
+Off: every keyboard and mouse works at once.
+= Aus: Jede Tastatur und Maus geht sofort.
+
+# Done
+All set, %s!
+= Alles fertig, %s!
+No password -- the screen does not lock.
+= Kein Passwort – der Bildschirm sperrt sich nicht.
+Lock the screen any time: Ctrl+Alt+L
+= Bildschirm jederzeit sperren: Strg+Alt+L
+Start Using Colibri
+= Colibri benutzen
+Hello, %s
+= Hallo, %s
+Hello
+= Hallo
+
+# Where should Colibri live?
+Where should Colibri live?
+= Wo soll Colibri wohnen?
+On the PC it starts faster. You can still keep it on the stick.
+= Auf dem PC startet es schneller. Du kannst es auch auf dem Stick lassen.
+Keep Colibri on this USB stick
+= Colibri auf diesem USB-Stick lassen
+Nothing on the PC changes.
+= Am PC ändert sich nichts.
+Make room in Windows first
+= Erst in Windows Platz machen
+Shows how. Colibri never shrinks Windows itself.
+= Zeigt, wie es geht. Colibri verkleinert Windows nie selbst.
+Update Colibri on %s
+= Colibri auf %s aktualisieren
+From %s to %s. Your files and settings stay.
+= Von %s auf %s. Deine Dateien und Einstellungen bleiben.
+To %s. Your account, files and settings stay.
+= Auf %s. Dein Konto, deine Dateien und Einstellungen bleiben.
+Replace Linux on %s (%s)
+= Linux auf %s ersetzen (%s)
+Windows stays as it is.
+= Windows bleibt, wie es ist.
+Replace Windows on %s (%s)
+= Windows auf %s ersetzen (%s)
+Windows and everything in it is erased.
+= Windows und alles darin wird gelöscht.
+Use free space on %s
+= Freien Platz auf %s nutzen
+Up to %s that no part uses -- you choose how much.
+= Bis zu %s, die kein Teil nutzt – du wählst, wie viel.
+Use the empty drive %s
+= Das leere Laufwerk %s nutzen
+%s, nothing on it yet -- you choose how much.
+= %s, noch nichts darauf – du wählst, wie viel.
+Erase and install?
+= Löschen und installieren?
+These parts are erased and become Colibri:
+= Diese Teile werden gelöscht und zu Colibri:
+Colibri gets %d GB
+= Colibri bekommt %d GB
+2 GB at least -- %d GB at most. The rest stays free.
+= Mindestens 2 GB – höchstens %d GB. Der Rest bleibt frei.
+No other part of the drive is touched.
+= Kein anderer Teil des Laufwerks wird angefasst.
+Erase and install
+= Löschen und installieren
+Are you sure?
+= Bist du sicher?
+This can not be undone.
+= Das lässt sich nicht rückgängig machen.
+After the next click you still have 10 seconds to stop it.
+= Nach dem nächsten Klick hast du noch 10 Sekunden, um es zu stoppen.
+Yes, erase it
+= Ja, löschen
+Starting ...
+= Geht los …
+Changed your mind? Cancel now.
+= Doch nicht? Jetzt abbrechen.
+Installing
+= Installiere
+Making Colibri's part ...
+= Lege den Teil für Colibri an …
+Preparing it ...
+= Bereite ihn vor …
+Copying Colibri ...
+= Kopiere Colibri …
+Adding it to the boot menu ...
+= Trage es ins Startmenü des PCs ein …
+Colibri is on the PC
+= Colibri ist auf dem PC
+Restart now and leave the stick in.
+= Starte jetzt neu und lass den Stick drin.
+Colibri then puts itself into the PC's boot menu and starts from the SSD.
+= Colibri trägt sich dann ins Startmenü des PCs ein und startet von der SSD.
+After that you can take the stick out.
+= Danach kannst du den Stick abziehen.
+If Windows starts instead: pick the stick once in the PC's boot menu.
+= Startet stattdessen Windows: Wähl einmal den Stick im Startmenü des PCs.
+That did not work
+= Das hat nicht geklappt
+Colibri still works from the stick.
+= Colibri läuft weiter vom Stick.
+Keep it on the stick
+= Auf dem Stick lassen
+It takes about a minute. Then the PC restarts.
+= Es dauert etwa eine Minute. Dann startet der PC neu.
+When the screen says "Done", pull out the stick.
+= Wenn auf dem Bildschirm „Fertig“ steht, zieh den Stick ab.
+Make room in Windows
+= In Windows Platz machen
+Windows does this safely itself. It takes a minute.
+= Windows macht das selbst und sicher. Es dauert eine Minute.
+1.  Start Windows.
+= 1.  Starte Windows.
+2.  Right-click the Start button, open "Disk Management".
+= 2.  Rechtsklick auf den Start-Knopf, öffne „Datenträgerverwaltung“.
+3.  Right-click drive C:, choose "Shrink Volume".
+= 3.  Rechtsklick auf Laufwerk C:, wähle „Volume verkleinern“.
+4.  Shrink it by at least 20 GB (20480 MB).
+= 4.  Verkleinere es um mindestens 20 GB (20480 MB).
+5.  Start Colibri from the stick again: it offers the free space.
+= 5.  Starte Colibri wieder vom Stick: Es bietet dir den freien Platz an.
+Keep it on the stick for now
+= Vorerst auf dem Stick lassen
+
+# Cities and countries (only those that differ in German)
+Munich
+= München
+Cologne
+= Köln
+Germany
+= Deutschland
+Vienna
+= Wien
+Austria
+= Österreich
+Zurich
+= Zürich
+Switzerland
+= Schweiz
+France
+= Frankreich
+Netherlands
+= Niederlande
+Brussels
+= Brüssel
+Belgium
+= Belgien
+Copenhagen
+= Kopenhagen
+Denmark
+= Dänemark
+Sweden
+= Schweden
+Norway
+= Norwegen
+Warsaw
+= Warschau
+Poland
+= Polen
+Prague
+= Prag
+Czechia
+= Tschechien
+Hungary
+= Ungarn
+Rome
+= Rom
+Italy
+= Italien
+Spain
+= Spanien
+United Kingdom
+= Vereinigtes Königreich
+Ireland
+= Irland
+Lisbon
+= Lissabon
+Athens
+= Athen
+Greece
+= Griechenland
+Finland
+= Finnland
+Kyiv
+= Kiew
+Bucharest
+= Bukarest
+Romania
+= Rumänien
+Turkey
+= Türkei
+Moscow
+= Moskau
+Russia
+= Russland
+South Africa
+= Südafrika
+Kenya
+= Kenia
+United Arab Emirates
+= Vereinigte Arabische Emirate
+Delhi
+= Delhi
+India
+= Indien
+Indonesia
+= Indonesien
+Singapore
+= Singapur
+Beijing
+= Peking
+Hong Kong
+= Hongkong
+Australia
+= Australien
+Seoul
+= Seoul
+South Korea
+= Südkorea
+Canada
+= Kanada
+Mexico City
+= Mexiko-Stadt
+Mexico
+= Mexiko
+Sao Paulo
+= São Paulo
+Brazil
+= Brasilien
+Argentina
+= Argentinien
+Iceland
+= Island

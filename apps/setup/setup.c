@@ -2,7 +2,7 @@
 
    The kernel runs only this app (no desktop, no taskbar) until it sets
    system.setup_done. Steps:
-     Welcome -> Where should Colibri live? (only from a stick: on the SSD or not)
+     Language (English or Deutsch: the rest follows at once) -> Welcome -> Where should Colibri live? (only from a stick: on the SSD or not)
      -> Your account (name + password) -> Look (light/dark, glass)
      -> Internet (cable or Wi-Fi) -> Where are you? (one city gives the time
      zone and summer time; the time comes from the internet, without it you
@@ -20,7 +20,7 @@
 #include <time.h>
 #include <strings.h>
 
-enum { S_WELCOME, S_DISK, S_ACCOUNT, S_LOOK, S_NET, S_PLACE, S_DEVICES, S_DONE, S_COUNT };
+enum { S_LANGUAGE, S_WELCOME, S_DISK, S_ACCOUNT, S_LOOK, S_NET, S_PLACE, S_DEVICES, S_DONE, S_COUNT };
 
 #define CARD_W 680
 #define CARD_H 500
@@ -75,6 +75,7 @@ static int time_tried;
 
 /* --- helpers ------------------------------------------------------------------------ */
 static void center_text(int y, const char *t, int font, CColor c) {
+    t = c_tr(t);
     c_text(&win, card_x + (CARD_W - c_text_width(t, font)) / 2, y, t, font, c);
 }
 
@@ -97,13 +98,13 @@ static int back_button(void) {
     return 0;
 }
 static int main_button(const char *label) {
-    int w = c_text_width(label, C_FONT_BOLD) + 48;
+    int w = c_text_width(c_tr(label), C_FONT_BOLD) + 48;
     if (w < 140) w = 140;
     if (c_button(&win, &ui, card_x + CARD_W - PAD - w, BTN_Y, w, 36, label, 1) || ui.key == K_ENTER) { ui.key = 0; return 1; }
     return 0;
 }
 static int side_button(const char *label, int right_of_main) {      /* left of the main button */
-    int w = c_text_width(label, C_FONT_BOLD) + 40;
+    int w = c_text_width(c_tr(label), C_FONT_BOLD) + 40;
     return c_button(&win, &ui, card_x + CARD_W - PAD - right_of_main - 12 - w, BTN_Y, w, 36, label, 0);
 }
 
@@ -206,11 +207,34 @@ static void clock_text(char *out, int max, long long utc_s, int c, int with_date
     static const char *months[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
     time_t t = (time_t)(utc_s + city_offset(c, utc_s) * 60);
     struct tm *tm = gmtime(&t);
-    if (with_date) snprintf(out, max, "%s, %d %s %d", days[tm->tm_wday], tm->tm_mday, months[tm->tm_mon], tm->tm_year + 1900);
+    if (with_date) snprintf(out, max, c_tr("%s, %d %s %d"), c_tr(days[tm->tm_wday]), tm->tm_mday, c_tr(months[tm->tm_mon]), tm->tm_year + 1900);
     else snprintf(out, max, "%d:%02d", tm->tm_hour, tm->tm_min);
 }
 
 /* --- steps -------------------------------------------------------------------------- */
+/* The language comes first: a click changes it at once, so the next pages are already in it */
+static void draw_language(void) {
+    int bird = c_font("Colibri", 72), y = card_y + 50, x = card_x + PAD + 120, w = CARD_W - 2 * PAD - 240, gy, now = c_language();
+    if (bird >= 0) c_text(&win, card_x + (CARD_W - c_text_width(C_CHAR_BIRD, bird)) / 2, y, C_CHAR_BIRD, bird, c_theme.accent);
+    center_text(y + 100, "Choose Your Language", C_FONT_LARGE, c_theme.text);
+    if (ui.key == K_UP || ui.key == K_DOWN) {           /* keys: up and down */
+        int to = now + (ui.key == K_DOWN ? 1 : -1);
+        ui.key = 0;
+        if (to >= 0 && to < C_LANG_COUNT) c_language_set(to);
+    }
+    gy = c_group(&win, x, y + 150, w, 0, C_LANG_COUNT);
+    for (int i = 0; i < C_LANG_COUNT; i++) {
+        int ry = gy + i * C_ROW_H, hover = c_ui_hover(&ui, x, ry, w, C_ROW_H);
+        if (i == now) c_round_rect(&win, x + 4, ry + 3, w - 8, C_ROW_H - 6, 9, c_theme.accent);
+        else if (hover) c_round_rect(&win, x + 4, ry + 3, w - 8, C_ROW_H - 6, 9, c_theme.surface2);
+        c_text(&win, x + 20, ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, c_language_name(i), i == now ? C_FONT_BOLD : C_FONT_NORMAL,
+               i == now ? c_theme.accent_text : c_theme.text);
+        if (hover && ui.clicked && i != now) c_language_set(i);
+    }
+    key_hint("\xe2\x86\x91\xe2\x86\x93 choose   Enter continue");
+    if (main_button("Continue")) next_step(S_WELCOME);
+}
+
 static void draw_welcome(void) {
     int bird = c_font("Colibri", 96), y = card_y + 70;
     if (bird >= 0) {
@@ -224,6 +248,7 @@ static void draw_welcome(void) {
         dk_offered = disk_load();
         next_step(dk_offered ? S_DISK : S_ACCOUNT);
     }
+    if (back_button()) next_step(S_LANGUAGE);
 }
 
 /* how hard to guess: 0 too short, 1 easy to guess, 2 okay, 3 strong */
@@ -259,13 +284,13 @@ static void strength_bar(int x, int y, int w) {
     if (!pw[0]) return;
     for (int i = 0; i < 4; i++)
         c_round_rect(&win, x + i * (seg + 6), y, seg, 5, 2, i <= st ? colors[st] : c_theme.line);
-    c_text(&win, x, y + 10, words[st], C_FONT_NORMAL, colors[st]);
+    c_text(&win, x, y + 10, c_tr(words[st]), C_FONT_NORMAL, colors[st]);
 }
 
 static int account_ok(int without_password) {
     int r;
     msg_warn = 0;
-    if (!name[0]) { snprintf(msg, sizeof(msg), "Please type your name."); ui.focus = 1; return 0; }
+    if (!name[0]) { snprintf(msg, sizeof(msg), "%s", c_tr("Please type your name.")); ui.focus = 1; return 0; }
     if (without_password) {
         c_pref_set_text("system.user_name", name);
         return 1;
@@ -274,14 +299,14 @@ static int account_ok(int without_password) {
     if (has_password) {
         r = c_sudo(pw, 0);
     } else {
-        if (!pw[0]) { snprintf(msg, sizeof(msg), "Type a password -- or press \"No Password\"."); ui.focus = 2; return 0; }
-        if (strlen(pw) < 4) { snprintf(msg, sizeof(msg), "At least 4 characters, please."); ui.focus = 2; return 0; }
-        if (strcmp(pw, pw2)) { snprintf(msg, sizeof(msg), "The two passwords are not the same."); pw2[0] = 0; ui.focus = 3; return 0; }
+        if (!pw[0]) { snprintf(msg, sizeof(msg), "%s", c_tr("Type a password -- or press \"No Password\".")); ui.focus = 2; return 0; }
+        if (strlen(pw) < 4) { snprintf(msg, sizeof(msg), "%s", c_tr("At least 4 characters, please.")); ui.focus = 2; return 0; }
+        if (strcmp(pw, pw2)) { snprintf(msg, sizeof(msg), "%s", c_tr("The two passwords are not the same.")); pw2[0] = 0; ui.focus = 3; return 0; }
         r = c_sudo(0, pw);
         if (r == 0) r = c_sudo(pw, 0);
     }
     if (r != 0) {
-        snprintf(msg, sizeof(msg), "%s", c_sudo_text(r < 0 ? r : -C_EPERM));
+        snprintf(msg, sizeof(msg), "%s", c_tr(c_sudo_text(r < 0 ? r : -C_EPERM)));
         if (r != -C_EAGAIN) { pw[0] = 0; ui.focus = 2; }     /* (too soon: keep what was typed) */
         return 0;
     }
@@ -297,18 +322,18 @@ static void draw_account(void) {
     center_text(y + 40, has_password ? "This PC has a password already -- type it."
                                      : "One password for unlocking and for system changes.", C_FONT_NORMAL, c_theme.text_dim);
     y += 84;
-    c_text(&win, x, y, "Name", C_FONT_BOLD, c_theme.text);
+    c_text(&win, x, y, c_tr("Name"), C_FONT_BOLD, c_theme.text);
     enter |= c_textfield(&win, &ui, 1, x, y + 24, w, name, sizeof(name), "Your name");
     y += 76;
-    c_text(&win, x, y, "Password", C_FONT_BOLD, c_theme.text);
+    c_text(&win, x, y, c_tr("Password"), C_FONT_BOLD, c_theme.text);
     enter |= c_password_field(&win, &ui, 2, x, y + 24, w, pw, sizeof(pw), has_password ? "Password of this PC" : "Password");
     if (!has_password) {
         strength_bar(x, y + 66, w);
         y += 100;
-        c_text(&win, x, y, "Repeat Password", C_FONT_BOLD, c_theme.text);
+        c_text(&win, x, y, c_tr("Repeat Password"), C_FONT_BOLD, c_theme.text);
         enter |= c_password_field(&win, &ui, 3, x, y + 24, w, pw2, sizeof(pw2), "The same again");
         if (pw2[0] && strcmp(pw, pw2) && strlen(pw2) >= strlen(pw))
-            c_text(&win, x, y + 66, "Not the same yet", C_FONT_NORMAL, C_COLOR_WARN);
+            c_text(&win, x, y + 66, c_tr("Not the same yet"), C_FONT_NORMAL, C_COLOR_WARN);
     }
     if (msg[0]) center_text(card_y + CARD_H - 112, msg, C_FONT_BOLD, msg_warn ? C_COLOR_WARN : C_COLOR_BAD);
     if (pw[0] || pw2[0]) no_pw_asked = 0;
@@ -330,20 +355,18 @@ static void draw_account(void) {
 /* Where are you? One city gives time zone, summer time and with that the
    clock. Typing filters the list. The time comes from the internet; without
    internet you set the clock once with - and +. */
-static int city_matches(int c) {
-    const char *f = city_find;
-    if (!*f) return 1;
-    for (const char *t = cities[c].city; *t; t++) {             /* the city or the country contains it */
-        int k = 0;
-        while (f[k] && lower(t[k]) == lower(f[k])) k++;
-        if (!f[k]) return 1;
-    }
-    for (const char *t = cities[c].country; *t; t++) {
+static int contains(const char *t, const char *f) {
+    for (; *t; t++) {
         int k = 0;
         while (f[k] && lower(t[k]) == lower(f[k])) k++;
         if (!f[k]) return 1;
     }
     return 0;
+}
+static int city_matches(int c) {                                /* the city or the country contains it, in English or as shown */
+    const char *f = city_find;
+    return !*f || contains(cities[c].city, f) || contains(cities[c].country, f) ||
+           contains(c_tr(cities[c].city), f) || contains(c_tr(cities[c].country), f);
 }
 
 static void place_enter(void) {
@@ -389,7 +412,7 @@ static void draw_place(void) {
     if (city_scroll > shown * row - list_h + 8) city_scroll = shown * row - list_h + 8;
     if (city_scroll < 0) city_scroll = 0;
     c_clip(&win, x, list_y + 4, w, list_h - 8);
-    if (!shown) c_text(&win, x + 16, list_y + 12, "Not in the list -- try a big city near you.", C_FONT_NORMAL, c_theme.text_dim);
+    if (!shown) c_text(&win, x + 16, list_y + 12, c_tr("Not in the list -- try a big city near you."), C_FONT_NORMAL, c_theme.text_dim);
     for (i = 0, shown = 0; i < CITIES; i++) {
         int ry, hover;
         if (!city_matches(i)) continue;
@@ -406,7 +429,7 @@ static void draw_place(void) {
             c_round_rect(&win, x + 4, ry, w - 8, row, 7, (c_theme.accent & 0x00FFFFFF) | 0x22000000);
             c_round_outline(&win, x + 4, ry, w - 8, row, 7, c_theme.accent);
         }
-        snprintf(t, sizeof(t), "%s, %s", cities[i].city, cities[i].country);
+        snprintf(t, sizeof(t), "%s, %s", c_tr(cities[i].city), c_tr(cities[i].country));
         c_text(&win, x + 32, ry + 6, t, i == city ? C_FONT_BOLD : C_FONT_NORMAL, i == city ? c_theme.accent_text : c_theme.text);
         clock_text(d, sizeof(d), now, i, 0);           /* its time right now: you see at once if it fits */
         c_text(&win, x + w - 16 - c_text_width(d, C_FONT_NORMAL), ry + 6, d, C_FONT_NORMAL, i == city ? c_theme.accent_text : c_theme.text_dim);
@@ -429,16 +452,16 @@ static void draw_place(void) {
     if (time_source == 1) {
         c_text(&win, x + 4, y, t, C_FONT_TITLE, c_theme.text);
         c_text(&win, x + 16 + c_text_width(t, C_FONT_TITLE), y + 6, d, C_FONT_BOLD, c_theme.text);
-        c_text(&win, x + 16 + c_text_width(t, C_FONT_TITLE), y + 28, "exact time from the internet", C_FONT_NORMAL, C_COLOR_GOOD);
+        c_text(&win, x + 16 + c_text_width(t, C_FONT_TITLE), y + 28, c_tr("exact time from the internet"), C_FONT_NORMAL, C_COLOR_GOOD);
     } else {                                            /* no internet: set the clock once, right here */
         static const struct { const char *label; long long step; } st[] = {{"Day", 86400}, {"Hour", 3600}, {"Minute", 60}};
         int sx = x + w - 3 * 112;
         c_text(&win, x + 4, y, t, C_FONT_TITLE, c_theme.text);
         c_text(&win, x + 4, y + 50, d, C_FONT_NORMAL, c_theme.text_dim);
-        c_text(&win, x + 16 + c_text_width(t, C_FONT_TITLE), y + 14, "Right?", C_FONT_BOLD, c_theme.text);
+        c_text(&win, x + 16 + c_text_width(t, C_FONT_TITLE), y + 14, c_tr("Right?"), C_FONT_BOLD, c_theme.text);
         for (i = 0; i < 3; i++) {
             int bx = sx + i * 112;
-            c_text(&win, bx + (100 - c_text_width(st[i].label, C_FONT_NORMAL)) / 2, y - 2, st[i].label, C_FONT_NORMAL, c_theme.text_dim);
+            c_text(&win, bx + (100 - c_text_width(c_tr(st[i].label), C_FONT_NORMAL)) / 2, y - 2, c_tr(st[i].label), C_FONT_NORMAL, c_theme.text_dim);
             if (c_button(&win, &ui, bx, y + 20, 46, 32, "-", 0)) { fix -= st[i].step; time_source = 2; }
             if (c_button(&win, &ui, bx + 54, y + 20, 46, 32, "+", 0)) { fix += st[i].step; time_source = 2; }
         }
@@ -500,14 +523,14 @@ static void draw_look(void) {
         int cw = 200, ch = 112, cx = card_x + CARD_W / 2 - cw - 16 + i * (cw + 32), on = i == dark;
         if (on) c_round_rect(&win, cx - 4, y - 4, cw + 8, ch + 8, 16, c_theme.accent);
         look_preview(cx, y, cw, ch, i, glass, (CColor)accent | 0xFF000000u);
-        c_text(&win, cx + (cw - c_text_width(i ? "Dark" : "Light", C_FONT_BOLD)) / 2, y + ch + 10, i ? "Dark" : "Light", C_FONT_BOLD, c_theme.text);
+        c_text(&win, cx + (cw - c_text_width(c_tr(i ? "Dark" : "Light"), C_FONT_BOLD)) / 2, y + ch + 10, c_tr(i ? "Dark" : "Light"), C_FONT_BOLD, c_theme.text);
         if (c_ui_hover(&ui, cx, y, cw, ch) && ui.clicked && !on) c_pref_set_int("system.dark", C_PREF_BOOL, i);
     }
     y += 172;
     if (!c_setting(SET_GLASS_LOCKED)) {     /* a PC too slow for glass does not get the choice */
         for (i = 0; i < 2; i++) {           /* glass: the wallpaper shines through the windows / solid windows */
             int cw = 150, ch = 84, cx = card_x + CARD_W / 2 - cw - 16 + i * (cw + 32), on = (i == 0) == (glass != 0);
-            const char *label = i ? "Solid" : "Glass";
+            const char *label = c_tr(i ? "Solid" : "Glass");
             if (on) c_round_rect(&win, cx - 4, y - 4, cw + 8, ch + 8, 14, c_theme.accent);
             look_preview(cx, y, cw, ch, dark, i == 0, (CColor)accent | 0xFF000000u);
             c_text(&win, cx + (cw - c_text_width(label, C_FONT_BOLD)) / 2, y + ch + 8, label, C_FONT_BOLD, c_theme.text);
@@ -527,7 +550,7 @@ static const char *card_maker(const CNetCard *c) {
     if (n < 0) n = c_hardware(hw, 64);              /* (once: drawn every frame) */
     for (int i = 0; i < n; i++)
         if (hw[i].vendor == c->vendor && hw[i].device == c->device && hw[i].maker[0]) return hw[i].maker;
-    return "Unknown maker";
+    return c_tr("Unknown maker");
 }
 
 static int again;                       /* something changed while drawing: draw once more */
@@ -540,8 +563,8 @@ static char net_pw[64], net_msg[96], net_name[33];
 static uint64_t net_join_at;
 
 static void net_join(void) {
-    if (c_wifi_join(net_name, net_pw) < 0) snprintf(net_msg, sizeof(net_msg), "Could not start joining.");
-    else { snprintf(net_msg, sizeof(net_msg), "Joining \"%s\" ...", net_name); net_join_at = c_millis(); }
+    if (c_wifi_join(net_name, net_pw) < 0) snprintf(net_msg, sizeof(net_msg), "%s", c_tr("Could not start joining."));
+    else { snprintf(net_msg, sizeof(net_msg), c_tr("Joining \"%s\" ..."), net_name); net_join_at = c_millis(); }
     memset(net_pw, 0, sizeof(net_pw));
 }
 
@@ -557,7 +580,7 @@ static void draw_net(void) {
     for (i = 0; i < n; i++) if (cards[i].wireless) any_wifi = 1;
     online = ni.state == 3;
     if (net_join_at && ws.state != 4 && c_millis() - net_join_at > 25000) {      /* it did not work */
-        snprintf(net_msg, sizeof(net_msg), "Could not join \"%s\". Wrong password?", net_name);
+        snprintf(net_msg, sizeof(net_msg), c_tr("Could not join \"%s\". Wrong password?"), net_name);
         net_join_at = 0;
         net_phase = 1;
         ui.focus = 7;
@@ -567,7 +590,7 @@ static void draw_net(void) {
 
     if (online) {                                       /* done: a green tick */
         int cx = card_x + CARD_W / 2;
-        snprintf(line, sizeof(line), "Connected %s -- address %s", ni.wifi ? "by Wi-Fi" : "by cable", c_ip_text(ni.ip));
+        snprintf(line, sizeof(line), c_tr(ni.wifi ? "Connected by Wi-Fi -- address %s" : "Connected by cable -- address %s"), c_ip_text(ni.ip));
         c_circle(&win, cx, y + 50, 30, C_COLOR_GOOD);
         for (int k = -1; k <= 1; k++) {
             c_line(&win, cx - 12, y + 50 + k, cx - 3, y + 59 + k, C_RGB(255, 255, 255));
@@ -583,13 +606,13 @@ static void draw_net(void) {
         if (c_button(&win, &ui, bx - 190, by, 190, 36, "Continue Offline", 0)) { net_join_at = 0; next_step(S_PLACE); return; }
     } else if (net_phase == 1) {                        /* step 2: the password */
         int enter;
-        snprintf(line, sizeof(line), "Password for \"%s\"", net_name);
+        snprintf(line, sizeof(line), c_tr("Password for \"%s\""), net_name);
         center_text(y + 10, line, C_FONT_BOLD, c_theme.text);
         center_text(y + 36, "Colibri remembers it and joins by itself next time.", C_FONT_NORMAL, c_theme.text_dim);
         enter = c_password_field(&win, &ui, 7, x + 80, y + 76, w - 160, net_pw, sizeof(net_pw), "Wi-Fi password");
         if (net_msg[0]) center_text(y + 130, net_msg, C_FONT_BOLD, C_COLOR_BAD);
         if (c_button(&win, &ui, bx - 120, by, 120, 36, "Join", 1) || enter) {
-            if (strlen(net_pw) < 8) { snprintf(net_msg, sizeof(net_msg), "A Wi-Fi password has at least 8 characters."); again = 1; }
+            if (strlen(net_pw) < 8) { snprintf(net_msg, sizeof(net_msg), "%s", c_tr("A Wi-Fi password has at least 8 characters.")); again = 1; }
             else { net_msg[0] = 0; net_join(); again = 1; }
         }
         if (c_button(&win, &ui, bx - 120 - 12 - 190, by, 190, 36, "Continue Offline", 0)) { next_step(S_PLACE); return; }
@@ -606,7 +629,7 @@ static void draw_net(void) {
             c_wifi(1, t, sizeof(t));
         }
         net_count = c_wifi_networks(nets, 6);
-        c_text(&win, x + 4, y, "Choose your Wi-Fi network:", C_FONT_NORMAL, c_theme.text_dim);
+        c_text(&win, x + 4, y, c_tr("Choose your Wi-Fi network:"), C_FONT_NORMAL, c_theme.text_dim);
         y += 26;
         if (!net_count) center_text(y + 20, ws.state == 2 ? "Looking ..." : "No networks found yet.", C_FONT_NORMAL, c_theme.text_dim);
         else {
@@ -621,7 +644,7 @@ static void draw_net(void) {
                 c_draw_wifi(&win, x + 16, ry + 12, 20, nets[i].signal >= 66 ? 3 : nets[i].signal >= 40 ? 2 : 1, fg,
                             picked ? C_RGBA(255, 255, 255, 100) : c_theme.line);
                 c_text(&win, x + 48, ry + 12, nets[i].ssid, C_FONT_NORMAL, fg);
-                if (nets[i].secure) c_text(&win, x + w - 16 - c_text_width("password", C_FONT_NORMAL), ry + 12, "password", C_FONT_NORMAL,
+                if (nets[i].secure) c_text(&win, x + w - 16 - c_text_width(c_tr("password"), C_FONT_NORMAL), ry + 12, c_tr("password"), C_FONT_NORMAL,
                                            picked ? fg : c_theme.text_dim);
                 if (hover && ui.clicked) {
                     net_pick = i;
@@ -635,7 +658,7 @@ static void draw_net(void) {
             int secure = 1;
             ui.key = 0;
             for (i = 0; i < net_count; i++) if (!strcmp(nets[i].ssid, net_name)) secure = nets[i].secure;
-            if (secure == 2) snprintf(net_msg, sizeof(net_msg), "\"%s\" uses WPA3 only -- not possible yet.", net_name);
+            if (secure == 2) snprintf(net_msg, sizeof(net_msg), c_tr("\"%s\" uses WPA3 only -- not possible yet."), net_name);
             else if (secure) { net_phase = 1; memset(net_pw, 0, sizeof(net_pw)); ui.focus = 7; again = 1; }
             else { net_pw[0] = 0; net_join(); again = 1; }
             return;
@@ -645,14 +668,14 @@ static void draw_net(void) {
             || (ui.key == K_ENTER && net_pick < 0)) { ui.key = 0; next_step(S_PLACE); return; }
     } else {                                            /* no Wi-Fi: a cable, or later */
         y += c_text_wrap(&win, x + 20, y, w - 40,
-                         n ? "Plug in a network cable, or go on without internet -- you can join a Wi-Fi network later "
-                             "in the menu at the top right." : "No network card found. You can go on without internet.",
+                         c_tr(n ? "Plug in a network cable, or go on without internet -- you can join a Wi-Fi network later "
+                             "in the menu at the top right." : "No network card found. You can go on without internet."),
                          C_FONT_NORMAL, c_theme.text_dim) + 20;
         if (n) {
             gy = c_group(&win, x, y, w, 0, n > 3 ? 3 : n);
             for (i = 0; i < n && i < 3; i++) {
                 char id[32];
-                snprintf(line, sizeof(line), "%s %s", card_maker(&cards[i]), cards[i].wireless ? "Wi-Fi" : "Ethernet (cable)");
+                snprintf(line, sizeof(line), "%s %s", card_maker(&cards[i]), c_tr(cards[i].wireless ? "Wi-Fi" : "Ethernet (cable)"));
                 snprintf(id, sizeof(id), "%04x:%04x", cards[i].vendor, cards[i].device);
                 c_group_row(&win, x, gy + i * C_ROW_H, w, i, line, id);
             }
@@ -703,11 +726,11 @@ static void draw_devices(void) {
         n = (int)strlen(dev_typed);
         if (n == 4) {                                   /* all four there: check at once, no Enter needed */
             if (!strcmp(dev_typed, dev_code)) {
-                if (c_devices(1, dev_kbd, sizeof(dev_kbd)) < 0) snprintf(dev_kbd, sizeof(dev_kbd), "Your keyboard");
+                if (c_devices(1, dev_kbd, sizeof(dev_kbd)) < 0) snprintf(dev_kbd, sizeof(dev_kbd), "%s", c_tr("Your keyboard"));
                 kbd_ok = 1; dev_phase = 1; again = 1; msg[0] = 0;
                 return;
             }
-            snprintf(msg, sizeof(msg), "Not the code -- try again.");
+            snprintf(msg, sizeof(msg), "%s", c_tr("Not the code -- try again."));
             dev_typed[0] = 0; n = 0;
         }
         draw_keyboard_picture(card_x + CARD_W / 2, y + 86);
@@ -726,9 +749,9 @@ static void draw_devices(void) {
             if (d[0]) c_text(&win, bx + (40 - c_text_width(d, C_FONT_LARGE)) / 2, by + 10, d, C_FONT_LARGE, c_theme.text);
         }
         if (msg[0]) center_text(y + 318, msg, C_FONT_BOLD, C_COLOR_BAD);
-        if (side_button("Skip", 140)) { snprintf(dev_kbd, sizeof(dev_kbd), "not checked"); kbd_ok = 0; dev_phase = 1; dev_typed[0] = 0; msg[0] = 0; again = 1; return; }
+        if (side_button("Skip", 140)) { snprintf(dev_kbd, sizeof(dev_kbd), "%s", c_tr("not checked")); kbd_ok = 0; dev_phase = 1; dev_typed[0] = 0; msg[0] = 0; again = 1; return; }
         if (c_button(&win, &ui, card_x + CARD_W - PAD - 140, BTN_Y, 140, 36, "Continue", 1))
-            snprintf(msg, sizeof(msg), "Type the 4 numbers first -- or Skip.");
+            snprintf(msg, sizeof(msg), "%s", c_tr("Type the 4 numbers first -- or Skip."));
         if (back_button()) { dev_typed[0] = 0; dev_code[0] = 0; msg[0] = 0; next_step(S_PLACE); }
     } else if (dev_phase == 1) {
         int cx = card_x + CARD_W / 2, cy = y + 190, pulse = (int)(c_millis() / 60 % 20), hover = c_ui_hover(&ui, cx - 40, cy - 40, 80, 80);
@@ -737,13 +760,13 @@ static void draw_devices(void) {
         c_circle(&win, cx, cy, 26 + (pulse < 10 ? pulse : 20 - pulse) * 2, C_RGBA(0, 0, 0, 0) | (c_theme.accent & 0xFFFFFF) | 0x38000000u);   /* breathing ring */
         c_circle(&win, cx, cy, hover ? 22 : 18, c_theme.accent);
         if (hover && ui.clicked) {
-            if (c_devices(2, dev_mouse, sizeof(dev_mouse)) < 0) snprintf(dev_mouse, sizeof(dev_mouse), "Your mouse");
+            if (c_devices(2, dev_mouse, sizeof(dev_mouse)) < 0) snprintf(dev_mouse, sizeof(dev_mouse), "%s", c_tr("Your mouse"));
             mouse_ok = 1; dev_phase = 2; again = 1;
             return;
         }
-        if (side_button("Skip", 140)) { snprintf(dev_mouse, sizeof(dev_mouse), "not checked"); mouse_ok = 0; dev_phase = 2; again = 1; return; }
+        if (side_button("Skip", 140)) { snprintf(dev_mouse, sizeof(dev_mouse), "%s", c_tr("not checked")); mouse_ok = 0; dev_phase = 2; again = 1; return; }
         if (c_button(&win, &ui, card_x + CARD_W - PAD - 140, BTN_Y, 140, 36, "Continue", 1) || ui.key == K_ENTER) {
-            ui.key = 0; snprintf(dev_mouse, sizeof(dev_mouse), "not checked"); mouse_ok = 0; dev_phase = 2; again = 1; return;
+            ui.key = 0; snprintf(dev_mouse, sizeof(dev_mouse), "%s", c_tr("not checked")); mouse_ok = 0; dev_phase = 2; again = 1; return;
         }
         if (back_button()) { dev_phase = 0; dev_typed[0] = 0; dev_code[0] = 0; again = 1; }
     } else {
@@ -756,9 +779,9 @@ static void draw_devices(void) {
         c_group_row(&win, x, gy + C_ROW_H, w, 1, "Mouse", dev_mouse);
         c_group_row(&win, x, gy + 2 * C_ROW_H, w, 2, "Check new keyboards and mice", 0);
         if (kbd_ok) c_switch(&win, &ui, x + w - 16 - 52, gy + 2 * C_ROW_H + (C_ROW_H - 30) / 2, &dev_check_on);
-        else c_text(&win, x + w - 16 - c_text_width("needs your keyboard", C_FONT_NORMAL), gy + 2 * C_ROW_H + 13, "needs your keyboard", C_FONT_NORMAL, c_theme.text_dim);
-        snprintf(t, sizeof(t), dev_check_on ? "On: a new keyboard or mouse must show the check first."
-                                             : "Off: every keyboard and mouse works at once.");
+        else c_text(&win, x + w - 16 - c_text_width(c_tr("needs your keyboard"), C_FONT_NORMAL), gy + 2 * C_ROW_H + 13, c_tr("needs your keyboard"), C_FONT_NORMAL, c_theme.text_dim);
+        snprintf(t, sizeof(t), "%s", c_tr(dev_check_on ? "On: a new keyboard or mouse must show the check first."
+                                                       : "Off: every keyboard and mouse works at once."));
         center_text(gy + 3 * C_ROW_H + 18, t, C_FONT_NORMAL, c_theme.text_dim);
         if (main_button("Continue")) {
             char t2[8];
@@ -778,7 +801,7 @@ static void draw_done(void) {
         c_line(&win, cx - 18, y + 40 + k, cx - 6, y + 52 + k, C_RGB(255, 255, 255));
         c_line(&win, cx - 6, y + 52 + k, cx + 18, y + 28 + k, C_RGB(255, 255, 255));
     }
-    snprintf(t, sizeof(t), "All set, %s!", name);
+    snprintf(t, sizeof(t), c_tr("All set, %s!"), name);
     center_text(y + 110, t, C_FONT_TITLE, c_theme.text);
     center_text(y + 176, c_sudo(0, 0) == 1 ? "No password -- the screen does not lock."
                                            : "Lock the screen any time: Ctrl+Alt+L", C_FONT_NORMAL, c_theme.text_dim);
@@ -796,7 +819,7 @@ static void finale(void) {
     uint64_t start = c_millis();
     int bird = c_font("Colibri", 140), sc = win.pw / (win.w ? win.w : 1);
     char hello[64];
-    snprintf(hello, sizeof(hello), name[0] ? "Hello, %s" : "Hello", name);
+    snprintf(hello, sizeof(hello), c_tr(name[0] ? "Hello, %s" : "Hello"), name);
     if (sc < 1) sc = 1;
     for (;;) {
         float t = (c_millis() - start) / 1000.0f, a, b, fade;
@@ -894,33 +917,33 @@ static int disk_row(int y, int picked, const char *head, const char *sub) {
     else if (hover) c_round_rect(&win, x, y, w, h, 12, c_theme.surface2);
     c_circle(&win, x + 22, y + h / 2, 8, picked ? c_theme.accent : c_theme.line);
     if (!picked) c_circle(&win, x + 22, y + h / 2, 6, c_theme.dark ? C_RGB(36, 38, 46) : C_RGB(250, 250, 252));
-    c_text(&win, x + 44, y + 9, head, C_FONT_BOLD, c_theme.text);
-    c_text(&win, x + 44, y + 31, sub, C_FONT_NORMAL, c_theme.text_dim);
+    c_text(&win, x + 44, y + 9, c_tr(head), C_FONT_BOLD, c_theme.text);
+    c_text(&win, x + 44, y + 31, c_tr(sub), C_FONT_NORMAL, c_theme.text_dim);
     return ui.clicked && hover;
 }
 
 static void disk_head(int i, char *head, int hmax, char *sub, int smax) {
     char size[24];
     if (!strcmp(dk[i].kind, "update")) {
-        snprintf(head, hmax, "Update Colibri on %s", dk[i].drive_name);
-        if (dk_update.old_version[0]) snprintf(sub, smax, "From %s to %s. Your files and settings stay.", dk_update.old_version, dk_update.new_version);
-        else snprintf(sub, smax, "To %s. Your account, files and settings stay.", dk_update.new_version);
+        snprintf(head, hmax, c_tr("Update Colibri on %s"), dk[i].drive_name);
+        if (dk_update.old_version[0]) snprintf(sub, smax, c_tr("From %s to %s. Your files and settings stay."), dk_update.old_version, dk_update.new_version);
+        else snprintf(sub, smax, c_tr("To %s. Your account, files and settings stay."), dk_update.new_version);
         return;
     }
     if (dk[i].mb >= 10240) snprintf(size, sizeof(size), "%lld GB", dk[i].mb / 1024);
-    else snprintf(size, sizeof(size), "%.1f GB", dk[i].mb / 1024.0);
+    else snprintf(size, sizeof(size), "%lld%c%lld GB", dk[i].mb / 1024, c_decimal_point(), dk[i].mb % 1024 * 10 / 1024);
     if (!strcmp(dk[i].kind, "linux")) {
-        snprintf(head, hmax, "Replace Linux on %s (%s)", dk[i].drive_name, size);
-        snprintf(sub, smax, "Windows stays as it is.");
+        snprintf(head, hmax, c_tr("Replace Linux on %s (%s)"), dk[i].drive_name, size);
+        snprintf(sub, smax, "%s", c_tr("Windows stays as it is."));
     } else if (!strcmp(dk[i].kind, "windows")) {
-        snprintf(head, hmax, "Replace Windows on %s (%s)", dk[i].drive_name, size);
-        snprintf(sub, smax, "Windows and everything in it is erased.");
+        snprintf(head, hmax, c_tr("Replace Windows on %s (%s)"), dk[i].drive_name, size);
+        snprintf(sub, smax, "%s", c_tr("Windows and everything in it is erased."));
     } else if (!strcmp(dk[i].kind, "free")) {
-        snprintf(head, hmax, "Use free space on %s", dk[i].drive_name);
-        snprintf(sub, smax, "Up to %s that no part uses -- you choose how much.", size);
+        snprintf(head, hmax, c_tr("Use free space on %s"), dk[i].drive_name);
+        snprintf(sub, smax, c_tr("Up to %s that no part uses -- you choose how much."), size);
     } else {
-        snprintf(head, hmax, "Use the empty drive %s", dk[i].drive_name);
-        snprintf(sub, smax, "%s, nothing on it yet -- you choose how much.", size);
+        snprintf(head, hmax, c_tr("Use the empty drive %s"), dk[i].drive_name);
+        snprintf(sub, smax, c_tr("%s, nothing on it yet -- you choose how much."), size);
     }
 }
 
@@ -963,18 +986,18 @@ static void disk_confirm(void) {
     disk_head(dk_pick, head, sizeof(head), sub, sizeof(sub));
     disk_title("Erase and install?", head);
     if (!strcmp(dk[dk_pick].kind, "linux") || !strcmp(dk[dk_pick].kind, "windows")) {
-        c_text(&win, x, y, "These parts are erased and become Colibri:", C_FONT_BOLD, c_theme.text);
+        c_text(&win, x, y, c_tr("These parts are erased and become Colibri:"), C_FONT_BOLD, c_theme.text);
         y += 26 + c_text_wrap(&win, x, y + 26, w, dk[dk_pick].parts, C_FONT_NORMAL, C_COLOR_BAD);
         c_text(&win, x, y + 14, sub, C_FONT_NORMAL, c_theme.text_dim);
     } else {
-        snprintf(line, sizeof(line), "Colibri gets %d GB", dk_gb);
+        snprintf(line, sizeof(line), c_tr("Colibri gets %d GB"), dk_gb);
         c_text(&win, x, y, line, C_FONT_BOLD, c_theme.text);
         if (dk_gb_max > 2) c_slider(&win, &ui, x + 10, y + 40, w - 20, &dk_gb, 2, dk_gb_max);
         if (ui.key == K_LEFT && dk_gb > 2) { dk_gb--; ui.key = 0; }
         if (ui.key == K_RIGHT && dk_gb < dk_gb_max) { dk_gb++; ui.key = 0; }
-        snprintf(line, sizeof(line), "2 GB at least -- %d GB at most. The rest stays free.", dk_gb_max);
+        snprintf(line, sizeof(line), c_tr("2 GB at least -- %d GB at most. The rest stays free."), dk_gb_max);
         c_text(&win, x, y + 84, line, C_FONT_NORMAL, c_theme.text_dim);
-        c_text(&win, x, y + 110, "No other part of the drive is touched.", C_FONT_NORMAL, c_theme.text_dim);
+        c_text(&win, x, y + 110, c_tr("No other part of the drive is touched."), C_FONT_NORMAL, c_theme.text_dim);
     }
     if (back_button()) { dk_phase = DK_CHOOSE; again = 1; }
     if (main_button("Erase and install")) { dk_phase = DK_SURE; again = 1; }
@@ -1065,7 +1088,7 @@ static void disk_help(void) {
         "4.  Shrink it by at least 20 GB (20480 MB).",
         "5.  Start Colibri from the stick again: it offers the free space.", 0};
     disk_title("Make room in Windows", "Windows does this safely itself. It takes a minute.");
-    for (int i = 0; lines[i]; i++) c_text(&win, card_x + PAD + 20, card_y + 130 + 32 * i, lines[i], C_FONT_NORMAL, c_theme.text);
+    for (int i = 0; lines[i]; i++) c_text(&win, card_x + PAD + 20, card_y + 130 + 32 * i, c_tr(lines[i]), C_FONT_NORMAL, c_theme.text);
     if (back_button()) { dk_phase = DK_CHOOSE; again = 1; }
     if (main_button("Keep it on the stick for now")) next_step(S_ACCOUNT);
 }
@@ -1105,6 +1128,7 @@ static void draw(void) {
     c_round_rect(&win, card_x - 2, card_y + 6, CARD_W + 4, CARD_H + 4, 22, C_RGBA(0, 0, 0, 50));     /* shadow */
     c_round_rect(&win, card_x, card_y, CARD_W, CARD_H, 20, c_theme.dark ? C_RGBA(36, 38, 46, 245) : C_RGBA(250, 250, 252, 245));
     switch (step) {
+    case S_LANGUAGE: draw_language(); break;
     case S_WELCOME: draw_welcome(); break;
     case S_DISK: draw_disk(); break;
     case S_ACCOUNT: draw_account(); break;

@@ -14,6 +14,38 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.6.0.0 — 18.12.2026
+
+Große Änderung: Vorschau, Deutsch, und alle Befehle gehen auch über SSH.
+
+- Neue App **Vorschau**: Sie öffnet fast jede Datei. Bilder, PDFs, 3D-Modelle
+  (drehen und zoomen), Text und Code in Farbe (auch zum Bearbeiten), Markdown,
+  Tabellen (CSV), Schriften, SVG-Zeichnungen, Word, Excel und PowerPoint als
+  Text, und Infos zu Ton- und Filmdateien. ZIP- und TAR-Dateien werden beim
+  Öffnen entpackt. In Dateien zeigt die Leertaste schnell, was drin ist.
+- **Standard-Apps:** Unter Einstellungen → Default Apps wählst du, welche App
+  welche Art von Datei öffnet.
+- **Deutsch:** Beim ersten Start fragt Colibri nach der Sprache, umschalten
+  geht mit `language`. Das System ist auf Deutsch, die Apps folgen nach und nach.
+- **Bildschirm aufnehmen:** Eine App fragt jetzt in einem kleinen Fenster, ob
+  sie den Bildschirm sehen darf. Die Leiste unten bleibt dabei stehen. Ein Klick
+  auf das rote Zeichen oben zeigt, was die App sieht, oder beendet es.
+- **Mitteilungen** zeigen den ganzen Text, haben ein × zum Schließen und
+  bleiben stehen, solange die Maus darauf ist. Die Texte sind verständlicher.
+- **Vollbild:** Apps können den Vollbild-Modus des Systems nutzen. Raus kommt
+  man immer: Maus ganz nach oben, die Win-Taste (zeigt Leiste und Dock) oder F11.
+  Keine App kann mehr den ganzen Bildschirm zusperren.
+- **PowerBird 2.7:** Die Präsentation läuft im Vollbild, Esc beendet sie.
+- **Alle Befehle** des Terminals (`wifi`, `ip`, `ping`, `gpu`, `disks`,
+  `sensors`, `accent` …) sind eigene Programme. Sie gehen jetzt auch über SSH.
+  Neu: `ping -c 10 router` misst die Antwortzeit zum Router.
+- **Touchpad der Surface-Tastatur:** mit zwei Fingern scrollen, tippen zum
+  Klicken, mit zwei Fingern tippen für die rechte Maustaste. Noch nicht auf
+  einer echten Surface ausprobiert.
+- SSH meldet einen Computer nur noch einmal, nicht bei jeder Verbindung.
+- Kein Programm kann sich mehr als Einstellungen ausgeben.
+- PageBird 2.6, CountBird 2.2: kleine Änderungen an den Meldungen.
+
 ## 0.5.1.1 — 17.12.2026
 
 Kleine Änderung.

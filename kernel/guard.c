@@ -249,8 +249,9 @@ static void mca_poll(void) {
         klog("Hardware warning%s: %s%s", (r.status & MC_UC) ? "" : " (corrected)", i < 0 ? sim_label : "", d);
         if (!last_toast || time_ms() - last_toast > 60000) {
             last_toast = time_ms();
-            format(t, sizeof(t), "%sHardware warning: the processor %s an error in the %s. If this comes often, that part may be failing.",
-                   i < 0 ? "TEST: " : "", (r.status & MC_UC) ? "found" : "fixed", s);
+            format(t, sizeof(t), tr((r.status & MC_UC) ? "%sHardware warning: the processor found an error in the %s. If this comes often, that part may be failing."
+                                                       : "%sHardware warning: the processor fixed an error in the %s. If this comes often, that part may be failing."),
+                   i < 0 ? "TEST: " : "", tr(s));
             toast(t);
         }
     }
@@ -626,7 +627,7 @@ static void vault_setup(void) {
                 h.saved = 1;
                 vram_copy_in((u64)vault, (const u8 *)&h, sizeof(h));
                 klog("Vault: found the report of the last crash in the graphics memory -- saved as %s", path);
-                format(t, sizeof(t), "The last crash report was still in the graphics card's memory. Saved: %s", path);
+                format(t, sizeof(t), tr("A report about the last crash was found and saved (%s)."), path);
                 toast(t);
             }
         }
@@ -756,7 +757,7 @@ void guard_heartbeat(void) {
         vault_setup();
         if (boot_left[0]) {
             char t[300];
-            format(t, sizeof(t), "Hardware warning: the processor still remembers an error from before this start -- %s", boot_left);
+            format(t, sizeof(t), tr("Hardware warning: the processor still remembers an error from before this start -- %s"), boot_left);
             toast(t);
         }
     }

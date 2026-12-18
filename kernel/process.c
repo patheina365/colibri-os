@@ -62,8 +62,9 @@ typedef struct Process {
     int parent;                         /* who started it (0 = the system) */
     int session;                        /* the window it belongs to: pid of the Terminal etc. (0 = itself) */
     int exit_code, exited;              /* exit(code) was called */
-    char cwd[128];                      /* the folder it works in (relative paths start here) */
+    char cwd[256];                      /* the folder it works in (relative paths start here) */
     int user;                           /* who was signed in when it started (users.c), -1 = nobody yet */
+    int confined;                       /* may only compute, read near its file and answer its starter: the C_SPAWN_... flags, 0 = not */
     CEvent q[64];
     int q_head, q_tail;
     OpenFile files[MAX_FILES];
@@ -107,12 +108,14 @@ struct Vm *vm_new(u64 *pml4);
 void vm_free(struct Vm *v);
 u64 vm_pages(struct Vm *v);
 int vm_fault(struct Vm *v, u64 addr, u64 err);
+void vm_limit(struct Vm *v, u64 bytes);
 static int loader_start(Process *p, Node *node, const char *path, int argc, const char *const *argv, u64 *entry, u64 *sp);
 static Frame *linux_syscall(Frame *f);
 static Frame *thread_exit(Frame *f, int code);
 static Frame *signal_deliver(Frame *f);
 static int signal_fault(Frame *f, u64 addr);
 static void signal_reset(Process *p);
+static int signal_ignored(Process *p, int sig);
 static void linux_path(char *path, int max);
 static i64 dev_read(int dev, u64 buf, u64 n);
 static void stat_fill(Node *node, OpenFile *o, u64 buf);
@@ -326,6 +329,11 @@ int process_path_is(int pid, const char *path) {
     if (!p || p->state == PS_DEAD) return 0;
     for (i = 0; i < 127 && path[i] == p->path[i]; i++) if (!path[i]) return 1;
     return 0;
+}
+
+int process_path_starts(int pid, const char *prefix) {
+    Process *p = proc_find(pid);
+    return p && p->state != PS_DEAD && path_starts(p->path, prefix);
 }
 
 int process_name(int pid, char *out, int max) {
@@ -827,6 +835,8 @@ typedef struct {
     Process *from;                      /* the starter */
     int fds[3];                         /* its files that become 0, 1, 2 (-1 = none) */
     int sudo;                           /* the starter's sudo goes along */
+    int confined;                       /* its flags when C_SPAWN_CONFINED is among them, else 0 ... */
+    u64 memory;                         /* ... with at most so many bytes */
     const char *cwd;
 } StartSetup;
 
@@ -901,7 +911,9 @@ int process_start_args(const char *path, int argc, const char *const *argv, cons
             if (p->files[i].pipe) pipe_ref(p->files[i].pipe, p->files[i].wend);
             if (p->files[i].chr) chardev_ref(p->files[i].chr);
         }
-        if (setup->sudo && from->sudo_until > ticks) p->sudo_until = from->sudo_until;
+        if (setup->sudo && !setup->confined && from->sudo_until > ticks) p->sudo_until = from->sudo_until;
+        p->confined = setup->confined;
+        if (setup->confined) vm_limit(p->vm, setup->memory);
     }
     first_frame(t, entry, sp, 1);
     p->start_tick = ticks;
@@ -919,10 +931,13 @@ void process_kill(int pid, const char *reason) {
     Process *p = proc_find(pid);
     if (!p || p->kernel || p->state == PS_DEAD) return;
     if (reason) {
-        char t[96];
+        char t[160];
         format(t, sizeof(t), "“%s” was closed: %s", p->name, reason);
-        toast(t);
         klog("%s (user %s)", t, users_name(p->user));
+        if (!strcmp(reason, "it was deleted") || !strcmp(reason, "ended in the emergency console"))      /* (says it plainly already) */
+            format(t, sizeof(t), tr("“%s” was closed: %s"), p->name, tr(reason));
+        else format(t, sizeof(t), tr("“%s” ran into a problem and was closed. Everything else keeps running."), p->name);
+        if (!p->confined) toast(t);                         /* (its starter sees the pipes end and says it better) */
     }
     exit_record(p, p->exited ? p->exit_code : 137);         /* 137: ended from outside (like kill -9) */
     for (int i = 0; i < MAX_FILES; i++) if (p->files[i].used) file_close(&p->files[i]);   /* pipes: the other side sees "the end" */
@@ -938,6 +953,8 @@ void process_kill(int pid, const char *reason) {
     net_process_gone(pid);
     windows_remove_process(pid);
     capture_process_gone(pid);
+    for (int i = 0; i < MAX_PROCS; i++)                     /* confined programs work for it alone */
+        if (procs[i].confined && procs[i].parent == pid && procs[i].state != PS_FREE) process_kill(procs[i].pid, 0);
     kernel_wake();
 }
 
@@ -945,6 +962,7 @@ void process_kill(int pid, const char *reason) {
 void process_kill_all_programs(void) {
     for (int i = 0; i < MAX_PROCS; i++)
         if (procs[i].state != PS_FREE && procs[i].state != PS_DEAD && !procs[i].kernel) process_kill(procs[i].pid, 0);
+    clipboard_clear();                                      /* the next one does not see it */
 }
 int process_user(int pid) {
     Process *p = proc_find(pid);
@@ -1096,6 +1114,38 @@ static int fetch_string(u64 a, char *dst, int max) {
    1 = fine, 0 = bad address, -1 = not allowed (another user's folder) */
 static int path_resolve(const char *raw, const char *base, char *dst, int max);
 
+/* --- Confined programs (C_SPAWN_CONFINED) ------------------------------------------
+   For code that reads files from strangers: a hole in it must lead nowhere. Such a
+   program computes, reads in three places and talks through the files it was given.
+   Everything else is refused here, before any system call sees it. */
+static int below(const char *path, const char *folder);
+static int confined_reads(const char *path) {          /* the fonts and texts, what lies next to the program, and files in the folder it was given */
+    const char *cwd = current->cwd;
+    int l = (int)strlen(cwd);
+    char own[128];
+    int n = (int)strlen(current->path);
+    while (n > 0 && current->path[n] != '/') n--;
+    memcpy(own, current->path, n);
+    own[n] = 0;
+    if (below(path, "/system/fonts") || below(path, "/system/lang")) return 1;
+    if ((below(own, "/system") || below(own, "/apps")) && below(path, own)) return 1;
+    if (!(current->confined & C_SPAWN_FILES_HERE)) return 0;                /* no folder was given */
+    if (l == 1) l = 0;                                                      /* "/": the files right in it */
+    if (!lower_eq_n(path, cwd, l) || path[l] != '/' || !path[l + 1]) return 0;
+    for (n = l + 1; path[n]; n++) if (path[n] == '/') return (current->confined & C_SPAWN_FOLDERS) != 0;
+    return 1;
+}
+static int confined_may(u64 nr, u64 flags) {
+    switch (nr) {
+    case SYS_OPEN: return (flags & 3) == C_O_RDONLY && !(flags & (C_O_CREAT | C_O_TRUNC));
+    case SYS_READ: case SYS_WRITE: case SYS_CLOSE: case SYS_FSTAT: case SYS_LSEEK: case SYS_GETDENTS64:
+    case SYS_FCNTL: case SYS_DUP: case SYS_DUP2: case SYS_GETCWD: case SYS_MMAP: case SYS_MUNMAP: case SYS_BRK: case SYS_NANOSLEEP:
+    case SYS_GETPID: case SYS_EXIT: case SYS_EXIT_GROUP: case SYS_UNAME: case SYS_GETTIMEOFDAY: case SYS_CLOCK_GETTIME:
+    case SYS_SETTING_GET: case SYS_SYSINFO: case SYS_RANDOM: case SYS_READLINK: return 1;
+    }
+    return 0;
+}
+
 /* Devices every Linux program expects: 0 = not one */
 static int dev_kind(const char *path) {
     if (!strcmp(path, "/dev/null")) return FDEV_NULL;
@@ -1126,16 +1176,22 @@ static int path_resolve(const char *raw, const char *base, char *dst, int max) {
         if (!strcmp(part, "..")) { if (n) n--; continue; }
         if (n < 48) parts[n++] = part;
     }
-    if (!n) { format(dst, max, "/"); return 1; }
+    if (!n) { format(dst, max, "/"); return !current->confined || confined_reads(dst) ? 1 : -1; }
     dst[0] = 0;
     for (i = 0; i < n && k < max - 2; i++) k += format(dst + k, max - k, "/%s", parts[i]);
     users_translate(dst, max);                          /* /documents: the signed-in user's own */
     linux_path(dst, max);                               /* /lib, /usr, /etc of Linux programs (linux.c) */
     if (users_denied(dst, current->sudo_until > ticks)) return -1;   /* someone else's folder */
+    if (current->confined && !confined_reads(dst)) return -1;
     return 1;
 }
 
 static OpenFile *fd_get(int fd) { return fd >= 0 && fd < MAX_FILES && current->files[fd].used ? &current->files[fd] : 0; }
+static int fd_free(void) {                              /* a free number for a new file, MAX_FILES = none */
+    int fd = 3;
+    while (fd < MAX_FILES && current->files[fd].used) fd++;
+    return fd;
+}
 static int fd_nonblock(int fd) { OpenFile *o = fd_get(fd); return o && (o->flags & O_NONBLOCK_); }
 
 static i64 sys_write(int fd, u64 buf, u64 n) {
@@ -1145,6 +1201,7 @@ static i64 sys_write(int fd, u64 buf, u64 n) {
     if (o && o->dev) return n;                              /* /dev/null and friends swallow everything */
     if (o && o->chr) return chardev_write(o->chr, buf, n);
     if ((fd == 1 || fd == 2) && !(o && o->node)) {        /* nothing given: into the system log */
+        if (current->confined) return n;                    /* (but it could fill it: thrown away) */
         char line[200];
         u64 i = 0;
         while (i < n) {
@@ -1251,7 +1308,7 @@ static i64 file_open(const char *path, int flags) {
     Node *node;
     int fd, dev = dev_kind(path);
     if (dev) {                                          /* /dev/null, /dev/zero, /dev/urandom */
-        for (fd = 3; fd < MAX_FILES && current->files[fd].used; fd++) ;
+        fd = fd_free();
         if (fd == MAX_FILES) return -C_EMFILE;
         memset(&current->files[fd], 0, sizeof(OpenFile));
         current->files[fd].used = 1;
@@ -1262,7 +1319,7 @@ static i64 file_open(const char *path, int flags) {
     if (!memcmp(path, "/dev/", 5)) {                    /* a driver's device (chardev.c) */
         struct CharOpen *c;
         i64 r;
-        for (fd = 3; fd < MAX_FILES && current->files[fd].used; fd++) ;
+        fd = fd_free();
         if (fd == MAX_FILES) return -C_EMFILE;
         r = chardev_open(path, flags, &c);
         if (r == 0) {
@@ -1282,7 +1339,7 @@ static i64 file_open(const char *path, int flags) {
     if (!node) return -C_ENOENT;
     if ((flags & C_O_DIRECTORY) && !node->is_dir) return -C_ENOTDIR;
     if (node->is_dir && (flags & 3) != C_O_RDONLY) return -C_EISDIR;
-    for (fd = 3; fd < MAX_FILES && current->files[fd].used; fd++) ;
+    fd = fd_free();
     if (fd == MAX_FILES) return -C_EMFILE;
     if ((flags & C_O_TRUNC) && !node->is_dir) node_truncate(node, 0);
     current->files[fd].used = 1;
@@ -1329,6 +1386,29 @@ static Frame *net_wait(Frame *f, u64 nr) {
     return schedule(f);
 }
 
+/* Whose settings are "its own"? Only where the program lies counts, never its name (execve changes
+   the path, not the name): /apps/<x>/... and /system/core/<x>/... own "x". Any other program gets
+   "~<file>", which no app and not "system" can be: it keeps its own settings and touches no one's. */
+static const char *prefs_owner(void) {
+    static char own[40];
+    static const char *const folders[] = {"/apps/", "/system/core/"};
+    const char *path = current->path, *file = path;
+    int i = 0;
+    for (int k = 0; k < 2; k++) {
+        int n = (int)strlen(folders[k]);
+        if (memcmp(path, folders[k], n)) continue;
+        for (path += n; path[i] && path[i] != '/' && path[i] != '.' && i < 31; i++) own[i] = path[i];
+        own[i] = 0;
+        if (path[i] == '/' && i > 0 && own[0] != '~' && strcmp(own, "system")) return own;    /* (those two are no app's) */
+        break;                                              /* (a file right in /apps: no app's) */
+    }
+    for (const char *s = current->path; *s; s++) if (*s == '/' && s[1]) file = s + 1;
+    own[0] = '~';
+    for (i = 0; file[i] && file[i] != '.' && file[i] != '/' && i < 30; i++) own[i + 1] = file[i];
+    own[i + 1] = 0;
+    return own;
+}
+
 Frame *syscall_dispatch(Frame *f) {
     u64 nr = f->rax, a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10;
     i64 ret = -C_ENOSYS;
@@ -1337,6 +1417,7 @@ Frame *syscall_dispatch(Frame *f) {
         bkl_take();                                     /* only one core works in the kernel at a time */
         if (thread_gone()) return schedule(f);          /* its program was ended meanwhile */
     }
+    if (current->confined && !confined_may(nr, b)) { f->rax = (u64)-C_EPERM; return f; }
     switch (nr) {
     case SYS_READ:
         ret = sys_read(a, b, c);
@@ -1345,7 +1426,7 @@ Frame *syscall_dispatch(Frame *f) {
     case SYS_WRITE:
         ret = sys_write(a, b, c);
         if (ret == -C_EAGAIN && !fd_nonblock(a)) return net_wait(f, nr);     /* a full pipe: wait for the reader */
-        if (ret == -C_EPIPE) {                          /* nobody reads any more: end it (Linux: SIGPIPE) */
+        if (ret == -C_EPIPE && !signal_ignored(current, 13)) {   /* nobody reads any more: end it (Linux: SIGPIPE) */
             current->exit_code = 141;
             current->exited = 1;
             process_kill(current->pid, 0);
@@ -1523,7 +1604,7 @@ Frame *syscall_dispatch(Frame *f) {
         if (b > 64 || !user_ok(a, b * sizeof(CWindowInfo))) { ret = -C_EFAULT; break; }
         ret = windows_list((CWindowInfo *)a, b);
         break;
-    case SYS_WINDOW_ACTION: ret = window_action(a, b); break;
+    case SYS_WINDOW_ACTION: ret = b == WA_FULLSCREEN || b == WA_WINDOWED ? window_fullscreen_ask(current->pid, a, b == WA_FULLSCREEN) : window_action(a, b); break;
     case SYS_WINDOW_GLASS_TOP: ret = window_glass_top(current->pid, a, b); break;
     case SYS_DRAG_START:                                /* text and picture are copied now: the program may go on */
         if (c >= C_DRAG_TEXT || (c && !user_ok(b, c)) || f->r8 > C_DRAG_PICTURE || (d && !user_ok(d, dnd_image_bytes((int)f->r8)))) { ret = -C_EFAULT; break; }
@@ -1535,12 +1616,12 @@ Frame *syscall_dispatch(Frame *f) {
         break;
     case SYS_DRAG_ACCEPT: ret = dnd_accept(current->pid, (int)a); break;
     case SYS_CAPTURE: {                                 /* seeing the screen (capture.c) */
-        char text[64] = "";
+        char text[48] = "";
         int bar = is_core_program(current, "capture"), core = path_starts(current->path, "/system/core/");
         CCapture *c_ = (CCapture *)c;
         if (a == C_CAP_LIST) { ret = user_ok(c, C_CAPTURES * sizeof(CCaptureUse)) ? capture_list((CCaptureUse *)c) : -C_EFAULT; break; }
-        if (a == C_CAP_ASK && !fetch_string(b, text, sizeof(text))) { ret = -C_EFAULT; break; }
-        if ((a == C_CAP_STATE || a == C_CAP_FRAME || (a == C_CAP_ANSWER && b)) && !user_ok(c, sizeof(CCapture))) { ret = -C_EFAULT; break; }
+        if (a == C_CAP_ASK) { ret = fetch_string(b, text, sizeof(text)) ? capture_ask(current->pid, text, bar) : -C_EFAULT; break; }
+        if ((a == C_CAP_STATE || a == C_CAP_FRAME || a == C_CAP_AREA || (a == C_CAP_ANSWER && b)) && !user_ok(c, sizeof(CCapture))) { ret = -C_EFAULT; break; }
         if (a == C_CAP_FRAME) {
             CCapture now;
             ret = capture_syscall(current->pid, C_CAP_STATE, (int)b, text, &now, bar, core);
@@ -1706,8 +1787,8 @@ Frame *syscall_dispatch(Frame *f) {
         ret = compositor_power_later((int)(long)a, (int)b);
         break;
     case SYS_NOTIFY: {
-        char t[128];
-        if (b == 0 || b > 127 || !user_ok(a, b)) { ret = -C_EFAULT; break; }
+        char t[256];
+        if (b == 0 || b > 255 || !user_ok(a, b)) { ret = -C_EFAULT; break; }
         memcpy(t, (void *)a, b);
         t[b] = 0;
         notify_from_program(current->path, current->name, t);
@@ -1784,14 +1865,14 @@ Frame *syscall_dispatch(Frame *f) {
     case SYS_PREF_GET: {
         char key[48];
         if (!fetch_string(a, key, sizeof(key)) || c > 256 || !user_ok(b, c)) { ret = -C_EFAULT; break; }
-        ret = prefs_syscall_get(current->name, key, (void *)b, (int)c);
+        ret = prefs_syscall_get(prefs_owner(), key, (void *)b, (int)c);
         break;
     }
     case SYS_PREF_SET: {
         char key[48];
         if (!fetch_string(a, key, sizeof(key)) || d > 256 || !user_ok(c, d)) { ret = -C_EFAULT; break; }
         /* the first-start setup may set up the system (before that there is nothing to protect) */
-        ret = prefs_syscall_set(current->name, current->sudo_until > ticks ||
+        ret = prefs_syscall_set(prefs_owner(), current->sudo_until > ticks ||
                                 setup_first_run(),
                                 key, (int)b, (const void *)c, (int)d);
         if (ret >= 0 && !strcmp(key, "system.setup_done")) users_ensure();   /* the setup is done: the first user */
@@ -1812,6 +1893,7 @@ Frame *syscall_dispatch(Frame *f) {
         if (!user_ok(a, sizeof(CDiskInfo))) { ret = -C_EFAULT; break; }
         ret = guard_disk_info((CDiskInfo *)a);
         break;
+    case SYS_CLIPBOARD: ret = a == C_CLIPBOARD_SET ? clipboard_set(b, c) : clipboard_get(b, c); break;
     case SYS_PIPE:
     case SYS_PIPE2: {
         int fds[2] = {-1, -1}, k = 0;
@@ -1935,7 +2017,7 @@ Frame *syscall_dispatch(Frame *f) {
     case SYS_SPAWN_EX: {                                /* start a command: arguments, its 0/1/2, sudo, folder */
         CSpawn sp;
         StartSetup st;
-        char path[256], cwd[128], strs[2048];
+        char path[256], cwd[256], strs[2048];
         const char *argv[MAX_ARGS];
         int argc = 0, used = 0;
         if (!user_ok(a, sizeof(CSpawn))) { ret = -C_EFAULT; break; }
@@ -1955,10 +2037,13 @@ Frame *syscall_dispatch(Frame *f) {
         st.fds[1] = sp.fd_out;
         st.fds[2] = sp.fd_err;
         st.sudo = sp.flags & C_SPAWN_SUDO;
+        st.confined = sp.flags & C_SPAWN_CONFINED ? sp.flags & (C_SPAWN_CONFINED | C_SPAWN_FOLDERS) : 0;
+        st.memory = (u64)(sp.memory_mb > 0 && sp.memory_mb < 1 << 20 ? sp.memory_mb : 256) << 20;
         st.cwd = 0;
         if (sp.cwd) {
             if ((fp_r = fetch_path((u64)sp.cwd, cwd, sizeof(cwd))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
             st.cwd = cwd;
+            if (st.confined) st.confined |= C_SPAWN_FILES_HERE;
         }
         ret = process_start_args(path, argc, argv, &st);
         break;

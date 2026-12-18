@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <dirent.h>
 #include "show.h"
 #include <colibri.h>
@@ -34,7 +35,7 @@ static void reset_draw(void);
 static void update_draw(void);
 static CUpdate update;
 
-enum { S_GENERAL, S_USERS, S_NETWORK, S_REMOTE, S_DEVICES, S_APPEARANCE, S_POWER, S_FONTS, S_APPS, S_KEYBOARD, SECTIONS };
+enum { S_GENERAL, S_USERS, S_NETWORK, S_REMOTE, S_DEVICES, S_APPEARANCE, S_POWER, S_FONTS, S_APPS, S_DEFAULTS, S_KEYBOARD, SECTIONS };
 static const CSidebarItem sections[SECTIONS] = {
     {"General", C_SYM_INFO, C_RGB(142, 146, 160)},
     {"Users", C_SYM_USERS, C_RGB(255, 159, 10)},
@@ -45,6 +46,7 @@ static const CSidebarItem sections[SECTIONS] = {
     {"Battery & Power", C_SYM_SYSTEM, C_RGB(52, 199, 89)},
     {"Fonts", C_SYM_FONTS, C_RGB(175, 82, 222)},
     {"Apps", C_SYM_APPS, C_RGB(255, 149, 0)},
+    {"Default Apps", C_SYM_DOCUMENTS, C_RGB(230, 70, 110)},
     {"Keyboard", C_SYM_KEYBOARD, C_RGB(52, 199, 89)},
 };
 
@@ -894,6 +896,185 @@ static void apps_section(int y) {
     if (!app_count) c_group_row(&win, CX, y, CW, 0, "No apps found", 0);
 }
 
+/* --- Default apps: which app opens which files (the rules: sdk/lib/opens.c) ----------------
+   First the groups (pictures, code ...); a click on one shows its kinds of files, one by one. A choice
+   for a kind counts before the one for its group. */
+static int d_group = -1, d_scroll, d_height;
+static CMenu d_menu;
+static char d_what[4][24], d_name[40];      /* what the menu is for: endings, or "type:image"; a file name that stands for it */
+static int d_whats;
+
+static int d_endings(const char *list, char out[][24], int max) {     /* "jpg jpeg =Makefile" -> the endings */
+    int n = 0;
+    while (*list && n < max) {
+        int l = (int)strcspn(list, " ");
+        if (*list != '=' && l < 24) { memcpy(out[n], list, (size_t)l); out[n++][l] = 0; }
+        list += l;
+        while (*list == ' ') list++;
+    }
+    return n;
+}
+
+/* one row; 1 = its button was clicked, 2 = the row. group: "type:code" = the row of a whole group (a choice for one ending does not count there) */
+static int d_row(int y, int i, const char *label, const char *file, const char *group) {
+    char app[64], title[64], list[8][64];
+    int more = group != 0, ok = 0;
+    int hover = c_ui_hover(&ui, CX, y, CW, C_ROW_H) && !d_menu.open, bx = CX + CW - 190, hit;
+    if (y + C_ROW_H < C_TOOLBAR_H || y > H) return 0;
+    if (i) c_fill(&win, CX + 16, y, CW - 32, 1, c_theme.line);
+    c_clip(&win, CX, C_TOOLBAR_H, bx - CX - 8, H - C_TOOLBAR_H);
+    c_text(&win, CX + 16, y + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, label, C_FONT_NORMAL, more && hover ? c_theme.accent : c_theme.text);
+    c_clip(&win, CX, C_TOOLBAR_H, CW, H - C_TOOLBAR_H);
+    if (group) {
+        int k = c_apps_for_file(file, list, 8);
+        if (c_default_app(group, app, sizeof(app))) for (int j = 0; j < k; j++) ok |= !strcmp(list[j], app);
+        if (!ok && k) { snprintf(app, sizeof(app), "%s", list[0]); ok = 1; }
+    } else ok = c_app_folder_for_file(file, app, sizeof(app));
+    if (ok) c_app_title(app, title, sizeof(title)); else snprintf(title, sizeof(title), "No app");
+    hit = c_button(&win, &ui, bx, y + (C_ROW_H - C_BUTTON_H) / 2, 174, C_BUTTON_H, title, 0);
+    if (hit) return 1;
+    return more && ui.clicked && hover && ui.mx < bx ? 2 : 0;
+}
+
+static void defaults_section(int y) {
+    const CFileType *t;
+    const char *ends;
+    char e[12][24], label[160], file[40], group[24];
+    int n = 0, rows = 0, hit, clicked_group = -1, open_menu = 0, top = y;
+    c_clip(&win, CX - 8, C_TOOLBAR_H, CW + 16, H - C_TOOLBAR_H);
+    y -= d_scroll;
+    if (d_group < 0) {
+        int shown[32] = {0}, first[32];
+        for (int i = 0; c_file_type_list(i, &t, &ends); i++)
+            if (t->group && t->group != C_TYPE_PROGRAM && t->group < 32 && !shown[t->group] && d_endings(ends, e, 12)) { shown[t->group] = 1; first[t->group] = i; rows++; }
+        y = c_group(&win, CX, y, CW, "OPEN THESE FILES WITH", rows);
+        for (int g = 1; g < 32; g++) {
+            if (!shown[g]) continue;
+            c_file_type_list(first[g], &t, &ends);
+            d_endings(ends, e, 12);
+            snprintf(file, sizeof(file), "x.%s", e[0]);
+            snprintf(label, sizeof(label), "%s  \xE2\x80\xBA", c_type_group_name(g));
+            snprintf(group, sizeof(group), "type:%s", c_type_group(g));
+            hit = d_row(y + n * C_ROW_H, n, label, file, group);
+            if (hit == 2) clicked_group = g;
+            if (hit == 1) {
+                open_menu = 1;
+                d_whats = 1;
+                snprintf(d_what[0], sizeof(d_what[0]), "%s", group);
+                snprintf(d_name, sizeof(d_name), "%s", file);
+            }
+            n++;
+        }
+    } else {
+        if (c_button(&win, &ui, CX, y - 8, 90, C_BUTTON_H, "\xE2\x80\xB9 Back", 0)) { d_group = -1; d_scroll = 0; c_clip(&win, 0, 0, 0, 0); return; }
+        y += 34;
+        for (int i = 0; c_file_type_list(i, &t, &ends); i++) rows += t->group == d_group && d_endings(ends, e, 12);
+        snprintf(label, sizeof(label), "%s", c_type_group_name(d_group));
+        for (char *c = label; *c; c++) *c = (char)toupper((unsigned char)*c);
+        y = c_group(&win, CX, y, CW, label, rows);
+        for (int i = 0; c_file_type_list(i, &t, &ends); i++) {
+            int k = t->group == d_group ? d_endings(ends, e, 12) : 0, l;
+            if (!k) continue;
+            l = snprintf(label, sizeof(label), "%s  ", t->name);
+            for (int j = 0; j < k && j < 4; j++) l += snprintf(label + l, sizeof(label) - (size_t)l, " .%s", e[j]);
+            snprintf(file, sizeof(file), "x.%s", e[0]);
+            if (d_row(y + n * C_ROW_H, n, label, file, 0) == 1) {
+                open_menu = 1;
+                for (d_whats = 0; d_whats < k && d_whats < 4; d_whats++) snprintf(d_what[d_whats], sizeof(d_what[0]), "%s", e[d_whats]);
+                snprintf(d_name, sizeof(d_name), "%s", file);
+            }
+            n++;
+        }
+    }
+    y += n * C_ROW_H + 14;
+    y += c_text_wrap(&win, CX, y, CW, d_group < 0 ? "Click a name to choose for one kind of file at a time." : "A choice here counts before the one for the whole group.", C_FONT_NORMAL, c_theme.text_dim);
+    d_height = y + d_scroll - top + 20;
+    c_clip(&win, 0, 0, 0, 0);
+    if (clicked_group >= 0) { d_group = clicked_group; d_scroll = 0; }
+    if (open_menu) c_menu_open(&d_menu, &ui);
+    if (d_menu.open) {                                      /* the apps that open such files; the first line takes the choice back */
+        char apps[8][64], title[9][80], now[64] = "";
+        const char *items[10];
+        int k = c_apps_for_file(d_name, apps, 8), c;
+        c_default_app(d_what[0], now, sizeof(now));
+        snprintf(title[0], sizeof(title[0]), "Colibri's Choice%s", now[0] ? "" : "  \xE2\x9C\x93");
+        items[0] = title[0];
+        items[1] = "-";
+        for (int i = 0; i < k; i++) {
+            char name[64];
+            c_app_title(apps[i], name, sizeof(name));
+            snprintf(title[i + 1], sizeof(title[0]), "%s%s", name, !strcmp(apps[i], now) ? "  \xE2\x9C\x93" : "");
+            items[i + 2] = title[i + 1];
+        }
+        c = c_menu(&win, &ui, &d_menu, items, k + 2);
+        if (c == 0 || c >= 2) {
+            int bad = 0;
+            for (int i = 0; i < d_whats; i++) bad |= c_default_app_set(d_what[i], c ? apps[c - 2] : 0) < 0;
+            if (bad) c_notify("The choice could not be saved");
+        }
+    }
+}
+
+/* A file name that stands for what: "png" -> "x.png"; "type:image" -> "x.<an ending of that group>". 0 = none */
+static int d_stand_in(const char *what, char *name, int max) {
+    const CFileType *t;
+    const char *ends;
+    char e[12][24];
+    if (strncmp(what, "type:", 5)) { snprintf(name, (size_t)max, "x.%s", what); return 1; }
+    for (int i = 0; c_file_type_list(i, &t, &ends); i++)
+        if (t->group && !strcmp(c_type_group(t->group), what + 5) && d_endings(ends, e, 12)) {
+            snprintf(name, (size_t)max, "x.%s", e[0]);
+            return 1;
+        }
+    return 0;
+}
+
+/* Another app would like to open files of a kind from now on (c_default_app_ask): "default|png|preview|/documents/a.png",
+   or "default|type:image|preview|". Only a small window with the question; the person decides, by a click (no key:
+   nobody says yes by typing on), and not in the first moment. Then the file is opened with that app, if one was named */
+static int default_question(const char *order) {
+    char what[24] = "", app[64] = "", title[64], t[200], name[40], list[8][64], folder[100], group[64];
+    CEvent e;
+    int n, ok = 0, a = 0, used = 0;
+    uint64_t asked_at;
+    if (sscanf(order, "default|%23[a-z0-9:_+-]|%63[^|/]|%n", what, app, &used) != 2 || !used) return 1;
+    if (!d_stand_in(what, name, sizeof(name))) return 1;
+    n = c_apps_for_file(name, list, 8);                     /* only an app that says it can */
+    for (int i = 0; i < n; i++) ok |= !strcmp(list[i], app);
+    if (!ok) return 1;
+    c_app_title(app, title, sizeof(title));
+    snprintf(folder, sizeof(folder), "/apps/%s", app);
+    if (!strncmp(what, "type:", 5)) {
+        int g = c_file_type_name(name)->group;
+        snprintf(group, sizeof(group), "%s", c_type_group_name(g));
+        for (char *c = group; *c; c++) *c = (char)tolower((unsigned char)*c);
+        snprintf(t, sizeof(t), "Always open %s with %s?", group, title);
+    } else snprintf(t, sizeof(t), "Always open .%s files with %s?", what, title);
+    if (c_window_open(&win, 500, 190, "Default App", WINDOW_TRANSPARENT) < 0) return 1;
+    asked_at = c_millis();
+    {
+        uint32_t *icon = c_load_app_icon(folder, 56);
+        while (!a) {
+            c_fill(&win, 0, 0, win.w, win.h, c_theme.background);
+            if (icon) c_image(&win, 24, 26, 56, 56, icon); else c_draw_app_letter_icon(&win, 24, 26, 56, title);
+            c_text_wrap(&win, 98, 30, win.w - 122, t, C_FONT_BOLD, c_theme.text);
+            c_text_wrap(&win, 98, 74, win.w - 122, "You can change this in Settings, Default Apps.", C_FONT_NORMAL, c_theme.text_dim);
+            if (c_button(&win, &ui, win.w - 24 - 120, win.h - 56, 120, 32, "Always", 1) && c_millis() - asked_at > 800) a = 1;
+            if (c_button(&win, &ui, win.w - 24 - 120 - 130, win.h - 56, 120, 32, "Not Now", 0) || ui.key == K_ESC) a = 2;
+            c_ui_end(&ui);
+            c_present(&win);
+            if (a) break;
+            c_event(&e, 200);
+            if (e.type == EV_CLOSE) a = 3;
+            c_ui_event(&ui, &e);
+        }
+        free(icon);
+    }
+    if (a == 1 && c_default_app_set(what, app) < 0) c_notify("The choice could not be saved");
+    if (a < 3 && order[used] == '/') c_spawn_app(app, order + used);
+    return 0;
+}
+
 /* --- Devices (the device manager) ------------------------------------------------ */
 static int dev_scroll, dev_height;
 
@@ -1018,9 +1199,10 @@ static void keyboard(int y) {
 /* --- Window ------------------------------------------------------------------- */
 static void draw(void) {
     int clicked, y;
+    c_menu_hide_input(&ui, &d_menu);
     c_fill(&win, 0, 0, win.w, win.h, c_theme.background);
     clicked = c_sidebar(&win, &ui, 0, sections, SECTIONS, section);
-    if (clicked >= 0) { section = clicked; u_go(U_LIST); }
+    if (clicked >= 0) { section = clicked; u_go(U_LIST); d_group = -1; d_scroll = 0; }
     y = c_toolbar(&win, C_SIDEBAR_W, sections[section].label) + 20;
     switch (section) {
     case S_GENERAL: general(y); break;
@@ -1032,12 +1214,15 @@ static void draw(void) {
     case S_POWER: power(y); break;
     case S_FONTS: fonts_section(y); break;
     case S_APPS: apps_section(y); break;
+    case S_DEFAULTS: defaults_section(y); break;
     case S_KEYBOARD: keyboard(y); break;
     }
 }
 
 int main(int argc, char **argv) {
     CEvent e;
+    if (argc > 1 && argv[1] && !strncmp(argv[1], "default|", 8)) return default_question(argv[1]);
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "defaults")) section = S_DEFAULTS;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "network")) section = S_NETWORK;     /* from the Wi-Fi menu */
     if (argc > 1 && argv[1] && !strcmp(argv[1], "devices")) section = S_DEVICES;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "remote")) section = S_REMOTE;
@@ -1049,7 +1234,7 @@ int main(int argc, char **argv) {
     c_present(&win);
     for (;;) {
         int got = c_event(&e, panel_draw ? 530 : 1000);  /* redraw every second (uptime); the cursor blinks */
-        int before = section;
+        int before;
         if (panel_draw) {                   /* the panel has all the input (the keys come to Settings) */
             if (got && e.type == EV_CLOSE && e.window == win.id) return 0;
             if (got && (e.window == rw.id || e.type == EV_KEY)) c_ui_event(&rui, &e);
@@ -1066,10 +1251,17 @@ int main(int argc, char **argv) {
                 if (dev_scroll > most) dev_scroll = most;
                 if (dev_scroll < 0) dev_scroll = 0;
             }
+            if (e.type == EV_WHEEL && section == S_DEFAULTS && !d_menu.open) {
+                int most = d_height - (H - 90);
+                d_scroll -= e.wheel * 44;
+                if (d_scroll > most) d_scroll = most;
+                if (d_scroll < 0) d_scroll = 0;
+            }
             c_ui_event(&ui, &e);
         }
+        before = section * 100 + d_group + d_menu.open * 1000;
         draw();
-        if (section != before) { c_ui_end(&ui); draw(); }   /* new section: draw it right away */
+        if (section * 100 + d_group + d_menu.open * 1000 != before) { c_ui_end(&ui); draw(); }   /* new section: draw it right away */
         c_ui_end(&ui);
         c_present(&win);
         if (panel_draw) { panel_draw(); c_ui_end(&rui); c_present(&rw); }   /* just opened: show it at once */

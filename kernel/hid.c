@@ -12,6 +12,7 @@
 #define PG_KEYS 0x07
 #define PG_BUTTONS 0x09
 #define PG_CONSUMER 0x0C
+#define PG_DIGITIZER 0x0D
 
 /* bits from a message, lowest bit first; bits beyond its end count as 0 */
 static uint32_t get_bits(const uint8_t *r, int len, int pos, int size) {
@@ -28,22 +29,24 @@ static int get_signed(const uint8_t *r, int len, int pos, int size) {
     return (int)v;
 }
 
-typedef struct { uint32_t page; int lmin, rsize, rcount, rid; } Globals;
+typedef struct { uint32_t page; int lmin, lmax, rsize, rcount, rid; } Globals;
 
 int hid_parse(const uint8_t *d, int len, HidMap *m) {
-    static int bitpos[256];                   /* input bits so far, per message number */
+    static int bitpos[256], featpos[256];     /* input / feature bits so far, per message number */
     Globals g = {0}, stack[4];
-    int sp = 0, depth = 0, kb_cur = 0, ms_cur = 0, kb_locked = 0, ms_locked = 0;
+    int sp = 0, depth = 0, kb_cur = 0, ms_cur = 0, kb_locked = 0, ms_locked = 0, tp_cur = 0, finger = -1;
     uint32_t us[32], umin = 0, umax = 0;
     int nus = 0, has_min = 0, i = 0, k;
 
-    for (k = 0; k < 256; k++) bitpos[k] = 0;
+    for (k = 0; k < 256; k++) bitpos[k] = featpos[k] = 0;
     {   /* start empty */
         uint8_t *p = (uint8_t *)m;
         for (k = 0; k < (int)sizeof(*m); k++) p[k] = 0;
     }
     for (k = 0; k < 8; k++) m->mod_pos[k] = -1;
     m->keys_pos = m->bm_pos = m->btn_pos = m->x_pos = m->y_pos = m->w_pos = m->cs_pos = -1;
+    m->tp_count_pos = m->tp_btn_pos = m->mode_pos = m->sel_pos[0] = m->sel_pos[1] = -1;
+    for (k = 0; k < HID_FINGERS; k++) m->tp_tip[k] = m->tp_cid[k] = m->tp_x[k] = m->tp_y[k] = -1;
 
     while (i < len) {
         int b = d[i], size, type, tag;
@@ -65,6 +68,7 @@ int hid_parse(const uint8_t *d, int len, HidMap *m) {
         if (type == 1) {                      /* Global */
             if (tag == 0) g.page = u;
             else if (tag == 1) g.lmin = s;
+            else if (tag == 2) g.lmax = s;
             else if (tag == 7) g.rsize = (int)u;
             else if (tag == 8) { g.rid = (int)(u & 255); m->ids = 1; }
             else if (tag == 9) g.rcount = (int)u;
@@ -79,7 +83,8 @@ int hid_parse(const uint8_t *d, int len, HidMap *m) {
             if (tag == 10) {                  /* Collection */
                 if (depth == 0 && u == 1) {   /* "application": a whole device inside */
                     uint32_t app = nus ? us[0] : 0;
-                    kb_cur = ms_cur = 0;
+                    kb_cur = ms_cur = tp_cur = 0;
+                    if (app == (PG_DIGITIZER << 16 | 0x05) && !m->tp) { tp_cur = 1; finger = -1; m->tp_n = 0; }   /* a touch pad */
                     if ((app == 0x00010006 || app == 0x00010007) && !m->kb) {
                         kb_cur = 1; kb_locked = 0;
                         for (k = 0; k < 8; k++) m->mod_pos[k] = -1;
@@ -90,14 +95,33 @@ int hid_parse(const uint8_t *d, int len, HidMap *m) {
                         m->btn_pos = m->x_pos = m->y_pos = m->w_pos = -1; m->btn_n = 0;
                     }
                 }
+                else if (tp_cur && u == 2 && nus && us[0] == (PG_DIGITIZER << 16 | 0x22) && finger < HID_FINGERS - 1) finger++;   /* "finger" */
                 depth++;
             } else if (tag == 12) {           /* End Collection */
                 if (depth > 0) depth--;
                 if (depth == 0) {
                     if (kb_cur && (m->keys_pos >= 0 || m->bm_pos >= 0)) m->kb = 1;
                     if (ms_cur && m->x_pos >= 0 && m->y_pos >= 0) m->ms = 1;
-                    kb_cur = ms_cur = 0;
+                    if (tp_cur) {             /* usable: at least one finger with all it needs */
+                        for (k = 0; k <= finger && k < HID_FINGERS; k++)
+                            if (m->tp_tip[k] >= 0 && m->tp_x[k] >= 0 && m->tp_y[k] >= 0) m->tp_n = k + 1; else break;
+                        m->tp = m->tp_n > 0 && m->tp_xmax > 0 && m->tp_ymax > 0;
+                    }
+                    kb_cur = ms_cur = tp_cur = 0;
                 }
+            } else if (tag == 11 && g.rsize > 0 && g.rsize <= 32) {  /* Feature: settings the device can be given */
+                int id = g.rid, start = featpos[id];
+                featpos[id] += g.rsize * g.rcount;
+                for (k = 0; k < g.rcount; k++) {
+                    uint32_t us_k = k < nus ? us[k] : has_min ? (umin + (uint32_t)k <= umax ? umin + (uint32_t)k : 0) : nus ? us[nus - 1] : 0;
+                    if (us_k == (PG_DIGITIZER << 16 | 0x52) && m->mode_pos < 0) { m->mode_id = id; m->mode_pos = start + k * g.rsize; m->mode_size = g.rsize; }
+                    if ((us_k == (PG_DIGITIZER << 16 | 0x57) || us_k == (PG_DIGITIZER << 16 | 0x58)) && m->sel_pos[us_k & 1 ? 0 : 1] < 0) {
+                        m->sel_id = id;
+                        m->sel_pos[us_k & 1 ? 0 : 1] = start + k * g.rsize;
+                    }
+                }
+                if (m->mode_pos >= 0) m->mode_len = 1 + (featpos[m->mode_id] + 7) / 8;
+                if (m->sel_pos[0] >= 0 || m->sel_pos[1] >= 0) m->sel_len = 1 + (featpos[m->sel_id] + 7) / 8;
             } else if (tag == 8 && g.rsize > 0 && g.rsize <= 32) {   /* Input: fields */
                 int id = g.rid, start = bitpos[id];
                 int constant = u & 1, variable = u & 2, relative = u & 4;
@@ -148,6 +172,20 @@ int hid_parse(const uint8_t *d, int len, HidMap *m) {
                         }
                     }
                 }
+                if (!constant && tp_cur && variable) {   /* the touch pad: per finger, and for all */
+                    for (k = 0; k < g.rcount; k++) {
+                        uint32_t us_k = k < nus ? us[k] : has_min ? (umin + (uint32_t)k <= umax ? umin + (uint32_t)k : 0) : nus ? us[nus - 1] : 0;
+                        int pos = start + k * g.rsize, f = finger;
+                        m->tp_id = id;
+                        if (us_k == (PG_DIGITIZER << 16 | 0x54)) { m->tp_count_pos = pos; m->tp_count_size = g.rsize; }
+                        else if (us_k == (PG_BUTTONS << 16 | 1) && g.rsize == 1) m->tp_btn_pos = pos;
+                        else if (f < 0) continue;
+                        else if (us_k == (PG_DIGITIZER << 16 | 0x42) && g.rsize == 1) m->tp_tip[f] = pos;
+                        else if (us_k == (PG_DIGITIZER << 16 | 0x51)) { m->tp_cid[f] = pos; m->tp_cid_size = g.rsize; }
+                        else if (us_k == (PG_DESKTOP << 16 | 0x30) && !relative) { m->tp_x[f] = pos; m->tp_xy_size = g.rsize; if (g.lmax > m->tp_xmax) m->tp_xmax = g.lmax; }
+                        else if (us_k == (PG_DESKTOP << 16 | 0x31) && !relative) { m->tp_y[f] = pos; if (g.lmax > m->tp_ymax) m->tp_ymax = g.lmax; }
+                    }
+                }
                 if (!constant && ms_cur && variable && !(ms_locked && id != m->ms_id)) {
                     for (k = 0; k < g.rcount; k++) {
                         uint32_t us_k = k < nus ? us[k] : has_min ? (umin + (uint32_t)k <= umax ? umin + (uint32_t)k : 0) : nus ? us[nus - 1] : 0;
@@ -168,8 +206,26 @@ int hid_parse(const uint8_t *d, int len, HidMap *m) {
             nus = 0; has_min = 0; umin = umax = 0;   /* names count only for one Main item */
         }
     }
-    if (!m->ids) m->kb_id = m->ms_id = m->cs_id = 0;
-    return m->kb || m->ms || m->cs;
+    if (!m->ids) m->kb_id = m->ms_id = m->cs_id = m->tp_id = m->mode_id = m->sel_id = 0;
+    if (m->tp && m->mode_pos < 0) m->tp = 0;           /* it cannot be switched to fingers: stays a mouse */
+    return m->kb || m->ms || m->cs || m->tp;
+}
+
+static void put_bits(uint8_t *r, int pos, int size, uint32_t v) {
+    for (int i = 0; i < size; i++) {
+        int b = pos + i;
+        if (v >> i & 1) r[b / 8] |= (uint8_t)(1 << (b % 8)); else r[b / 8] &= (uint8_t)~(1 << (b % 8));
+    }
+}
+
+int hid_touch_switch(const HidMap *m, int what, uint8_t *out, int max) {
+    int len = what ? m->sel_len : m->mode_len, k;
+    if (!m->tp || len < 2 || len > max) return 0;
+    for (k = 0; k < len; k++) out[k] = 0;
+    out[0] = (uint8_t)(what ? m->sel_id : m->mode_id);
+    if (!what) put_bits(out + 1, m->mode_pos, m->mode_size, 3);           /* 3: "touchpad", 0 would be "mouse" */
+    else for (k = 0; k < 2; k++) if (m->sel_pos[k] >= 0) put_bits(out + 1, m->sel_pos[k], 1, 1);
+    return len;
 }
 
 /* the message's own part (after its number); 0 = not the wanted number */
@@ -198,6 +254,23 @@ int hid_keyboard(const HidMap *m, const uint8_t *r, int len, uint8_t out[8]) {
         for (k = 0; k < m->bm_n && n < 8; k++)
             if (get_bits(r, len, m->bm_pos + k, 1)) out[n++] = (uint8_t)(m->bm_min + k);
     return 1;
+}
+
+int hid_touch(const HidMap *m, const uint8_t *r, int len, HidFinger f[HID_FINGERS], int *button) {
+    int n, k, count;
+    if (!m->tp || !(r = body(m, m->tp_id, r, &len))) return -1;
+    /* All fingers in one message ("count" says how many places are filled), or one finger per message
+       (the first says the count, the next ones 0): then only the first place counts */
+    count = m->tp_count_pos >= 0 ? (int)get_bits(r, len, m->tp_count_pos, m->tp_count_size) : m->tp_n;
+    n = count > 0 ? (count < m->tp_n ? count : m->tp_n) : 1;
+    *button = m->tp_btn_pos >= 0 ? (int)get_bits(r, len, m->tp_btn_pos, 1) : 0;
+    for (k = 0; k < n; k++) {
+        f[k].down = (int)get_bits(r, len, m->tp_tip[k], 1);
+        f[k].x = (int)get_bits(r, len, m->tp_x[k], m->tp_xy_size);
+        f[k].y = (int)get_bits(r, len, m->tp_y[k], m->tp_xy_size);
+        f[k].id = m->tp_cid[k] >= 0 ? (int)get_bits(r, len, m->tp_cid[k], m->tp_cid_size) : k;
+    }
+    return n;
 }
 
 int hid_special(const HidMap *m, const uint8_t *r, int len, int *key) {

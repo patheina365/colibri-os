@@ -206,7 +206,7 @@ static int loader_start_env(Process *p, Node *node, const char *path, int argc, 
         if (!ld) {
             char t[120];
             klog("%s needs %s, which is not there", path, prog.interp);
-            format(t, sizeof(t), "“%s” is a Linux program: install the Linux Base runtime first", p->name);
+            format(t, sizeof(t), tr("“%s” needs the Linux add-on. Install “Linux Base” first."), p->name);
             toast(t);
             return -C_ENOENT;
         }

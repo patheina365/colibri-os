@@ -204,15 +204,6 @@ static CColor letter_color(const char *s) {
 static Tab *img_owner;
 static Image *orphans;
 
-static int b64(int ch) {
-    if (ch >= 'A' && ch <= 'Z') return ch - 'A';
-    if (ch >= 'a' && ch <= 'z') return ch - 'a' + 26;
-    if (ch >= '0' && ch <= '9') return ch - '0' + 52;
-    if (ch == '+' || ch == '-') return 62;
-    if (ch == '/' || ch == '_') return 63;
-    return -1;
-}
-
 /* data:image/png;base64,.... -> bytes */
 static unsigned char *data_url(const char *url, size_t *n) {
     const char *comma = strchr(url, ',');
@@ -221,21 +212,11 @@ static unsigned char *data_url(const char *url, size_t *n) {
     for (const char *p = url; p < comma; p++) if (!strncmp(p, ";base64", 7)) base64 = 1;
     const char *s = comma + 1;
     size_t L = strlen(s);
+    if (base64) return c_base64_decode(s, L, n);            /* (the SDK's) */
     unsigned char *out = malloc(L + 1);
     if (!out) return 0;
     size_t o = 0;
-    if (base64) {
-        unsigned v = 0;
-        int bits = 0;
-        for (; *s; s++) {
-            int d = b64((unsigned char)*s);
-            if (*s == '%' && s[1] && s[2]) { s += 2; continue; }
-            if (d < 0) continue;
-            v = (v << 6) | (unsigned)d;
-            bits += 6;
-            if (bits >= 8) { bits -= 8; out[o++] = (unsigned char)(v >> bits); }
-        }
-    } else {
+    {
         for (; *s; s++) {
             if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) {
                 char h[3] = {s[1], s[2], 0};
@@ -324,7 +305,7 @@ static void load_bookmarks(void) {
 static void save_bookmarks(void) {
     mkdir(BOOKMARK_DIR, 0755);
     FILE *f = fopen(BOOKMARK_FILE, "w");
-    if (!f) { c_notify("Browser: could not save the bookmarks"); return; }
+    if (!f) { c_notify("Could not save the bookmarks"); return; }
     for (int i = 0; i < nbooks; i++) fprintf(f, "%s\t%s\n", books[i].url, books[i].title);
     fclose(f);
 }

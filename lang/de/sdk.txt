@@ -1,0 +1,531 @@
+# Colibri OS -- German texts of the SDK (sdk/lib) and the words many programs share.
+# The format: sdk/langtab.h. Simple German, du-form, short (like macOS in German).
+# The same words everywhere: Speichern, Öffnen, Abbrechen, Löschen, Einfügen, Rückgängig ...
+
+# --- Words many programs share ---------------------------------------------------
+Cancel
+= Abbrechen
+OK
+= OK
+Done
+= Fertig
+Yes
+= Ja
+No
+= Nein
+Back
+= Zurück
+Continue
+= Weiter
+Next
+= Weiter
+Close
+= Schließen
+Open
+= Öffnen
+Open...
+= Öffnen …
+Open…
+= Öffnen …
+Save
+= Speichern
+Save As...
+= Speichern unter …
+Save As…
+= Speichern unter …
+Don't Save
+= Nicht speichern
+Save the changes?
+= Änderungen speichern?
+Otherwise they are lost.
+= Sonst gehen sie verloren.
+New
+= Neu
+New Folder
+= Neuer Ordner
+New Window
+= Neues Fenster
+Create
+= Erstellen
+Delete
+= Löschen
+Rename
+= Umbenennen
+Replace
+= Ersetzen
+Copy
+= Kopieren
+Cut
+= Ausschneiden
+Paste
+= Einfügen
+Undo
+= Rückgängig
+Redo
+= Wiederholen
+Select All
+= Alles auswählen
+Find
+= Suchen
+Find...
+= Suchen …
+Print
+= Drucken
+Quit
+= Beenden
+Edit
+= Bearbeiten
+View
+= Darstellung
+Window
+= Fenster
+Help
+= Hilfe
+Settings
+= Einstellungen
+About
+= Über
+Name
+= Name
+Password
+= Passwort
+Restart
+= Neu starten
+Shut Down
+= Ausschalten
+Lock
+= Sperren
+Update
+= Aktualisieren
+Install
+= Installieren
+Remove
+= Entfernen
+Add
+= Hinzufügen
+Show
+= Zeigen
+Hide
+= Ausblenden
+Search
+= Suchen
+Size
+= Größe
+Kind
+= Art
+Modified
+= Geändert
+Created
+= Erstellt
+Today
+= Heute
+Yesterday
+= Gestern
+Untitled
+= Ohne Titel
+Loading ...
+= Lädt …
+Not found
+= Nicht gefunden
+%d of %d
+= %d von %d
+Zoom In
+= Vergrößern
+Zoom Out
+= Verkleinern
+Actual Size
+= Originalgröße
+Full Screen
+= Vollbild
+On
+= An
+Off
+= Aus
+Error
+= Fehler
+
+# --- Keys (c_tr_keys: menus show them so) -------------------------------------------
+Ctrl
+= Strg
+Shift
+= Umschalt
+Del
+= Entf
+Space
+= Leertaste
+
+# --- Days and months ------------------------------------------------------------------
+Monday
+= Montag
+Tuesday
+= Dienstag
+Wednesday
+= Mittwoch
+Thursday
+= Donnerstag
+Friday
+= Freitag
+Saturday
+= Samstag
+Sunday
+= Sonntag
+Mon
+= Mo
+Tue
+= Di
+Wed
+= Mi
+Thu
+= Do
+Fri
+= Fr
+Sat
+= Sa
+Sun
+= So
+January
+= Januar
+February
+= Februar
+March
+= März
+April
+= April
+May
+= Mai
+June
+= Juni
+July
+= Juli
+August
+= August
+September
+= September
+October
+= Oktober
+November
+= November
+December
+= Dezember
+Jan
+= Jan.
+Feb
+= Feb.
+Mar
+= März
+Apr
+= Apr.
+Jun
+= Juni
+Jul
+= Juli
+Aug
+= Aug.
+Sep
+= Sep.
+Oct
+= Okt.
+Nov
+= Nov.
+Dec
+= Dez.
+
+# --- Sizes (c_size_text) ------------------------------------------------------------------
+%llu byte
+= %llu Byte
+%llu bytes
+= %llu Byte
+
+# --- Cards: questions, sudo, saving (colibri.c) ---------------------------------------------
+Choose a sudo password (at least 4 characters):
+= Wähle ein sudo-Passwort (mindestens 4 Zeichen):
+The sudo password:
+= Das sudo-Passwort:
+At least 4 characters, please.
+= Bitte mindestens 4 Zeichen.
+Too soon after a wrong password -- wait a moment.
+= Zu schnell nach einem falschen Passwort – warte kurz.
+Locked -- use the emergency console (hold F8).
+= Gesperrt – nimm die Notfall-Konsole (F8 halten).
+Wrong password.
+= Falsches Passwort.
+A folder cannot go into itself
+= Ein Ordner kann nicht in sich selbst
+There is one with this name there already
+= Dort gibt es schon etwas mit diesem Namen
+Could not move it there
+= Konnte es nicht dorthin bewegen
+
+# --- The battery (c_battery_text) -----------------------------------------------------------
+%s left
+= noch %s
+On battery
+= Auf Batterie
+Charging, full in %s
+= Lädt, voll in %s
+Charging
+= Lädt
+Full, plugged in
+= Voll, angeschlossen
+Plugged in, not charging
+= Angeschlossen, lädt nicht
+Being read ...
+= Wird gelesen …
+No battery
+= Keine Batterie
+
+# --- Open and Save windows (dialog.c) -----------------------------------------------------
+PLACES
+= ORTE
+Desktop
+= Schreibtisch
+Documents
+= Dokumente
+Downloads
+= Downloads
+Whole PC
+= Ganzer PC
+This folder is empty
+= Dieser Ordner ist leer
+New folder:
+= Neuer Ordner:
+Save as:
+= Sichern als:
+Files: %s
+= Dateien: %s
+“%s” already exists. Replace it?
+= „%s“ gibt es schon. Ersetzen?
+Could not create the folder
+= Konnte den Ordner nicht anlegen
+A name cannot contain "/"
+= Ein Name darf kein „/“ enthalten
+That name is too long
+= Dieser Name ist zu lang
+That path is too long
+= Dieser Pfad ist zu lang
+
+# --- Open with (opens.c) ---------------------------------------------------------------------
+Open “%.80s” with
+= „%.80s“ öffnen mit
+No app on this PC opens this file.
+= Keine App auf diesem PC öffnet diese Datei.
+Always open .%s files with it
+= .%s-Dateien immer damit öffnen
+The app could not be started
+= Die App ließ sich nicht starten
+
+# --- Views of files (view.c) --------------------------------------------------------------------
+This file cannot be read.
+= Diese Datei lässt sich nicht lesen.
+That viewer is not on this PC.
+= Diese Ansicht gibt es auf diesem PC nicht.
+There is no viewer for this kind of file yet.
+= Für diese Art Datei gibt es noch keine Ansicht.
+The viewer could not be started.
+= Die Ansicht ließ sich nicht starten.
+This file cannot be shown.
+= Diese Datei lässt sich nicht zeigen.
+The viewer stopped: the file may be damaged, or too big.
+= Die Ansicht hat aufgehört: Die Datei ist vielleicht kaputt oder zu groß.
+This takes unusually long ...
+= Das dauert ungewöhnlich lange …
+
+# --- Text (textedit.c, file.c) ---------------------------------------------------------------------
+This file is too big for the memory.
+= Diese Datei ist zu groß für den Speicher.
+The file is too big: only its start is shown.
+= Die Datei ist zu groß: Nur ihr Anfang wird gezeigt.
+Not clean text: only for reading.
+= Kein sauberer Text: nur zum Lesen.
+It has a line that is too long to be changed here.
+= Sie hat eine Zeile, die zu lang ist, um sie hier zu ändern.
+There is not enough memory for this
+= Dafür reicht der Speicher nicht
+Saved as UTF-8: the file has new letters now
+= Als UTF-8 gespeichert: Die Datei hat jetzt neue Buchstaben
+%s, %d line
+= %s, %d Zeile
+%s, %d lines
+= %s, %d Zeilen
+Lines
+= Zeilen
+Words
+= Wörter
+Characters
+= Zeichen
+Letters as
+= Zeichen als
+Line ends
+= Zeilenenden
+UTF-8 with mark
+= UTF-8 mit Kennung
+UTF-16 (big endian)
+= UTF-16 (Big Endian)
+
+# --- Office apps (office.c) ------------------------------------------------------------------------
+File
+= Datei
+Standard colours
+= Standardfarben
+New
+= Neu
+Recent
+= Zuletzt benutzt
+The files you open or save show up here.
+= Die Dateien, die du öffnest oder speicherst, erscheinen hier.
+Good morning
+= Guten Morgen
+Good afternoon
+= Guten Tag
+Good evening
+= Guten Abend
+%s  ·  %s, %d %s
+= %s  ·  %s, %d. %s
+
+# --- Kinds of files (filetype.c: shown in Files, Preview ...) --------------------------------------
+File
+= Datei
+Folder
+= Ordner
+JPEG picture
+= JPEG-Bild
+PNG picture
+= PNG-Bild
+GIF picture
+= GIF-Bild
+BMP picture
+= BMP-Bild
+WebP picture
+= WebP-Bild
+TIFF picture
+= TIFF-Bild
+QOI picture
+= QOI-Bild
+HEIC picture
+= HEIC-Bild
+Icon
+= Symbol
+Photoshop picture
+= Photoshop-Bild
+Word document
+= Word-Dokument
+Excel table
+= Excel-Tabelle
+PowerPoint slides
+= PowerPoint-Folien
+OpenDocument text
+= OpenDocument-Text
+OpenDocument table
+= OpenDocument-Tabelle
+OpenDocument slides
+= OpenDocument-Folien
+Book (EPUB)
+= Buch (EPUB)
+Old Office document
+= Altes Office-Dokument
+Rich text
+= Formatierter Text (RTF)
+PageBird document
+= PageBird-Dokument
+PowerBird slides
+= PowerBird-Folien
+CountBird table
+= CountBird-Tabelle
+Table (CSV)
+= Tabelle (CSV)
+Table (TSV)
+= Tabelle (TSV)
+Java archive
+= Java-Archiv
+Android app
+= Android-App
+GZIP archive
+= GZIP-Archiv
+XZ archive
+= XZ-Archiv
+Zstandard archive
+= Zstandard-Archiv
+Colibri installer
+= Colibri-Installer
+Font (TrueType)
+= Schrift (TrueType)
+Font (OpenType)
+= Schrift (OpenType)
+Font (web)
+= Schrift (Web)
+Font (web, WOFF2)
+= Schrift (Web, WOFF2)
+Sound (WAV)
+= Ton (WAV)
+Sound (MP3)
+= Ton (MP3)
+Sound (FLAC)
+= Ton (FLAC)
+Sound (Ogg)
+= Ton (Ogg)
+Music notes (MIDI)
+= Noten (MIDI)
+Sound (MPEG-4)
+= Ton (MPEG-4)
+Film (MPEG-4)
+= Film (MPEG-4)
+Film (Matroska)
+= Film (Matroska)
+Film (AVI)
+= Film (AVI)
+Program
+= Programm
+Windows program
+= Windows-Programm
+Mac program
+= Mac-Programm
+Java program part
+= Java-Programmteil
+SQLite database
+= SQLite-Datenbank
+Text
+= Text
+Subtitles
+= Untertitel
+Shell script
+= Shell-Skript
+Windows script
+= Windows-Skript
+PowerShell script
+= PowerShell-Skript
+Web page (HTML)
+= Webseite (HTML)
+Style sheet (CSS)
+= Stylesheet (CSS)
+Settings (INI)
+= Einstellungen (INI)
+Changes (diff)
+= Änderungen (diff)
+SVG drawing
+= SVG-Zeichnung
+PDF document
+= PDF-Dokument
+3D model (STL)
+= 3D-Modell (STL)
+3D model (OBJ)
+= 3D-Modell (OBJ)
+3D model (PLY)
+= 3D-Modell (PLY)
+3D model (glTF)
+= 3D-Modell (glTF)
+3D model (3MF)
+= 3D-Modell (3MF)
+ZIP archive
+= ZIP-Archiv
+TAR archive
+= TAR-Archiv
+7-Zip archive
+= 7-Zip-Archiv
+RAR archive
+= RAR-Archiv
+BZIP2 archive
+= BZIP2-Archiv
+G-code (3D printer)
+= G-Code (3D-Drucker)
+Empty file
+= Leere Datei

@@ -35,6 +35,13 @@ void size_text(char *t, int max, long n);
 const char *col(int which);
 enum { C_FOLDER, C_DIM, C_OK, C_WARN, C_OFF };
 
+/* Reports (the commands that came from the Terminal: wifi, ip, gpu ...): a line (or more, with '\n')
+   in a colour on the screen, plain text into a pipe; COL_ERROR goes to stderr */
+enum { COL_TEXT, COL_DIM, COL_GREEN, COL_YELLOW, COL_ERROR, COL_FOLDER };
+void out(int color, const char *fmt, ...);
+extern int out_failed;                  /* something went to COL_ERROR: the exit status */
+int net_resolve(const char *name, unsigned *ip);       /* a name (or address) -> ip; says why not. 1 = ok */
+
 /* Text commands: every line of the files given (or of stdin when none) to fn.
    Returns 1 if a file could not be read. */
 int each_line(int argc, char **argv, int first, void (*fn)(const char *line, const char *file));

@@ -167,7 +167,6 @@ enum { SORT_CPU, SORT_MEMORY, SORT_NAME };
 static int sort_by = SORT_CPU, scroll, selected_pid = -1;   /* -1 = nothing (the kernel itself is pid 0) */
 static int order[64];               /* the rows: index in procs */
 static enum { ASK_NONE, ASK_SURE, ASK_PASSWORD } asking;
-static char password[64];
 static char message[120];
 static CColor message_color;
 
@@ -220,7 +219,6 @@ static void end_selected(void) {
     else if (r == -C_EPERM) { snprintf(message, sizeof(message), "%s is part of Colibri: it needs the password.", p->name); message_color = RED; }
     else { snprintf(message, sizeof(message), "%s cannot be ended (the kernel keeps it).", p->name); message_color = RED; }
     asking = ASK_NONE;
-    memset(password, 0, sizeof(password));
     measure();
 }
 
@@ -228,36 +226,21 @@ static void ask_end(void) {
     CProcess *p = selected();
     message[0] = 0;
     if (!p) return;
-    if (p->system && c_sudo(0, 0) != 0 && c_sudo(0, 0) != 1) { asking = ASK_PASSWORD; ui.focus = 70; }   /* 0 = allowed now, 1 = no password set */
+    if (p->system && c_sudo(0, 0) != 0 && c_sudo(0, 0) != 1) asking = ASK_PASSWORD;   /* 0 = allowed now, 1 = no password set */
     else asking = ASK_SURE;
 }
 
-/* The bar at the bottom: "End PowerBird?" or the password for a part of Colibri */
+/* The bar at the bottom: "End PowerBird?" (for a part of Colibri the password is asked on a card, c_ask_sudo) */
 static void ask_bar(int x, int y, int w) {
     CProcess *p = selected();
     char t[120];
     if (!p) { asking = ASK_NONE; return; }
     c_round_rect(&win, x, y, w, 64, 10, c_theme.surface);
-    if (asking == ASK_SURE) {
-        snprintf(t, sizeof(t), p->system ? "End %s? It is part of Colibri: the screen may stop working until a restart."
-                                         : "End %s? Anything not saved in it is lost.", p->name);
-        c_text_wrap(&win, x + 16, y + 12, w - 240, t, C_FONT_NORMAL, c_theme.text);
-        if (c_button(&win, &ui, x + w - 210, y + 17, 90, C_BUTTON_H, "Cancel", 0) || ui.key == K_ESC) asking = ASK_NONE;
-        if (c_button(&win, &ui, x + w - 110, y + 17, 94, C_BUTTON_H, "End", 1) || ui.key == K_ENTER) end_selected();
-    } else {
-        int enter, r;
-        snprintf(t, sizeof(t), "%s is part of Colibri. Your password:", p->name);
-        c_text(&win, x + 16, y + 8, t, C_FONT_NORMAL, c_theme.text);
-        enter = c_password_field(&win, &ui, 70, x + 16, y + 30, 240, password, sizeof(password), "Password");
-        if (c_button(&win, &ui, x + w - 210, y + 30, 90, C_BUTTON_H, "Cancel", 0) || ui.key == K_ESC) {
-            asking = ASK_NONE; memset(password, 0, sizeof(password));
-        } else if (c_button(&win, &ui, x + w - 110, y + 30, 94, C_BUTTON_H, "End", 1) || enter) {
-            r = c_sudo(password, 0);
-            memset(password, 0, sizeof(password));
-            if (r == 0 || r == 1) end_selected();
-            else { snprintf(message, sizeof(message), "%s", c_sudo_text(r)); message_color = RED; }
-        }
-    }
+    snprintf(t, sizeof(t), p->system ? "End %s? It is part of Colibri: the screen may stop working until a restart."
+                                     : "End %s? Anything not saved in it is lost.", p->name);
+    c_text_wrap(&win, x + 16, y + 12, w - 240, t, C_FONT_NORMAL, c_theme.text);
+    if (c_button(&win, &ui, x + w - 210, y + 17, 90, C_BUTTON_H, "Cancel", 0) || ui.key == K_ESC) asking = ASK_NONE;
+    if (c_button(&win, &ui, x + w - 110, y + 17, 94, C_BUTTON_H, "End", 1) || ui.key == K_ENTER) end_selected();
 }
 
 static void header(int x, int y, const char *label, int key, int right_aligned) {
@@ -269,7 +252,7 @@ static void header(int x, int y, const char *label, int key, int right_aligned) 
 }
 
 static void programs_page(int top) {
-    int x = CX, w = win.w - CX - 24, right = x + w - 12, bottom = win.h - (asking ? 84 : 16) - (message[0] ? 28 : 0);
+    int x = CX, w = win.w - CX - 24, right = x + w - 12, bottom = win.h - (asking == ASK_SURE ? 84 : 16) - (message[0] ? 28 : 0);
     int c_cpu = right - 250, c_mem = right - 130, c_kind = right;
     int list_top = top + 30, visible, rows;
     char t[64];
@@ -318,7 +301,7 @@ static void programs_page(int top) {
         if (at >= scroll + visible) scroll = at - visible + 1;
     }
     if (message[0]) c_text(&win, x + 4, bottom + 6, message, C_FONT_NORMAL, message_color);
-    if (asking) ask_bar(x, win.h - 80, w);
+    if (asking == ASK_SURE) ask_bar(x, win.h - 80, w);
     else if (ui.key == K_DELETE && selected()) ask_end();
 }
 
@@ -447,6 +430,16 @@ static void draw(void) {
     case P_PERFORMANCE: performance_page(y + 8); break;
     case P_SENSORS: sensors_page(y + 8); break;
     case P_HISTORY: history_page(y + 8); break;
+    }
+    if (asking == ASK_PASSWORD) {                       /* a part of Colibri: the sudo password first */
+        CProcess *p = selected();
+        char t[80];
+        int a;
+        if (!p) { asking = ASK_NONE; return; }
+        snprintf(t, sizeof(t), "End %s?", p->name);
+        a = c_ask_sudo(&win, &ui, t, "It is part of Colibri: the screen may stop working until a restart.");
+        if (a == 1) end_selected();
+        if (a == 3) asking = ASK_NONE;
     }
 }
 

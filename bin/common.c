@@ -106,6 +106,34 @@ const char *col(int which) {
     return on_screen && which >= 0 && which <= C_OFF ? c[which] : "";
 }
 
+int out_failed;
+
+void out(int color, const char *fmt, ...) {
+    static const int ansi[] = {0, 90, 32, 33, 31, 34};
+    char t[2048];
+    va_list va;
+    FILE *to = color == COL_ERROR && !on_screen ? stderr : stdout;      /* (on the screen: in order with the rest) */
+    if (color == COL_ERROR) out_failed = 1;
+    va_start(va, fmt);
+    vsnprintf(t, sizeof(t), fmt, va);
+    va_end(va);
+    if (on_screen && color > 0 && color <= COL_FOLDER) fprintf(to, "\033[%dm%s\033[0m\n", ansi[color], t);
+    else fprintf(to, "%s\n", t);
+    fflush(to);
+}
+
+int net_resolve(const char *name, unsigned *ip) {
+    CNetInfo ni;
+    int r;
+    if (c_net_info(&ni) == 0 && ni.state != 3) {
+        fail("%s: no network (%s)", name, ni.state == 0 ? "no network card" : ni.state == 1 ? "not connected" : "still getting an address");
+        return 0;
+    }
+    if ((r = c_dns_lookup(name, ip, 5000)) == 0) return 1;
+    fail("%s: %s", name, r == -C_ENOENT ? "no such name" : "no answer from the name server");
+    return 0;
+}
+
 /* one line at a time (any length up to 8 KB), without the '\n' */
 static void lines_of(FILE *f, const char *name, void (*fn)(const char *, const char *)) {
     static char line[8192];

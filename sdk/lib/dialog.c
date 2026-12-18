@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include "colibri.h"
+#include "dialog.h"
 
 /* events for the app's own window that arrive while the dialog is open */
 #define KEEP_MAX 32
@@ -24,6 +25,18 @@ int c_dialog_kept_event(CEvent *e) {       /* (used by c_event) */
     memmove(kept, kept + 1, (size_t)(kept_n - 1) * sizeof(CEvent));
     kept_n--;
     return 1;
+}
+void c_dialog_begin(void) { dialog_open = 1; }
+void c_dialog_end(void) { dialog_open = 0; }
+int c_dialog_open(void) { return dialog_open; }
+int c_dialog_event(CWindow *w, CEvent *e, int timeout_ms) {
+    while (c_event(e, timeout_ms)) {
+        if (e->window == w->id) return 1;
+        if (e->type == EV_KEY || e->type == EV_MOUSE_DOWN || e->type == EV_MOUSE_UP ||
+            e->type == EV_MOUSE_MOVE || e->type == EV_WHEEL || e->type == EV_MENU) continue;   /* the dialog is in charge */
+        if (kept_n < KEEP_MAX) kept[kept_n++] = *e;
+    }
+    return 0;
 }
 
 typedef struct { char name[128]; int dir, ok; long size; } Entry;
@@ -118,10 +131,10 @@ static int run_dialog(CWindow *parent, int save, const char *title, const char *
     }
     if (!exists(dir)) snprintf(dir, sizeof(dir), "/documents");
     memset(&ui, 0, sizeof(ui));
-    if (dialog_open) return 0;
+    if (c_dialog_open()) return 0;
     if (c_window_open(&w, 680, 440, title ? title : (save ? "Save" : "Open"), WINDOW_TRANSPARENT | WINDOW_RESIZABLE) < 0) return 0;
     if (save) { ui.focus = 1; fresh = name[0] != 0; }
-    dialog_open = 1;
+    c_dialog_begin();
     read_dir(dir, save ? 0 : types);
 
     while (result < 0) {
@@ -155,8 +168,8 @@ static int run_dialog(CWindow *parent, int save, const char *title, const char *
         list_top = top + 4;
         list_h = w.h - BOTTOM - list_top;
         c_clip(&w, lx, list_top, w.w - lx, list_h);
-        if (!ent_n) c_text(&w, lx + (w.w - lx - c_text_width("This folder is empty", C_FONT_NORMAL)) / 2,
-                           list_top + 40, "This folder is empty", C_FONT_NORMAL, c_theme.text_dim);
+        if (!ent_n) c_text(&w, lx + (w.w - lx - c_text_width(c_tr("This folder is empty"), C_FONT_NORMAL)) / 2,
+                           list_top + 40, c_tr("This folder is empty"), C_FONT_NORMAL, c_theme.text_dim);
         for (i = 0; i < ent_n; i++) {
             int ry = list_top + i * ROW - scroll, hover;
             CColor tc = ents[i].ok ? c_theme.text : c_theme.text_dim;
@@ -185,15 +198,15 @@ static int run_dialog(CWindow *parent, int save, const char *title, const char *
             int by = w.h - BOTTOM + (BOTTOM - C_BUTTON_H) / 2, bx = w.w - 16;
             const char *ok_label = save ? "Save" : "Open";
             if (confirm) {
-                snprintf(msg, sizeof(msg), "\xe2\x80\x9c%s\xe2\x80\x9d already exists. Replace it?", name);
+                snprintf(msg, sizeof(msg), c_tr("\xe2\x80\x9c%s\xe2\x80\x9d already exists. Replace it?"), name);
                 c_text(&w, lx + 16, by + 6, msg, C_FONT_BOLD, c_theme.text);
                 bx -= 96;
                 if (c_button(&w, &ui, bx, by, 96, C_BUTTON_H, "Replace", 1) || ui.key == K_ENTER) { result = 1; ui.key = 0; }
                 bx -= 96 + 8;
                 if (c_button(&w, &ui, bx, by, 96, C_BUTTON_H, "Cancel", 0) || ui.key == K_ESC) { confirm = 0; ui.key = 0; }
             } else if (new_folder) {
-                c_text(&w, lx + 16, by + 6, "New folder:", C_FONT_NORMAL, c_theme.text_dim);
-                if (c_textfield(&w, &ui, 2, lx + 110, by, w.w - lx - 110 - 16 - 2 * 104, folder_name, sizeof(folder_name), "Name") ||
+                int fx = lx + 26 + c_text(&w, lx + 16, by + 6, c_tr("New folder:"), C_FONT_NORMAL, c_theme.text_dim);
+                if (c_textfield(&w, &ui, 2, fx, by, w.w - fx - 16 - 2 * 104, folder_name, sizeof(folder_name), "Name") ||
                     c_button(&w, &ui, w.w - 16 - 96, by, 96, C_BUTTON_H, "Create", 1)) {
                     if (folder_name[0] && !strchr(folder_name, '/')) {
                         char p[400];
@@ -211,7 +224,7 @@ static int run_dialog(CWindow *parent, int save, const char *title, const char *
                 bx -= 96 + 8;
                 if (c_button(&w, &ui, bx, by, 96, C_BUTTON_H, "Cancel", 0)) result = 0;
                 if (save) {
-                    c_text(&w, lx + 16, by + 6, "Save as:", C_FONT_NORMAL, c_theme.text_dim);
+                    int fx = lx + 26 + c_text(&w, lx + 16, by + 6, c_tr("Save as:"), C_FONT_NORMAL, c_theme.text_dim);
                     if (fresh && ui.focus == 1 && ui.key && ui.key != K_ENTER && ui.key != K_ESC) {
                         const char *dot = strrchr(name, '.');           /* first key: replace the name, keep the ending */
                         if (dot && dot != name) snprintf(ext, sizeof(ext), "%s", dot);
@@ -220,18 +233,18 @@ static int run_dialog(CWindow *parent, int save, const char *title, const char *
                         if (ui.key == K_BACKSPACE) ui.key = 0;
                     }
                     if (ui.clicked && ui.focus == 1) fresh = 0;
-                    if (c_textfield(&w, &ui, 1, lx + 90, by, bx - 16 - lx - 90, name, sizeof(name), "Name")) ok_clicked = 1;
+                    if (c_textfield(&w, &ui, 1, fx, by, bx - 16 - fx, name, sizeof(name), "Name")) ok_clicked = 1;
                     if (fresh && ui.focus == 1) {                       /* show the name part as selected */
                         const char *dot = strrchr(name, '.');
                         char stem[128];
                         int n = dot && dot != name ? (int)(dot - name) : (int)strlen(name);
                         memcpy(stem, name, (size_t)n); stem[n] = 0;
-                        c_round_rect(&w, lx + 90 + 10, by + 7, c_text_width(stem, C_FONT_NORMAL) + 4, C_BUTTON_H - 8, 4,
+                        c_round_rect(&w, fx + 10, by + 7, c_text_width(stem, C_FONT_NORMAL) + 4, C_BUTTON_H - 8, 4,
                                      (c_theme.accent & 0xFFFFFF) | 0x50000000u);
                     }
                 } else if (types && *types) {
                     char t[96];
-                    snprintf(t, sizeof(t), "Files: %s", types);
+                    snprintf(t, sizeof(t), c_tr("Files: %s"), types);
                     c_text(&w, lx + 16, by + 6, t, C_FONT_NORMAL, c_theme.text_dim);
                 }
                 if (ui.key == K_ESC) { result = 0; ui.key = 0; }
@@ -247,7 +260,7 @@ static int run_dialog(CWindow *parent, int save, const char *title, const char *
         if (place >= 0) { snprintf(dir, sizeof(dir), "%s", places[place].path); mkdir(dir, 0755); read_dir(dir, save ? 0 : types); sel = -1; scroll = 0; }
         if (chosen_row >= 0) {
             unsigned long long now = c_millis();
-            int twice = chosen_row == last_click_row && now - last_click < 450;
+            int twice = chosen_row == last_click_row && now - last_click < C_DOUBLE_CLICK;
             last_click = now; last_click_row = chosen_row;
             sel = chosen_row;
             if (ents[sel].dir) {
@@ -284,13 +297,7 @@ static int run_dialog(CWindow *parent, int save, const char *title, const char *
 
         /* --- wait for the next event --- */
         for (;;) {
-            if (!c_event(&e, (ui.focus && !confirm) ? 530 : -1)) break;      /* (cursor blinks) */
-            if (e.window != w.id) {                       /* for the app's own window */
-                if (e.type == EV_KEY || e.type == EV_MOUSE_DOWN || e.type == EV_MOUSE_UP ||
-                    e.type == EV_MOUSE_MOVE || e.type == EV_WHEEL || e.type == EV_MENU) continue;   /* the dialog is in charge */
-                if (kept_n < KEEP_MAX) kept[kept_n++] = e;
-                continue;
-            }
+            if (!c_dialog_event(&w, &e, (ui.focus && !confirm) ? 530 : -1)) break;      /* (cursor blinks) */
             if (e.type == EV_CLOSE) { result = 0; break; }
             if (e.type == EV_RESIZE) c_window_resize(&w, e.x, e.y);
             if (e.type == EV_WHEEL) {
@@ -317,7 +324,7 @@ static int run_dialog(CWindow *parent, int save, const char *title, const char *
         }
     }
     c_window_close(&w);
-    dialog_open = 0;
+    c_dialog_end();
     c_theme_load();
     if (result == 1) {
         char d[256];

@@ -6,7 +6,7 @@
    come; when every writer has closed its end, reading gives 0 = "the end".
    Writing into a full pipe waits until the reader took some; when nobody
    reads any more, the writer is ended (like SIGPIPE on Linux) -- otherwise
-   "yes | head" would run forever.
+   "yes | head" would run forever. A program that ignores that signal gets -C_EPIPE.
 
    A pipe made by the Terminal for a command is marked as a terminal ("tty"):
    then the program can ask its window size and switch the echo off (sudo
