@@ -220,6 +220,7 @@ static int load_package(const char *path) {
 /* --- Steps ---------------------------------------------------------------------- */
 enum { S_INTRO, S_PASSWORD, S_WORK, S_DONE, S_PROBLEM };
 static int step, uninstalling, file_index, need_new_pw;
+static uint64_t unsigned_asked;         /* "install it anyway?" is open since then (0 = it is not) */
 static char pw[64], pw2[64], pw_msg[120], current[120];
 static CWindow win;
 static CUi ui;
@@ -365,8 +366,31 @@ static void draw_intro(int x, int w) {
     if (c_button(&win, &ui, W - 24 - mw - 12 - cw, H - 56, cw, 34, "Cancel", 0)) exit(0);
     if (!missing[0] && (c_button(&win, &ui, W - 24 - mw, H - 56, mw, 34, main_label, 1) || ui.key == K_ENTER)) {
         ui.key = 0;
-        go_password(0);
+        if (signature == C_SIGNED_COLIBRI) go_password(0);
+        else { unsigned_asked = c_millis(); }    /* not signed: ask once more, in a window of its own */
     }
+}
+
+/* "Install it anyway?" over the page, for a package nobody signed. Its button counts only after a second,
+   and never by Enter: nobody says yes to it by typing on */
+static void draw_unsigned_question(void) {
+    int cw = 420, ch = 236, x = (W - cw) / 2, y = (H - ch) / 2, iw = cw - 48, ready = c_millis() - unsigned_asked > 1000;
+    char line[200];
+    c_fill(&win, 0, 0, W, H, C_RGBA(0, 0, 0, 110));
+    c_round_rect(&win, x, y, cw, ch, 14, c_theme.dark ? C_RGB(44, 47, 56) : C_RGB(250, 250, 252));
+    c_circle(&win, x + 24 + 16, y + 40, 16, C_COLOR_WARN);
+    c_round_rect(&win, x + 24 + 14, y + 28, 4, 14, 2, C_RGB(255, 255, 255));
+    c_circle(&win, x + 24 + 16, y + 48, 2, C_RGB(255, 255, 255));
+    c_text(&win, x + 72, y + 28, c_tr("Install it anyway?"), C_FONT_BOLD, c_theme.text);
+    snprintf(line, sizeof(line), c_tr("\"%s\" is not signed. Colibri cannot say who made it or whether someone changed it. "
+                                      "Only install it if you trust where it came from."), head->name);
+    c_text_wrap(&win, x + 24, y + 72, iw, line, C_FONT_NORMAL, c_theme.text_dim);
+    {
+        int b1 = bw("Cancel", 110), b2 = bw("Install Anyway", 150), by = y + ch - 24 - 34;
+        if (c_button(&win, &ui, x + cw - 24 - b2 - 12 - b1, by, b1, 34, "Cancel", 1) || ui.key == K_ESC) { unsigned_asked = 0; ui.key = 0; return; }
+        if (c_button(&win, &ui, x + cw - 24 - b2, by, b2, 34, "Install Anyway", 0) && ready) { unsigned_asked = 0; go_password(0); }
+    }
+    ui.key = 0;
 }
 
 static void draw_password(int x, int w) {
@@ -435,6 +459,14 @@ static void draw(void) {
     c_fill(&win, 0, 0, W, H, c_theme.background);
     if (step == S_PROBLEM && !head) { draw_problem(32, W - 64); return; }
     draw_steps();
+    if (step == S_INTRO && unsigned_asked) {            /* the question on top: the page below takes no click or key */
+        int clicked = ui.clicked, key = ui.key;
+        ui.clicked = 0; ui.key = 0;
+        draw_intro(x, w);
+        ui.clicked = clicked; ui.key = key;
+        draw_unsigned_question();
+        return;
+    }
     if (step == S_INTRO) draw_intro(x, w);
     else if (step == S_PASSWORD) draw_password(x, w);
     else if (step == S_WORK) draw_work(x, w);
@@ -452,11 +484,11 @@ int main(int argc, char **argv) {
     else snprintf(title, sizeof(title), "Installer");
     if (c_window_open(&win, W, H, title, WINDOW_TRANSPARENT) < 0) return 1;
     for (;;) {
-        int wait = step == S_WORK ? 0 : -1;
+        int wait = step == S_WORK ? 0 : unsigned_asked ? 250 : -1;      /* (the question's button wakes after a second) */
         if (c_event(&e, wait)) {
             if (e.type == EV_CLOSE) return 0;
             c_ui_event(&ui, &e);
-            if (e.type == EV_KEY && e.key == K_ESC && step != S_WORK) return 0;
+            if (e.type == EV_KEY && e.key == K_ESC && step != S_WORK && !unsigned_asked) return 0;
         }
         if (step == S_WORK) work();
         for (int was = -1; was != step; ) {           /* a button led to another page: show that one at once */

@@ -128,3 +128,9 @@ This package was changed after it was signed. Do not install it: it may contain 
 = ✓ Von Colibri geprüft: unverändert, seit es gebaut wurde.
 Not signed: only install it if you trust the source.
 = Nicht unterschrieben: Installier es nur, wenn du der Quelle traust.
+Install it anyway?
+= Trotzdem installieren?
+"%s" is not signed. Colibri cannot say who made it or whether someone changed it. Only install it if you trust where it came from.
+= „%s“ ist nicht unterschrieben. Colibri kann nicht sagen, wer es gemacht hat oder ob jemand etwas daran verändert hat. Installier es nur, wenn du der Quelle vertraust.
+Install Anyway
+= Trotzdem installieren

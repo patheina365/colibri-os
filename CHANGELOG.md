@@ -14,6 +14,14 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.7.0.1 — 18.12.2026
+
+Kleine Version.
+
+- **Unsignierte Pakete:** Der Installer fragt in einem eigenen Fenster „Trotzdem installieren?“.
+  Der Knopf geht erst nach einer Sekunde und nie mit Enter.
+- **Notfall-Konsole:** `test cpu` sagt jetzt, wie viele Kerne laufen (vorher stand dort noch „ein Kern“).
+
 ## 0.7.0.0 — 18.12.2026
 
 Große Version: Programme dürfen ins Netz (über das System), Python, unterschriebene Pakete und

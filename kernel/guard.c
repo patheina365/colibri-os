@@ -911,7 +911,7 @@ static void test_cpu(void) {
     int errors = 0, temp;
     const char *how;
     volatile u64 steps = 1000000;
-    say("  Processor: %s (tested: the first core -- Colibri uses one core so far)", cpu_name);
+    say("  Processor: %s, %d %s in use (tested: the core this console runs on)", cpu_name, smp_online, smp_online == 1 ? "core" : "cores");
     for (u64 i = 0; i < steps; i++) {                       /* multiply, divide, remainder */
         x = x * 6364136223846793005ull + 1442695040888963407ull;
         s += (x >> 33) / 7 + x % 1000003;
