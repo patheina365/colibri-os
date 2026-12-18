@@ -176,6 +176,68 @@ static int decode_png(const unsigned char *d, size_t n, Image *out) {
 }
 
 /* --- GIF (first frame) ------------------------------------------------------------------------ */
+static void gif_palette(const unsigned char *d, int size, uint32_t *pal) {
+    for (int i = 0; i < size; i++) pal[i] = 0xFF000000u | (d[i * 3] << 16) | (d[i * 3 + 1] << 8) | d[i * 3 + 2];
+}
+
+typedef struct { int ix, iy, iw, ih, interlaced, psize, transparent; const uint32_t *pal; } GifFrame;
+
+/* the LZW codes of one image into the picture (W x H). -1 = no memory */
+static int gif_lzw(const Buf *data, int min_code, const GifFrame *fr, uint32_t *px, int W, int H) {
+    unsigned short *prefix = malloc(4096 * 2);
+    unsigned char *suffix = malloc(4096), *stack = malloc(4097);
+    if (!prefix || !suffix || !stack) { free(prefix); free(suffix); free(stack); return -1; }
+    int clear = 1 << min_code, eoi = clear + 1, size = min_code + 1, next = eoi + 1, old = -1;
+    int first = 0;
+    for (int i = 0; i < clear; i++) { prefix[i] = 0xFFFF; suffix[i] = (unsigned char)i; }
+    uint32_t bits = 0;
+    int nbits = 0;
+    size_t q = 0;
+    long count = 0, total = (long)fr->iw * fr->ih;
+    int row = 0, col = 0, pass = 0;
+    static const int start[4] = {0, 4, 2, 1}, step[4] = {8, 8, 4, 2};
+    while (count < total) {
+        while (nbits < size && q < data->len) { bits |= (uint32_t)(unsigned char)data->data[q++] << nbits; nbits += 8; }
+        if (nbits < size) break;
+        int code = bits & ((1 << size) - 1);
+        bits >>= size;
+        nbits -= size;
+        if (code == clear) { size = min_code + 1; next = eoi + 1; old = -1; continue; }
+        if (code == eoi) break;
+        int sp = 0, c = code;
+        if (old < 0) {
+            if (code >= clear) break;
+            stack[sp++] = (unsigned char)code;
+            first = code;
+        } else {
+            if (code > next) break;                /* damaged: that one does not exist yet */
+            if (code >= next) { stack[sp++] = (unsigned char)first; c = old; }
+            while (c >= clear && sp < 4096) { stack[sp++] = suffix[c]; c = prefix[c]; }
+            if (c >= clear) break;
+            stack[sp++] = (unsigned char)c;
+            first = c;
+            if (next < 4096) { prefix[next] = (unsigned short)old; suffix[next] = (unsigned char)first; next++; }
+            if (next == (1 << size) && size < 12) size++;
+        }
+        old = code;
+        while (sp > 0 && count < total) {
+            int v = stack[--sp];
+            int yy = fr->iy + row, xx = fr->ix + col;
+            if (xx < W && yy < H && v < fr->psize && v != fr->transparent) px[(size_t)yy * W + xx] = fr->pal[v];
+            count++;
+            if (++col >= fr->iw) {
+                col = 0;
+                if (fr->interlaced) {
+                    row += step[pass];
+                    while (row >= fr->ih && pass < 3) { pass++; row = start[pass]; }
+                } else row++;
+            }
+        }
+    }
+    free(prefix); free(suffix); free(stack);
+    return 0;
+}
+
 static int decode_gif(const unsigned char *d, size_t n, Image *out) {
     if (n < 13 || memcmp(d, "GIF", 3)) return -1;
     int W = d[6] | (d[7] << 8), H = d[8] | (d[9] << 8);
@@ -186,7 +248,7 @@ static int decode_gif(const unsigned char *d, size_t n, Image *out) {
     if (flags & 0x80) {
         gsize = 2 << (flags & 7);
         if (p + gsize * 3 > n) return -1;
-        for (int i = 0; i < gsize; i++) gpal[i] = 0xFF000000u | (d[p + i * 3] << 16) | (d[p + i * 3 + 1] << 8) | d[p + i * 3 + 2];
+        gif_palette(d + p, gsize, gpal);
         p += gsize * 3;
     }
     if (W <= 0 || H <= 0 || (long)W * H > MAX_PIXELS) return -1;
@@ -200,21 +262,23 @@ static int decode_gif(const unsigned char *d, size_t n, Image *out) {
             while (p < n && d[p]) p += d[p] + 1;
             p++;
         } else if (b == 0x2C) {                   /* image */
+            GifFrame fr;
             if (p + 9 > n) return -1;
-            int ix = d[p] | (d[p + 1] << 8), iy = d[p + 2] | (d[p + 3] << 8);
-            int iw = d[p + 4] | (d[p + 5] << 8), ih = d[p + 6] | (d[p + 7] << 8);
+            fr.ix = d[p] | (d[p + 1] << 8); fr.iy = d[p + 2] | (d[p + 3] << 8);
+            fr.iw = d[p + 4] | (d[p + 5] << 8); fr.ih = d[p + 6] | (d[p + 7] << 8);
             int f = d[p + 8];
             p += 9;
-            uint32_t *pal = gpal;
-            int psize = gsize;
+            fr.pal = gpal;
+            fr.psize = gsize;
             if (f & 0x80) {
-                psize = 2 << (f & 7);
-                if (p + psize * 3 > n) return -1;
-                for (int i = 0; i < psize; i++) lpal[i] = 0xFF000000u | (d[p + i * 3] << 16) | (d[p + i * 3 + 1] << 8) | d[p + i * 3 + 2];
-                p += psize * 3;
-                pal = lpal;
+                fr.psize = 2 << (f & 7);
+                if (p + fr.psize * 3 > n) return -1;
+                gif_palette(d + p, fr.psize, lpal);
+                p += fr.psize * 3;
+                fr.pal = lpal;
             }
-            int interlaced = (f & 0x40) != 0;
+            fr.interlaced = (f & 0x40) != 0;
+            fr.transparent = transparent;
             if (p >= n) return -1;
             int min_code = d[p++];
             if (min_code < 2 || min_code > 11) return -1;
@@ -223,57 +287,7 @@ static int decode_gif(const unsigned char *d, size_t n, Image *out) {
             while (p < n && d[p]) { size_t L = d[p]; if (p + 1 + L > n) break; buf_add(&data, d + p + 1, L); p += L + 1; }
             p++;
             uint32_t *px = calloc((size_t)W * H, 4);
-            unsigned short *prefix = malloc(4096 * 2);
-            unsigned char *suffix = malloc(4096), *stack = malloc(4097);
-            if (!px || !prefix || !suffix || !stack) { free(px); free(prefix); free(suffix); free(stack); buf_free(&data); return -1; }
-            int clear = 1 << min_code, eoi = clear + 1, size = min_code + 1, next = eoi + 1, old = -1;
-            int first = 0;
-            for (int i = 0; i < clear; i++) { prefix[i] = 0xFFFF; suffix[i] = (unsigned char)i; }
-            uint32_t bits = 0;
-            int nbits = 0;
-            size_t q = 0;
-            long count = 0, total = (long)iw * ih;
-            int row = 0, col = 0, pass = 0;
-            static const int start[4] = {0, 4, 2, 1}, step[4] = {8, 8, 4, 2};
-            while (count < total) {
-                while (nbits < size && q < data.len) { bits |= (uint32_t)(unsigned char)data.data[q++] << nbits; nbits += 8; }
-                if (nbits < size) break;
-                int code = bits & ((1 << size) - 1);
-                bits >>= size;
-                nbits -= size;
-                if (code == clear) { size = min_code + 1; next = eoi + 1; old = -1; continue; }
-                if (code == eoi) break;
-                int sp = 0, c = code;
-                if (old < 0) {
-                    if (code >= clear) break;
-                    stack[sp++] = (unsigned char)code;
-                    first = code;
-                } else {
-                    if (code > next) break;                /* damaged: that one does not exist yet */
-                    if (code >= next) { stack[sp++] = (unsigned char)first; c = old; }
-                    while (c >= clear && sp < 4096) { stack[sp++] = suffix[c]; c = prefix[c]; }
-                    if (c >= clear) break;
-                    stack[sp++] = (unsigned char)c;
-                    first = c;
-                    if (next < 4096) { prefix[next] = (unsigned short)old; suffix[next] = (unsigned char)first; next++; }
-                    if (next == (1 << size) && size < 12) size++;
-                }
-                old = code;
-                while (sp > 0 && count < total) {
-                    int v = stack[--sp];
-                    int yy = iy + row, xx = ix + col;
-                    if (xx < W && yy < H && v < psize && v != transparent) px[(size_t)yy * W + xx] = pal[v];
-                    count++;
-                    if (++col >= iw) {
-                        col = 0;
-                        if (interlaced) {
-                            row += step[pass];
-                            while (row >= ih && pass < 3) { pass++; row = start[pass]; }
-                        } else row++;
-                    }
-                }
-            }
-            free(prefix); free(suffix); free(stack);
+            if (!px || gif_lzw(&data, min_code, &fr, px, W, H) < 0) { free(px); buf_free(&data); return -1; }
             buf_free(&data);
             out->w = W;
             out->h = H;
@@ -584,7 +598,8 @@ static int jscan(Jpg *j) {
     int single = j->nscomp == 1;
     if (single) {
         JComp *c = &j->comp[j->scomp[0]];
-        int bw = (j->w * c->h / j->hmax + 7) / 8, bh = (j->h * c->v / j->vmax + 7) / 8;
+        /* its own size rounded up, then whole blocks (one 4:2:0 row of 97 pixels has 49 samples: 7 blocks, not 6) */
+        int bw = ((j->w * c->h + j->hmax - 1) / j->hmax + 7) / 8, bh = ((j->h * c->v + j->vmax - 1) / j->vmax + 7) / 8;
         for (int by = 0; by < bh; by++)
             for (int bx = 0; bx < bw; bx++) {
                 if (j->restart && restart_left-- == 0) {
@@ -621,6 +636,147 @@ static int jscan(Jpg *j) {
     return 0;
 }
 
+/* DQT: the quantization tables */
+static void jpeg_dqt(Jpg *j, const unsigned char *s, const unsigned char *e) {
+    while (s < e) {
+        int pq = *s >> 4, tq = *s & 3;
+        s++;
+        for (int i = 0; i < 64; i++) {
+            int v = pq ? (s[i * 2] << 8) | s[i * 2 + 1] : s[i];
+            j->q[tq][zigzag[i]] = (unsigned short)v;
+        }
+        s += pq ? 128 : 64;
+    }
+}
+
+/* DHT: the Huffman tables. 1 = damaged */
+static int jpeg_dht(Jpg *j, const unsigned char *s, const unsigned char *e) {
+    while (s < e) {
+        int tc = *s >> 4, th = *s & 3;
+        s++;
+        JHuff *h = tc ? &j->hac[th] : &j->hdc[th];
+        int total = 0;
+        h->bits[0] = 0;
+        for (int i = 1; i <= 16; i++) { h->bits[i] = s[i - 1]; total += s[i - 1]; }
+        s += 16;
+        if (total > 256) return 1;
+        memcpy(h->vals, s, total);
+        s += total;
+        if (jhuff_build(h) < 0) return 1;
+    }
+    return 0;
+}
+
+/* SOF0, 1, 2: the size and the components, and room for their coefficients. -1 = not readable */
+static int jpeg_frame(Jpg *j, int m, const unsigned char *s) {
+    j->progressive = m == 0xC2;
+    j->h = (s[1] << 8) | s[2];
+    j->w = (s[3] << 8) | s[4];
+    j->ncomp = s[5];
+    if (j->ncomp != 1 && j->ncomp != 3 && j->ncomp != 4) return -1;
+    if (j->w <= 0 || j->h <= 0 || (long)j->w * j->h > MAX_PIXELS) return -1;
+    j->hmax = j->vmax = 1;
+    for (int i = 0; i < j->ncomp; i++) {
+        JComp *c = &j->comp[i];
+        c->id = s[6 + i * 3];
+        c->h = s[7 + i * 3] >> 4;
+        c->v = s[7 + i * 3] & 15;
+        c->tq = s[8 + i * 3] & 3;
+        if (c->h < 1 || c->h > 4 || c->v < 1 || c->v > 4) return -1;
+        if (c->h > j->hmax) j->hmax = c->h;
+        if (c->v > j->vmax) j->vmax = c->v;
+    }
+    j->mcux = (j->w + 8 * j->hmax - 1) / (8 * j->hmax);
+    j->mcuy = (j->h + 8 * j->vmax - 1) / (8 * j->vmax);
+    for (int i = 0; i < j->ncomp; i++) {
+        JComp *c = &j->comp[i];
+        c->bw = j->mcux * c->h;
+        c->bh = j->mcuy * c->v;
+        c->coef = calloc((size_t)c->bw * c->bh * 64, 2);
+        if (!c->coef) { for (int k = 0; k <= i; k++) free(j->comp[k].coef); return -1; }
+    }
+    return 0;
+}
+
+/* SOS: which components, then the scan itself; afterwards j->p is at the next marker. 0 = damaged, stop reading */
+static int jpeg_sos(Jpg *j, const unsigned char *s, size_t seg_end) {
+    j->nscomp = s[0];
+    if (j->nscomp < 1 || j->nscomp > 4) return 0;
+    for (int i = 0; i < j->nscomp; i++) {
+        int id = s[1 + i * 2], tables = s[2 + i * 2];
+        int k = 0;
+        while (k < j->ncomp && j->comp[k].id != id) k++;
+        if (k == j->ncomp) k = 0;
+        j->scomp[i] = k;
+        j->comp[k].hd = tables >> 4 & 3;
+        j->comp[k].ha = tables & 3;
+    }
+    const unsigned char *t = s + 1 + j->nscomp * 2;
+    j->ss = t[0];
+    j->se = t[1];
+    j->ah = t[2] >> 4;
+    j->al = t[2] & 15;
+    if (!j->progressive) { j->ss = 0; j->se = 63; j->ah = j->al = 0; }
+    if (j->se > 63 || j->ss > j->se || j->al > 13) return 0;
+    j->p = seg_end;
+    jscan(j);
+    /* continue after the entropy data: find the next marker */
+    while (j->p + 1 < j->n) {
+        if (j->d[j->p] == 0xFF && j->d[j->p + 1] != 0 && !(j->d[j->p + 1] >= 0xD0 && j->d[j->p + 1] <= 0xD7)) break;
+        j->p++;
+    }
+    return 1;
+}
+
+/* dequantize + IDCT into sample planes */
+static void jpeg_planes(Jpg *j) {
+    for (int i = 0; i < j->ncomp; i++) {
+        JComp *c = &j->comp[i];
+        c->pix = malloc((size_t)c->bw * 8 * c->bh * 8);
+        if (!c->pix) continue;
+        int stride = c->bw * 8;
+        for (int by = 0; by < c->bh; by++)
+            for (int bx = 0; bx < c->bw; bx++)
+                jidct(c->coef + ((size_t)by * c->bw + bx) * 64, j->q[c->tq], c->pix + (size_t)by * 8 * stride + bx * 8, stride);
+        free(c->coef);
+        c->coef = 0;
+    }
+}
+
+/* the samples of one pixel (v: one per component) as a colour */
+static uint32_t jpeg_color(const Jpg *j, const int *v) {
+    if (j->ncomp == 1) return 0xFF000000u | (v[0] << 16) | (v[0] << 8) | v[0];
+    int Y = v[0], cb = v[1] - 128, cr = v[2] - 128;
+    int r, g, b;
+    if (j->adobe && j->transform == 0 && j->ncomp == 3) { r = v[0]; g = v[1]; b = v[2]; }
+    else {
+        r = Y + ((91881 * cr) >> 16);
+        g = Y - ((22554 * cb + 46802 * cr) >> 16);
+        b = Y + ((116130 * cb) >> 16);
+    }
+    if (j->ncomp == 4) {             /* four colours, stored inverted (Adobe's way: 255 = no ink) */
+        int k = v[3];
+        if (j->adobe && j->transform == 2) {        /* YCCK: Y Cb Cr give the inverse of C M Y */
+            r = (255 - clamp8(r)) * k / 255; g = (255 - clamp8(g)) * k / 255; b = (255 - clamp8(b)) * k / 255;
+        } else { r = v[0] * k / 255; g = v[1] * k / 255; b = v[2] * k / 255; }   /* CMYK as it is */
+    }
+    return 0xFF000000u | (clamp8(r) << 16) | (clamp8(g) << 8) | clamp8(b);
+}
+
+static void jpeg_pixels(const Jpg *j, uint32_t *px) {
+    for (int y = 0; y < j->h; y++) {
+        for (int x = 0; x < j->w; x++) {
+            int v[4];
+            for (int i = 0; i < j->ncomp; i++) {
+                const JComp *c = &j->comp[i];
+                int sx = x * c->h / j->hmax, sy = y * c->v / j->vmax;
+                v[i] = c->pix[(size_t)sy * c->bw * 8 + sx];
+            }
+            px[(size_t)y * j->w + x] = jpeg_color(j, v);
+        }
+    }
+}
+
 static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
     if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) return -1;
     Jpg *j = calloc(1, sizeof(Jpg));
@@ -643,59 +799,12 @@ static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
         size_t seg_end = j->p + len;
         memcpy(j->part, d + j->p + 2, len - 2);
         memset(j->part + len - 2, 0, 600);
-        if (m == 0xDB) {
-            while (s < e) {
-                int pq = *s >> 4, tq = *s & 3;
-                s++;
-                for (int i = 0; i < 64; i++) {
-                    int v = pq ? (s[i * 2] << 8) | s[i * 2 + 1] : s[i];
-                    j->q[tq][zigzag[i]] = (unsigned short)v;
-                }
-                s += pq ? 128 : 64;
-            }
-        } else if (m == 0xC4) {
-            while (s < e) {
-                int tc = *s >> 4, th = *s & 3;
-                s++;
-                JHuff *h = tc ? &j->hac[th] : &j->hdc[th];
-                int total = 0;
-                h->bits[0] = 0;
-                for (int i = 1; i <= 16; i++) { h->bits[i] = s[i - 1]; total += s[i - 1]; }
-                s += 16;
-                if (total > 256) { fail = 1; break; }
-                memcpy(h->vals, s, total);
-                s += total;
-                if (jhuff_build(h) < 0) { fail = 1; break; }
-            }
-            if (fail) break;
+        if (m == 0xDB) jpeg_dqt(j, s, e);
+        else if (m == 0xC4) {
+            if ((fail = jpeg_dht(j, s, e))) break;
         } else if (m == 0xC0 || m == 0xC1 || m == 0xC2) {
             if (frame) break;                           /* there is only one */
-            j->progressive = m == 0xC2;
-            j->h = (s[1] << 8) | s[2];
-            j->w = (s[3] << 8) | s[4];
-            j->ncomp = s[5];
-            if (j->ncomp != 1 && j->ncomp != 3 && j->ncomp != 4) { free(j); return -1; }
-            if (j->w <= 0 || j->h <= 0 || (long)j->w * j->h > MAX_PIXELS) { free(j); return -1; }
-            j->hmax = j->vmax = 1;
-            for (int i = 0; i < j->ncomp; i++) {
-                JComp *c = &j->comp[i];
-                c->id = s[6 + i * 3];
-                c->h = s[7 + i * 3] >> 4;
-                c->v = s[7 + i * 3] & 15;
-                c->tq = s[8 + i * 3] & 3;
-                if (c->h < 1 || c->h > 4 || c->v < 1 || c->v > 4) { free(j); return -1; }
-                if (c->h > j->hmax) j->hmax = c->h;
-                if (c->v > j->vmax) j->vmax = c->v;
-            }
-            j->mcux = (j->w + 8 * j->hmax - 1) / (8 * j->hmax);
-            j->mcuy = (j->h + 8 * j->vmax - 1) / (8 * j->vmax);
-            for (int i = 0; i < j->ncomp; i++) {
-                JComp *c = &j->comp[i];
-                c->bw = j->mcux * c->h;
-                c->bh = j->mcuy * c->v;
-                c->coef = calloc((size_t)c->bw * c->bh * 64, 2);
-                if (!c->coef) { for (int k = 0; k <= i; k++) free(j->comp[k].coef); free(j); return -1; }
-            }
+            if (jpeg_frame(j, m, s) < 0) { free(j); return -1; }
             frame = 1;
         } else if (m >= 0xC3 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
             if (frame) break;
@@ -707,83 +816,18 @@ static int decode_jpeg(const unsigned char *d, size_t n, Image *out) {
             j->adobe = 1;
             j->transform = s[11];
         } else if (m == 0xDA) {
-            if (!frame) break;
-            j->nscomp = s[0];
-            if (j->nscomp < 1 || j->nscomp > 4) break;
-            for (int i = 0; i < j->nscomp; i++) {
-                int id = s[1 + i * 2], tables = s[2 + i * 2];
-                int k = 0;
-                while (k < j->ncomp && j->comp[k].id != id) k++;
-                if (k == j->ncomp) k = 0;
-                j->scomp[i] = k;
-                j->comp[k].hd = tables >> 4 & 3;
-                j->comp[k].ha = tables & 3;
-            }
-            const unsigned char *t = s + 1 + j->nscomp * 2;
-            j->ss = t[0];
-            j->se = t[1];
-            j->ah = t[2] >> 4;
-            j->al = t[2] & 15;
-            if (!j->progressive) { j->ss = 0; j->se = 63; j->ah = j->al = 0; }
-            if (j->se > 63 || j->ss > j->se || j->al > 13) break;
-            j->p = seg_end;
-            jscan(j);
+            if (!frame || !jpeg_sos(j, s, seg_end)) break;
             ok = 1;
-            /* continue after the entropy data: find the next marker */
-            while (j->p + 1 < n) {
-                if (d[j->p] == 0xFF && d[j->p + 1] != 0 && !(d[j->p + 1] >= 0xD0 && d[j->p + 1] <= 0xD7)) break;
-                j->p++;
-            }
             continue;
         }
         j->p = seg_end;
     }
     if (!ok) { for (int i = 0; i < j->ncomp; i++) free(j->comp[i].coef); free(j); return -1; }
-    /* dequantize + IDCT into sample planes */
-    for (int i = 0; i < j->ncomp; i++) {
-        JComp *c = &j->comp[i];
-        c->pix = malloc((size_t)c->bw * 8 * c->bh * 8);
-        if (!c->pix) continue;
-        int stride = c->bw * 8;
-        for (int by = 0; by < c->bh; by++)
-            for (int bx = 0; bx < c->bw; bx++)
-                jidct(c->coef + ((size_t)by * c->bw + bx) * 64, j->q[c->tq], c->pix + (size_t)by * 8 * stride + bx * 8, stride);
-        free(c->coef);
-        c->coef = 0;
-    }
+    jpeg_planes(j);
     uint32_t *px = malloc((size_t)j->w * j->h * 4);
     fail = !px;
     for (int i = 0; i < j->ncomp; i++) if (!j->comp[i].pix) fail = 1;
-    if (!fail) {
-        for (int y = 0; y < j->h; y++) {
-            for (int x = 0; x < j->w; x++) {
-                int v[4];
-                for (int i = 0; i < j->ncomp; i++) {
-                    JComp *c = &j->comp[i];
-                    int sx = x * c->h / j->hmax, sy = y * c->v / j->vmax;
-                    v[i] = c->pix[(size_t)sy * c->bw * 8 + sx];
-                }
-                uint32_t o;
-                if (j->ncomp == 1) o = 0xFF000000u | (v[0] << 16) | (v[0] << 8) | v[0];
-                else {
-                    int Y = v[0], cb = v[1] - 128, cr = v[2] - 128;
-                    int r, g, b;
-                    if (j->adobe && j->transform == 0 && j->ncomp == 3) { r = v[0]; g = v[1]; b = v[2]; }
-                    else {
-                        r = Y + ((91881 * cr) >> 16);
-                        g = Y - ((22554 * cb + 46802 * cr) >> 16);
-                        b = Y + ((116130 * cb) >> 16);
-                    }
-                    if (j->ncomp == 4) {             /* CMYK (Adobe: inverted) */
-                        int k = v[3];
-                        r = clamp8(r) * k / 255; g = clamp8(g) * k / 255; b = clamp8(b) * k / 255;
-                    }
-                    o = 0xFF000000u | (clamp8(r) << 16) | (clamp8(g) << 8) | clamp8(b);
-                }
-                px[(size_t)y * j->w + x] = o;
-            }
-        }
-    }
+    if (!fail) jpeg_pixels(j, px);
     for (int i = 0; i < j->ncomp; i++) { free(j->comp[i].pix); free(j->comp[i].coef); }
     if (fail) { free(px); free(j); return -1; }
     out->w = j->w;

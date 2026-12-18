@@ -14,6 +14,29 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.7.0.0 — 18.12.2026
+
+Große Version: Programme dürfen ins Netz (über das System), Python, unterschriebene Pakete und
+aufgeräumte Einstellungen.
+
+- **Einstellungen geordnet:** Die Seitenleiste hat Gruppen (Netz, Sicherheit, Persönlich, System, Apps).
+  Jede Seite zeigt zuerst eine Übersicht, ein Klick auf „›“ öffnet die Unterseite, „‹“ geht zurück.
+  Neu ist die Seite **Sicherheit**, und **Apps** hat für jede App eine eigene Seite.
+- **Datenschutz:** In einem neuen Tab legst du fest, welche Programme ins Netz dürfen. Gesperrte
+  bekommen gar keine Verbindung. Im Terminal: `privacy`, Ändern mit `sudo privacy block NAME`.
+  Dazu kommt, wer gerade den Bildschirm sieht.
+- **Netz für Linux-Programme:** Python, Java und andere fragen das System, das System verbindet sie.
+- **Python 3.13** gibt es als Laufzeit (wie Java): `python3` im Terminal, Pakete mit
+  `python3 -m pip install --user NAME`. Sie landen in `/documents/.local`.
+- **Unterschriebene Pakete:** Jede App und jede Laufzeit ist von Colibri unterschrieben. Der Installer
+  zeigt „Von Colibri geprüft“, warnt bei Paketen ohne Unterschrift und lehnt veränderte ab.
+- **Auf GitHub** hat jedes Paket einen eigenen Zweig, die Startseite listet sie nach Gruppen.
+- **Neue Symbole** und **viele Fehler behoben:** Zahlen in CountBird gingen beim Speichern verloren,
+  `printf`, Kommazahlen und Mathe waren ungenau, progressive und CMYK-JPEGs hatten falsche Farben, der
+  Browser hing bei langem CSS-Text, und ein präpariertes USB-Gerät konnte den Kern lange beschäftigen.
+- **CountBird 2.4, PowerBird 2.8, PageBird 2.7, Test Virus 1.2:** innen aufgeräumt.
+- Neue Tests für den Mac: `python3 tests/host/run_all.py` (über 16 000 Prüfungen).
+
 ## 0.6.1.0 — 18.12.2026
 
 Neue Einstellungen, neue Symbole, und das System ist auf Deutsch.

@@ -303,3 +303,163 @@ Not Now
 = Jetzt nicht
 Part of Colibri
 = Teil von Colibri
+
+# Privacy
+Privacy
+= Datenschutz
+MAY USE THE NETWORK
+= DARF INS NETZ
+Programs whose switch is off get no network at all. In the Terminal: privacy
+= Programme mit ausgeschaltetem Schalter bekommen gar kein Netz. Im Terminal: privacy
+no network
+= kein Netz
+runtime
+= Laufzeit
+No network for %s?
+= Kein Netz mehr für %s?
+Network for %s again?
+= %s wieder ins Netz lassen?
+It gets no connection at all from its next one on: no web, no names, no ping. Its other work goes on.
+= Ab der nächsten Verbindung bekommt es gar keine mehr: kein Web, keine Namen, kein Ping. Alles andere läuft weiter.
+It may connect to the internet again.
+= Es darf wieder ins Internet.
+Block
+= Sperren
+Allow
+= Erlauben
+The list could not be changed.
+= Die Liste ließ sich nicht ändern.
+
+# The order of Settings: groups, pages of their own
+NETWORK
+= NETZ
+PRIVACY & SECURITY
+= SICHERHEIT
+PERSONAL
+= PERSÖNLICH
+SYSTEM
+= SYSTEM
+APPS
+= APPS
+Security
+= Sicherheit
+About This PC
+= Über diesen PC
+Storage
+= Speicher
+Software Update
+= Software-Update
+Reset This PC
+= PC zurücksetzen
+%s free
+= %s frei
+Colibri looks for a USB stick with a newer version. Your files and settings stay as they are.
+= Colibri sucht einen USB-Stick mit einer neueren Version. Deine Dateien und Einstellungen bleiben, wie sie sind.
+Erases everything of yours on this PC: users, files and settings. Colibri starts like new.
+= Löscht alles von dir auf diesem PC: Benutzer, Dateien und Einstellungen. Colibri startet wie neu.
+Connection
+= Verbindung
+Connection Test
+= Verbindungstest
+Problem found
+= Problem gefunden
+Everything is fine
+= Alles in Ordnung
+No Wi-Fi card
+= Keine WLAN-Karte
+Colours
+= Farben
+Dark
+= Dunkel
+Light
+= Hell
+Wallpaper
+= Hintergrundbild
+Language
+= Sprache
+Time Zone
+= Zeitzone
+Layout
+= Layout
+Shortcuts
+= Tastenkürzel
+Sensors
+= Sensoren
+Graphics
+= Grafik
+Network (cable)
+= Netzwerk (Kabel)
+Keyboards and mice
+= Tastaturen und Mäuse
+Disks and sticks
+= Laufwerke und Sticks
+Sound
+= Ton
+Bluetooth
+= Bluetooth
+Cameras
+= Kameras
+Other
+= Sonstiges
+Mainboard (needs no driver)
+= Mainboard (braucht keinen Treiber)
+ABOUT
+= INFO
+Version
+= Version
+Size
+= Größe
+Folder
+= Ordner
+Computers That May Sign In
+= Computer, die sich anmelden dürfen
+Screen Recording
+= Bildschirmaufnahme
+%d without network
+= %d ohne Netz
+All may
+= Alle dürfen
+%d now
+= %d gerade
+Nobody now
+= Gerade niemand
+An app must ask before it sees the screen. While one does, a red sign shows in the top bar: a click on it shows what it sees, or ends it.
+= Eine App muss fragen, bevor sie den Bildschirm sieht. Solange sie es tut, steht oben in der Leiste ein rotes Zeichen: Ein Klick darauf zeigt, was sie sieht, oder beendet es.
+SEES THE SCREEN NOW
+= SIEHT GERADE DEN BILDSCHIRM
+Nobody
+= Niemand
+PACKAGES
+= PAKETE
+Signed by Colibri
+= Von Colibri unterschrieben
+installed with a check mark
+= wird mit Häkchen installiert
+Not signed
+= Nicht unterschrieben
+a warning first
+= erst eine Warnung
+Changed after signing
+= Nach dem Unterschreiben verändert
+refused
+= abgelehnt
+Colibri's key
+= Colibris Schlüssel
+SYSTEM AND FILES
+= SYSTEM UND DATEIEN
+Changing the system
+= Das System ändern
+needs your password (sudo)
+= braucht dein Passwort (sudo)
+Other users' files
+= Dateien anderer Benutzer
+closed to you
+= für dich gesperrt
+Passwords and keys
+= Passwörter und Schlüssel
+no program can open them
+= kein Programm kann sie öffnen
+Users and passwords
+= Benutzer und Passwörter
+Which apps may use the network or see the screen: Privacy.
+= Welche Apps ins Netz dürfen oder den Bildschirm sehen: Datenschutz.

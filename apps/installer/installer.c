@@ -45,7 +45,9 @@ typedef struct {
 } PkgFile;
 
 static unsigned char *pkg;
-static long pkg_size;
+static long pkg_size;                   /* the file's size ... */
+static size_t content;                  /* ... and of the package in it (without its signature) */
+static int signature;                   /* C_SIGNED_... (sdk/lib/sign.c) */
 static PkgHeader *head;
 static PkgFile *files;
 static char pkg_path[300], app_dir[160], problem[160];
@@ -175,11 +177,16 @@ static int load_package(const char *path) {
         snprintf(problem, sizeof(problem), "%s", c_tr("This is not a Colibri package."));
         return -1;
     }
+    signature = c_package_signed(pkg, (size_t)pkg_size, &content);
+    if (signature == C_SIGNED_CHANGED) {                /* someone changed it after it was signed */
+        snprintf(problem, sizeof(problem), "%s", c_tr("This package was changed after it was signed. Do not install it: it may contain harmful code."));
+        return -1;
+    }
     if (head->format == 1) head->kind = 0;
     if (head->kind > 1) { snprintf(problem, sizeof(problem), "%s", c_tr("This package needs a newer Colibri.")); return -1; }
     runtime = head->kind == 1;
-    if ((uint64_t)pkg_size < sizeof(PkgHeader) + (uint64_t)head->files * sizeof(PkgFile) ||
-        c_crc32(pkg + sizeof(PkgHeader), pkg_size - sizeof(PkgHeader)) != head->crc) {
+    if ((uint64_t)content < sizeof(PkgHeader) + (uint64_t)head->files * sizeof(PkgFile) ||
+        c_crc32(pkg + sizeof(PkgHeader), content - sizeof(PkgHeader)) != head->crc) {
         snprintf(problem, sizeof(problem), "%s", c_tr("The package is damaged (checksum wrong). Download it again."));
         return -1;
     }
@@ -187,7 +194,7 @@ static int load_package(const char *path) {
     files = (PkgFile *)(pkg + sizeof(PkgHeader));
     for (uint32_t i = 0; i < head->files; i++) {
         files[i].path[103] = 0;
-        if (!safe_path(files[i].path) || files[i].offset + files[i].size > (uint64_t)pkg_size) {
+        if (!safe_path(files[i].path) || files[i].offset > (uint64_t)content || files[i].size > (uint64_t)content - files[i].offset) {
             snprintf(problem, sizeof(problem), c_tr("The package contains a file it must not: %s"), files[i].path);
             return -1;
         }
@@ -323,8 +330,11 @@ static void draw_intro(int x, int w) {
     y += 40;
     snprintf(line, sizeof(line), c_tr("Version %s  ·  by %s"), head->version, head->author[0] ? head->author : c_tr("unknown"));
     c_text(&win, x, y, line, C_FONT_NORMAL, c_theme.text_dim);
-    y += 34;
-    y += c_text_wrap(&win, x, y, w, head->description, C_FONT_NORMAL, c_theme.text) + 22;
+    y += 26;
+    y += c_text_wrap(&win, x, y, w, c_tr(signature == C_SIGNED_COLIBRI ? "\xE2\x9C\x93 Checked by Colibri: unchanged since it was made."
+                                                                     : "Not signed: only install it if you trust the source."),
+                     C_FONT_NORMAL, signature == C_SIGNED_COLIBRI ? C_COLOR_GOOD : C_COLOR_WARN) + 14;
+    y += c_text_wrap(&win, x, y, w, head->description, C_FONT_NORMAL, c_theme.text) + 18;
     c_size_text(size, sizeof(size), head->size);
     {
         int rows = opens[0] ? 5 : 4;

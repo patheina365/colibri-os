@@ -845,6 +845,13 @@ int net_tcp_recv(int pid, int h, u8 *out, int max) {
     if (c->last_wnd < 8192 && TCP_BUF - c->rlen >= 16384) tcp_ack(c);   /* tell: room again */
     return n;
 }
+/* for poll: 1 = bytes to read, -1 = the other side finished or reset, 0 = nothing yet */
+int net_tcp_readable(int pid, int h) {
+    Tcp *c = tcp_get(pid, h);
+    if (!c) return -1;
+    if (c->rlen) return 1;
+    return c->fin_in || c->state == T_RESET ? -1 : 0;
+}
 void net_tcp_close(int pid, int h) {
     Tcp *c = tcp_get(pid, h);
     if (!c) return;

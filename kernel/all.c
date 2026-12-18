@@ -39,6 +39,7 @@
 #include "loader.c"
 #include "thread.c"
 #include "signal.c"
+#include "sock.c"
 #include "linux.c"
 #include "chardev.c"
 #include "shared.c"

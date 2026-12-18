@@ -47,6 +47,114 @@ static int clock_angle(int dx, int dy) {
 static int *colbuf;
 static int colbuf_n;
 
+/* a soft edge goes over the slide from left to right */
+static void trans_wipe(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, int w, int h, int p) {
+    int x, y;
+    int e = w / 5, pos = -e + (int)((long)(w + e) * p / 256);
+    for (y = 0; y < h; y++) {
+        uint32_t *o = out + (long)y * os;
+        const uint32_t *ra = a + (long)y * w, *rb = b + (long)y * w;
+        int l = pos < 0 ? 0 : pos > w ? w : pos, r = pos + e > w ? w : pos + e < 0 ? 0 : pos + e;
+        memcpy(o, rb, (size_t)l * 4);
+        for (x = l; x < r; x++) o[x] = blend2(rb[x], ra[x], (x - pos) * 256 / e);
+        memcpy(o + r, ra + r, (size_t)(w - r) * 4);
+    }
+}
+
+/* the new slide comes up from below over the old one, which gets darker */
+static void trans_cover(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, int w, int h, int p) {
+    int x, y;
+    int top = h - (int)((long)h * p / 256), k = 256 - p * 5 / 8;
+    for (y = 0; y < h; y++) {
+        uint32_t *o = out + (long)y * os;
+        if (y >= top) memcpy(o, b + (long)(y - top) * w, (size_t)w * 4);
+        else {
+            const uint32_t *ra = a + (long)y * w;
+            int kk = y >= top - 24 ? k * (top - y) / 24 + k / 3 : k;      /* a shadow above the edge */
+            if (kk > k) kk = k;
+            for (x = 0; x < w; x++) o[x] = dim(ra[x], kk);
+        }
+    }
+}
+
+/* the new slide shows in a circle that grows from the middle */
+static void trans_circle(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, int w, int h, int p) {
+    int y;
+    long cx = w / 2, cy = h / 2, R = (long)(sqrtf((float)cx * cx + (float)cy * cy) * p / 256);
+    for (y = 0; y < h; y++) {
+        uint32_t *o = out + (long)y * os;
+        const uint32_t *ra = a + (long)y * w, *rb = b + (long)y * w;
+        long dy = y - cy, span = R * R - dy * dy;
+        int s = span > 0 ? (int)sqrtf((float)span) : -1, l, r;
+        if (s < 0) { memcpy(o, ra, (size_t)w * 4); continue; }
+        l = (int)cx - s; r = (int)cx + s;
+        if (l < 0) l = 0;
+        if (r > w) r = w;
+        memcpy(o, ra, (size_t)l * 4);
+        memcpy(o + l, rb + l, (size_t)(r - l) * 4);
+        memcpy(o + r, ra + r, (size_t)(w - r) * 4);
+    }
+}
+
+/* the slides are two sides of a turning cube */
+static void trans_cube(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, int w, int h, int p) {
+    int x, y;
+    int bx = w - (int)((long)w * p / 256), cy = h / 2;
+    if (colbuf_n < w * 3) { free(colbuf); colbuf = malloc((size_t)w * 3 * sizeof(int)); colbuf_n = colbuf ? w * 3 : 0; }
+    if (!colbuf) { trans_frame(out, os, a, b, w, h, T_PUSH, p); return; }
+    for (x = 0; x < w; x++) {       /* for every column: where from, how high, how bright */
+        int f, sx, sh;
+        if (x < bx) { sx = (int)((long)x * w / (bx > 0 ? bx : 1)); f = 256 - (p / 5) * (bx - x) / (bx > 0 ? bx : 1); sh = 256 - p / 2; }
+        else { int nw = w - bx; sx = (int)((long)(x - bx) * w / (nw > 0 ? nw : 1)); f = 256 - ((256 - p) / 5) * (x - bx) / (nw > 0 ? nw : 1); sh = 128 + p / 2; sx |= 1 << 30; }
+        colbuf[x] = sx; colbuf[w + x] = (int)(((long)256 << 16) / f); colbuf[2 * w + x] = sh;
+    }
+    for (y = 0; y < h; y++) {
+        uint32_t *o = out + (long)y * os;
+        for (x = 0; x < w; x++) {
+            int sx = colbuf[x] & ~(1 << 30), sy = cy + (int)(((long)(y - cy) * colbuf[w + x]) >> 16);
+            const uint32_t *src = (colbuf[x] & (1 << 30)) ? b : a;
+            if (sx >= w) sx = w - 1;
+            o[x] = sy < 0 || sy >= h ? 0xFF000000u : dim(src[(long)sy * w + sx], colbuf[2 * w + x]);
+        }
+    }
+}
+
+/* the slide turns over like a card */
+static void trans_flip(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, int w, int h, int p) {
+    int x, y;
+    int q = p < 128 ? p : 256 - p, ws = 256 - q * 2, cx = w / 2, cy = h / 2;
+    const uint32_t *src = p < 128 ? a : b;
+    int half = (int)((long)cx * ws / 256), shade = 256 - q;
+    for (y = 0; y < h; y++) {
+        uint32_t *o = out + (long)y * os;
+        for (x = 0; x < w; x++) o[x] = 0xFF000000u;
+        if (ws < 4) continue;
+        for (x = cx - half; x < cx + half; x++) {
+            int d = x - cx, sx = cx + d * 256 / ws, grow = 256 + (q / 3) * (d < 0 ? -d : d) / (cx > 0 ? cx : 1) * (p < 128 ? -1 : 1) / 2;
+            int sy = cy + (y - cy) * 256 / (grow > 32 ? grow : 32);
+            if (x < 0 || x >= w || sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
+            o[x] = dim(src[(long)sy * w + sx], shade);
+        }
+    }
+}
+
+/* small squares change in a random order */
+static void trans_dissolve(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, int w, int h, int p) {
+    int x, y;
+    int bs = h / 54 > 2 ? h / 54 : 2;
+    for (y = 0; y < h; y++) {
+        uint32_t *o = out + (long)y * os;
+        const uint32_t *ra = a + (long)y * w, *rb = b + (long)y * w;
+        int by = y / bs;
+        for (x = 0; x < w; x += bs) {
+            uint32_t hsh = (uint32_t)(x / bs) * 73856093u ^ (uint32_t)by * 19349663u;
+            int n = w - x < bs ? w - x : bs;
+            hsh ^= hsh >> 13; hsh *= 0x5bd1e995u; hsh ^= hsh >> 15;
+            memcpy(o + x, (int)(hsh & 255) < p ? rb + x : ra + x, (size_t)n * 4);
+        }
+    }
+}
+
 /* One picture of a transition: from a to b, progress p 0..256 (real pixels) */
 void trans_frame(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, int w, int h, int type, int p) {
     int x, y;
@@ -69,18 +177,7 @@ void trans_frame(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, in
         }
         return;
     }
-    case T_WIPE: {                      /* a soft edge goes over the slide from left to right */
-        int e = w / 5, pos = -e + (int)((long)(w + e) * p / 256);
-        for (y = 0; y < h; y++) {
-            uint32_t *o = out + (long)y * os;
-            const uint32_t *ra = a + (long)y * w, *rb = b + (long)y * w;
-            int l = pos < 0 ? 0 : pos > w ? w : pos, r = pos + e > w ? w : pos + e < 0 ? 0 : pos + e;
-            memcpy(o, rb, (size_t)l * 4);
-            for (x = l; x < r; x++) o[x] = blend2(rb[x], ra[x], (x - pos) * 256 / e);
-            memcpy(o + r, ra + r, (size_t)(w - r) * 4);
-        }
-        return;
-    }
+    case T_WIPE: trans_wipe(out, os, a, b, w, h, p); return;
     case T_SPLIT: {                     /* opens from the middle like a door */
         int half = w / 2 * p / 256, l = w / 2 - half, r = w / 2 + half;
         for (y = 0; y < h; y++) {
@@ -92,20 +189,7 @@ void trans_frame(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, in
         }
         return;
     }
-    case T_COVER: {                     /* the new slide comes up from below over the old one, which gets darker */
-        int top = h - (int)((long)h * p / 256), k = 256 - p * 5 / 8;
-        for (y = 0; y < h; y++) {
-            uint32_t *o = out + (long)y * os;
-            if (y >= top) memcpy(o, b + (long)(y - top) * w, (size_t)w * 4);
-            else {
-                const uint32_t *ra = a + (long)y * w;
-                int kk = y >= top - 24 ? k * (top - y) / 24 + k / 3 : k;      /* a shadow above the edge */
-                if (kk > k) kk = k;
-                for (x = 0; x < w; x++) o[x] = dim(ra[x], kk);
-            }
-        }
-        return;
-    }
+    case T_COVER: trans_cover(out, os, a, b, w, h, p); return;
     case T_UNCOVER:                     /* "Shrink": the old slide gets smaller and fades away */
         for (y = 0; y < h; y++) memcpy(out + (long)y * os, b + (long)y * w, (size_t)w * 4);
         scaled_over(out, os, a, w, h, 256 - p * 3 / 8, 256 - p);
@@ -118,23 +202,7 @@ void trans_frame(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, in
         }
         scaled_over(out, os, b, w, h, 64 + p * 3 / 4, p < 128 ? p * 2 : 256);
         return;
-    case T_CIRCLE: {
-        long cx = w / 2, cy = h / 2, R = (long)(sqrtf((float)cx * cx + (float)cy * cy) * p / 256);
-        for (y = 0; y < h; y++) {
-            uint32_t *o = out + (long)y * os;
-            const uint32_t *ra = a + (long)y * w, *rb = b + (long)y * w;
-            long dy = y - cy, span = R * R - dy * dy;
-            int s = span > 0 ? (int)sqrtf((float)span) : -1, l, r;
-            if (s < 0) { memcpy(o, ra, (size_t)w * 4); continue; }
-            l = (int)cx - s; r = (int)cx + s;
-            if (l < 0) l = 0;
-            if (r > w) r = w;
-            memcpy(o, ra, (size_t)l * 4);
-            memcpy(o + l, rb + l, (size_t)(r - l) * 4);
-            memcpy(o + r, ra + r, (size_t)(w - r) * 4);
-        }
-        return;
-    }
+    case T_CIRCLE: trans_circle(out, os, a, b, w, h, p); return;
     case T_BLINDS: {                    /* the slats turn one after the other, top first */
         int n = 8, band = (h + n - 1) / n, delay = 28;
         for (y = 0; y < h; y++) {
@@ -145,59 +213,9 @@ void trans_frame(uint32_t *out, int os, const uint32_t *a, const uint32_t *b, in
         }
         return;
     }
-    case T_CUBE: {                      /* the slides are two sides of a turning cube */
-        int bx = w - (int)((long)w * p / 256), cy = h / 2;
-        if (colbuf_n < w * 3) { free(colbuf); colbuf = malloc((size_t)w * 3 * sizeof(int)); colbuf_n = colbuf ? w * 3 : 0; }
-        if (!colbuf) { trans_frame(out, os, a, b, w, h, T_PUSH, p); return; }
-        for (x = 0; x < w; x++) {       /* for every column: where from, how high, how bright */
-            int f, sx, sh;
-            if (x < bx) { sx = (int)((long)x * w / (bx > 0 ? bx : 1)); f = 256 - (p / 5) * (bx - x) / (bx > 0 ? bx : 1); sh = 256 - p / 2; }
-            else { int nw = w - bx; sx = (int)((long)(x - bx) * w / (nw > 0 ? nw : 1)); f = 256 - ((256 - p) / 5) * (x - bx) / (nw > 0 ? nw : 1); sh = 128 + p / 2; sx |= 1 << 30; }
-            colbuf[x] = sx; colbuf[w + x] = (int)(((long)256 << 16) / f); colbuf[2 * w + x] = sh;
-        }
-        for (y = 0; y < h; y++) {
-            uint32_t *o = out + (long)y * os;
-            for (x = 0; x < w; x++) {
-                int sx = colbuf[x] & ~(1 << 30), sy = cy + (int)(((long)(y - cy) * colbuf[w + x]) >> 16);
-                const uint32_t *src = (colbuf[x] & (1 << 30)) ? b : a;
-                if (sx >= w) sx = w - 1;
-                o[x] = sy < 0 || sy >= h ? 0xFF000000u : dim(src[(long)sy * w + sx], colbuf[2 * w + x]);
-            }
-        }
-        return;
-    }
-    case T_FLIP: {                      /* the slide turns over like a card */
-        int q = p < 128 ? p : 256 - p, ws = 256 - q * 2, cx = w / 2, cy = h / 2;
-        const uint32_t *src = p < 128 ? a : b;
-        int half = (int)((long)cx * ws / 256), shade = 256 - q;
-        for (y = 0; y < h; y++) {
-            uint32_t *o = out + (long)y * os;
-            for (x = 0; x < w; x++) o[x] = 0xFF000000u;
-            if (ws < 4) continue;
-            for (x = cx - half; x < cx + half; x++) {
-                int d = x - cx, sx = cx + d * 256 / ws, grow = 256 + (q / 3) * (d < 0 ? -d : d) / (cx > 0 ? cx : 1) * (p < 128 ? -1 : 1) / 2;
-                int sy = cy + (y - cy) * 256 / (grow > 32 ? grow : 32);
-                if (x < 0 || x >= w || sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
-                o[x] = dim(src[(long)sy * w + sx], shade);
-            }
-        }
-        return;
-    }
-    case T_DISSOLVE: {                  /* small squares change in a random order */
-        int bs = h / 54 > 2 ? h / 54 : 2;
-        for (y = 0; y < h; y++) {
-            uint32_t *o = out + (long)y * os;
-            const uint32_t *ra = a + (long)y * w, *rb = b + (long)y * w;
-            int by = y / bs;
-            for (x = 0; x < w; x += bs) {
-                uint32_t hsh = (uint32_t)(x / bs) * 73856093u ^ (uint32_t)by * 19349663u;
-                int n = w - x < bs ? w - x : bs;
-                hsh ^= hsh >> 13; hsh *= 0x5bd1e995u; hsh ^= hsh >> 15;
-                memcpy(o + x, (int)(hsh & 255) < p ? rb + x : ra + x, (size_t)n * 4);
-            }
-        }
-        return;
-    }
+    case T_CUBE: trans_cube(out, os, a, b, w, h, p); return;
+    case T_FLIP: trans_flip(out, os, a, b, w, h, p); return;
+    case T_DISSOLVE: trans_dissolve(out, os, a, b, w, h, p); return;
     case T_BLACK: {                     /* to black, then the new slide comes out of the black */
         const uint32_t *src = p < 128 ? a : b;
         int k = p < 128 ? 256 - p * 2 : (p - 128) * 2;

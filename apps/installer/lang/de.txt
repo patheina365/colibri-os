@@ -120,3 +120,11 @@ Could not write %s (stick full or not allowed).
 = %s konnte nicht geschrieben werden (Stick voll oder nicht erlaubt).
 Open a .colibri package to install it (double-click it in Files or on the desktop).
 = Öffne ein .colibri-Paket, um es zu installieren (mit einem Doppelklick in „Dateien“ oder auf dem Schreibtisch).
+
+# The signature
+This package was changed after it was signed. Do not install it: it may contain harmful code.
+= Dieses Paket wurde nach dem Unterschreiben verändert. Installier es nicht: Es kann schädlichen Code enthalten.
+✓ Checked by Colibri: unchanged since it was made.
+= ✓ Von Colibri geprüft: unverändert, seit es gebaut wurde.
+Not signed: only install it if you trust the source.
+= Nicht unterschrieben: Installier es nur, wenn du der Quelle traust.

@@ -112,6 +112,7 @@ static void stat_fill(Node *node, OpenFile *o, u64 b) {
         *(u64 *)(b + 64) = (node->size + 511) / 512;        /* st_blocks */
         *(u64 *)(b + 72) = *(u64 *)(b + 88) = *(u64 *)(b + 104) = 1700000000ull;   /* no times kept per file */
     } else if (o && o->pipe && !o->pipe->tty) *(u32 *)(b + 24) = 0010600;           /* a pipe */
+    else if (o && o->sock) *(u32 *)(b + 24) = 0140777;                               /* a socket */
     else *(u32 *)(b + 24) = 0020666;                                                 /* a device or a terminal */
     if (o && o->chr) *(u64 *)(b + 40) = chardev_rdev(chardev_of(o->chr));            /* st_rdev: which device */
 }
@@ -276,11 +277,57 @@ static i64 lx_execve(Frame *f, int dirfd, u64 upath, u64 uargv, u64 uenvp) {
 
 /* --- the translator ----------------------------------------------------------- */
 
-static Frame *linux_syscall(Frame *f) {
+/* Every call's answer: into rax; a waiting signal comes first (e.g. raise(): Linux delivers before returning) */
+static Frame *lx_answer(Frame *f, i64 ret) {
+    f->rax = ret;
+    if (cur->sig_pending & ~cur->sig_mask) return signal_deliver(f);
+    return f;
+}
+
+/* clone(flags, stack, ptid, ctid, tls): only threads, no fork */
+static i64 lx_clone(Frame *f, u64 a, u64 b, u64 c, u64 d, u64 e) {
+    i64 ret;
+    if ((a & (LX_CLONE_VM | LX_CLONE_SIGHAND | LX_CLONE_THREAD)) != (LX_CLONE_VM | LX_CLONE_SIGHAND | LX_CLONE_THREAD)) return -C_ENOSYS;
+    ret = thread_create(f, b, e, (a & LX_CLONE_SETTLS) != 0);
+    if (ret > 0) {
+        Thread *t = 0;
+        for (int i = 0; i < MAX_THREADS; i++) if (threads[i].tid == ret) t = &threads[i];
+        if ((a & LX_CLONE_PARENT_SETTID) && user_ok(c, 4)) *(u32 *)c = (u32)ret;
+        if (t && (a & LX_CLONE_CHILD_CLEARTID)) t->clear_tid = d;
+        if (t && (a & LX_CLONE_CHILD_SETTID) && user_ok(d, 4)) *(u32 *)d = (u32)ret;
+    }
+    return ret;
+}
+
+/* futex(addr, op, val, timeout, addr2, val3): WAIT puts the thread to sleep */
+static Frame *lx_futex(Frame *f, u64 a, u64 b, u64 c, u64 d, u64 e, u64 g) {
+    int op = a ? (int)(b & LX_FUTEX_CMD_MASK) : -1;
+    i64 ms = -1, ret;
+    if (op == 0 || op == 9) {                                                   /* WAIT, WAIT_BITSET */
+        if (d) {
+            u64 s, ns;
+            if (!user_ok(d, 16)) return lx_answer(f, -C_EFAULT);
+            s = ((u64 *)d)[0]; ns = ((u64 *)d)[1];
+            ms = (i64)(s * 1000 + (ns + 999999) / 1000000);
+            if (op == 9 && (b & 256)) ms = 10;                                  /* absolute wall clock time: wake early, the caller looks again */
+            else if (op == 9) ms = ms > (i64)ticks ? ms - (i64)ticks : 0;       /* absolute monotonic time */
+        }
+        return wait_on_address(f, a, (u32)c, ms);
+    }
+    if (op == 1 || op == 10) return lx_answer(f, wake_address(current, a, (int)c));   /* WAKE, WAKE_BITSET */
+    if (op == 3 || op == 4) {                                                   /* REQUEUE, CMP_REQUEUE */
+        if (op == 4 && *(volatile u32 *)a != (u32)g) return lx_answer(f, -C_EAGAIN);
+        ret = wake_address(current, a, (int)c);
+        ret += move_waiters(current, a, e, (int)d);
+        return lx_answer(f, ret);
+    }
+    return lx_answer(f, -C_ENOSYS);
+}
+
+/* Memory, threads and waiting; 0 if it is none of these */
+static Frame *lx_memory_threads(Frame *f) {
     u64 nr = f->rax, a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10, e = f->r8, g = f->r9;
     i64 ret = -C_ENOSYS;
-    char path[256];
-    int r;
     switch (nr) {
     /* memory */
     case 9:   ret = lx_mmap(a, b, c, d, (int)e, g); break;                          /* mmap */
@@ -293,18 +340,7 @@ static Frame *linux_syscall(Frame *f) {
     case 149: case 150: case 151: case 152: ret = 0; break;                         /* mlock & co: nothing is swapped */
 
     /* threads and waiting */
-    case 56: {                                                                      /* clone(flags, stack, ptid, ctid, tls) */
-        if ((a & (LX_CLONE_VM | LX_CLONE_SIGHAND | LX_CLONE_THREAD)) != (LX_CLONE_VM | LX_CLONE_SIGHAND | LX_CLONE_THREAD)) { ret = -C_ENOSYS; break; }   /* only threads, no fork */
-        ret = thread_create(f, b, e, (a & LX_CLONE_SETTLS) != 0);
-        if (ret > 0) {
-            Thread *t = 0;
-            for (int i = 0; i < MAX_THREADS; i++) if (threads[i].tid == ret) t = &threads[i];
-            if ((a & LX_CLONE_PARENT_SETTID) && user_ok(c, 4)) *(u32 *)c = (u32)ret;
-            if (t && (a & LX_CLONE_CHILD_CLEARTID)) t->clear_tid = d;
-            if (t && (a & LX_CLONE_CHILD_SETTID) && user_ok(d, 4)) *(u32 *)d = (u32)ret;
-        }
-        break;
-    }
+    case 56:  ret = lx_clone(f, a, b, c, d, e); break;                              /* clone(flags, stack, ptid, ctid, tls) */
     case 435: ret = -C_ENOSYS; break;                                               /* clone3: libraries fall back to clone */
     case 186: ret = cur->tid; break;                                                /* gettid */
     case 218: cur->clear_tid = a; ret = cur->tid; break;                            /* set_tid_address */
@@ -320,30 +356,7 @@ static Frame *linux_syscall(Frame *f) {
         else if (a == LX_ARCH_GET_FS) { if (user_ok(b, 8)) { *(u64 *)b = cur->fs_base; ret = 0; } else ret = -C_EFAULT; }
         else ret = -C_EINVAL;
         break;
-    case 202: {                                                                     /* futex(addr, op, val, timeout, addr2, val3) */
-        int op = a ? (int)(b & LX_FUTEX_CMD_MASK) : -1;
-        i64 ms = -1;
-        if (op == 0 || op == 9) {                                                   /* WAIT, WAIT_BITSET */
-            if (d) {
-                u64 s, ns;
-                if (!user_ok(d, 16)) { ret = -C_EFAULT; break; }
-                s = ((u64 *)d)[0]; ns = ((u64 *)d)[1];
-                ms = (i64)(s * 1000 + (ns + 999999) / 1000000);
-                if (op == 9 && (b & 256)) ms = 10;                                  /* absolute wall clock time: wake early, the caller looks again */
-                else if (op == 9) ms = ms > (i64)ticks ? ms - (i64)ticks : 0;       /* absolute monotonic time */
-            }
-            return wait_on_address(f, a, (u32)c, ms);
-        }
-        if (op == 1 || op == 10) { ret = wake_address(current, a, (int)c); break; } /* WAKE, WAKE_BITSET */
-        if (op == 3 || op == 4) {                                                   /* REQUEUE, CMP_REQUEUE */
-            if (op == 4 && *(volatile u32 *)a != (u32)g) { ret = -C_EAGAIN; break; }
-            ret = wake_address(current, a, (int)c);
-            ret += move_waiters(current, a, e, (int)d);
-            break;
-        }
-        ret = -C_ENOSYS;
-        break;
-    }
+    case 202: return lx_futex(f, a, b, c, d, e, g);                                 /* futex(addr, op, val, timeout, addr2, val3) */
     case 24: f->rax = 0; return schedule(f);                                        /* sched_yield */
     case 204:                                                                       /* sched_getaffinity: every running core */
         if (b < 8 || !user_ok(c, b > 128 ? 128 : b)) { ret = -C_EINVAL; break; }
@@ -360,7 +373,26 @@ static Frame *linux_syscall(Frame *f) {
         break;
     case 141: case 140: ret = 0; break;                                             /* setpriority / getpriority */
     case 143: case 144: case 145: case 146: case 147: case 148: ret = 0; break;     /* sched_*param / scheduler */
+    default:
+        return 0;
+    }
+    return lx_answer(f, ret);
+}
 
+/* getrusage(who, rusage*): the CPU time */
+static i64 lx_rusage(u64 a, u64 b) {
+    if (!user_ok(b, 144)) return -C_EFAULT;
+    memset((void *)b, 0, 144);
+    ((u64 *)b)[0] = (a == 1 ? cur->cpu_time : current->cpu_time) / 1000;       /* ru_utime */
+    ((u64 *)b)[1] = (a == 1 ? cur->cpu_time : current->cpu_time) % 1000 * 1000;
+    return 0;
+}
+
+/* Signals, who am I, limits and time; 0 if it is none of these */
+static Frame *lx_signals_ids_time(Frame *f) {
+    u64 nr = f->rax, a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10;
+    i64 ret = -C_ENOSYS;
+    switch (nr) {
     /* signals */
     case 13:  ret = sys_sigaction((int)a, b, c); break;
     case 14:  ret = sys_sigprocmask((int)a, b, c); break;
@@ -370,22 +402,6 @@ static Frame *linux_syscall(Frame *f) {
     case 62:  ret = signal_send((int)a, 0, (int)b); break;                          /* kill */
     case 200: ret = signal_send(current->pid, (int)a, (int)b); break;               /* tkill */
     case 234: ret = signal_send((int)a, (int)b, (int)c); break;                     /* tgkill */
-    case 137: case 138: {                                                           /* statfs, fstatfs: one disk */
-        u64 buf = b;
-        if (nr == 137 && (r = fetch_path(a, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
-        if (nr == 137 && !node_find(path)) { ret = -C_ENOENT; break; }
-        if (nr == 138 && !fd_get((int)a)) { ret = -C_EBADF; break; }
-        if (!user_ok(buf, 120)) { ret = -C_EFAULT; break; }
-        memset((void *)buf, 0, 120);
-        ((u64 *)buf)[0] = LX_MSDOS_SUPER_MAGIC;                                     /* f_type */
-        ((u64 *)buf)[1] = 4096;                                                     /* f_bsize */
-        ((u64 *)buf)[2] = memory_total() / 4096;                                    /* f_blocks */
-        ((u64 *)buf)[3] = ((u64 *)buf)[4] = memory_free() / 4096;                   /* f_bfree, f_bavail */
-        ((u64 *)buf)[8] = 255;                                                      /* f_namelen */
-        ((u64 *)buf)[9] = 4096;                                                     /* f_frsize */
-        ret = 0;
-        break;
-    }
 
     /* who am I */
     case 102: case 104: case 107: case 108: ret = 0; break;                         /* getuid getgid geteuid getegid */
@@ -402,13 +418,7 @@ static Frame *linux_syscall(Frame *f) {
     case 97:  ret = lx_rlimit((int)a, b); break;                                    /* getrlimit */
     case 160: ret = 0; break;                                                       /* setrlimit */
     case 302: ret = lx_rlimit((int)b, d); break;                                    /* prlimit64 */
-    case 98:                                                                        /* getrusage */
-        if (!user_ok(b, 144)) { ret = -C_EFAULT; break; }
-        memset((void *)b, 0, 144);
-        ((u64 *)b)[0] = (a == 1 ? cur->cpu_time : current->cpu_time) / 1000;       /* ru_utime */
-        ((u64 *)b)[1] = (a == 1 ? cur->cpu_time : current->cpu_time) % 1000 * 1000;
-        ret = 0;
-        break;
+    case 98:  ret = lx_rusage(a, b); break;                                         /* getrusage */
     case 318:                                                                       /* getrandom */
         ret = dev_read(FDEV_RANDOM, a, b);
         break;
@@ -429,8 +439,171 @@ static Frame *linux_syscall(Frame *f) {
         f->rax = 0;
         return schedule(f);
     }
+    default:
+        return 0;
+    }
+    return lx_answer(f, ret);
+}
 
-    /* files */
+/* statfs(path, buf) / fstatfs(fd, buf): one disk */
+static i64 lx_statfs(u64 nr, u64 a, u64 b) {
+    char path[256];
+    int r;
+    u64 buf = b;
+    if (nr == 137 && (r = fetch_path(a, path, sizeof(path))) <= 0) return path_err(r);
+    if (nr == 137 && !node_find(path)) return -C_ENOENT;
+    if (nr == 138 && !fd_get((int)a)) return -C_EBADF;
+    if (!user_ok(buf, 120)) return -C_EFAULT;
+    memset((void *)buf, 0, 120);
+    ((u64 *)buf)[0] = LX_MSDOS_SUPER_MAGIC;                                     /* f_type */
+    ((u64 *)buf)[1] = 4096;                                                     /* f_bsize */
+    ((u64 *)buf)[2] = memory_total() / 4096;                                    /* f_blocks */
+    ((u64 *)buf)[3] = ((u64 *)buf)[4] = memory_free() / 4096;                   /* f_bfree, f_bavail */
+    ((u64 *)buf)[8] = 255;                                                      /* f_namelen */
+    ((u64 *)buf)[9] = 4096;                                                     /* f_frsize */
+    return 0;
+}
+
+/* newfstatat(dirfd, path, buf, flags) */
+static i64 lx_fstatat(u64 a, u64 b, u64 c, u64 d) {
+    char path[256];
+    int r;
+    if ((d & LX_AT_EMPTY_PATH) && user_ok(b, 1) && !*(char *)b) {               /* the fd itself */
+        OpenFile *o = fd_get((int)a);
+        if (!o) return -C_EBADF;
+        if (!user_ok(c, 144)) return -C_EFAULT;
+        stat_fill(o->node, o, c);
+        return 0;
+    }
+    if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) return path_err(r);
+    return linux_stat(path, c);
+}
+
+/* readlink(path, buf, max) / readlinkat(dirfd, path, buf, max): only /proc/self/exe */
+static i64 lx_readlink(u64 nr, u64 a, u64 b, u64 c, u64 d) {
+    u64 up = nr == 89 ? a : b, buf = nr == 89 ? b : c, max = nr == 89 ? c : d;
+    char raw[256];
+    if (!fetch_string(up, raw, sizeof(raw))) return -C_EFAULT;
+    if (!strcmp(raw, "/proc/self/exe")) {
+        int n = strlen(current->path);
+        if (!user_ok(buf, max)) return -C_EFAULT;
+        if ((u64)n > max) n = (int)max;
+        memcpy((void *)buf, current->path, n);
+        return n;
+    }
+    return -C_EINVAL;                                                           /* Colibri has no links: "not a link" */
+}
+
+/* pread64 / pwrite64(fd, buf, n, pos) */
+static i64 lx_pread_write(u64 nr, u64 a, u64 b, u64 c, u64 d) {
+    OpenFile *o = fd_get((int)a);
+    u64 keep;
+    i64 ret;
+    if (!o) return -C_EBADF;
+    if (!o->node) return -29;                                                   /* ESPIPE */
+    keep = o->pos;
+    o->pos = d;
+    ret = nr == 17 ? sys_read((int)a, b, c) : sys_write((int)a, b, c);
+    o->pos = keep;
+    return ret;
+}
+
+/* readv / writev(fd, iov, count) */
+static i64 lx_readv_writev(u64 nr, u64 a, u64 b, u64 c) {
+    i64 total = 0;
+    if (c > 1024 || !user_ok(b, c * 16)) return -C_EINVAL;
+    for (u64 i = 0; i < c; i++) {
+        u64 base = ((u64 *)b)[i * 2], len = ((u64 *)b)[i * 2 + 1];
+        i64 n;
+        if (!len) continue;
+        n = nr == 19 ? sys_read((int)a, base, len) : sys_write((int)a, base, len);
+        if (n < 0) { if (!total) total = n; break; }
+        total += n;
+        if ((u64)n < len) break;
+    }
+    return total;
+}
+
+/* fchdir(fd) */
+static i64 lx_fchdir(u64 a) {
+    OpenFile *o = fd_get((int)a);
+    if (!o || !o->node || !o->node->is_dir) return -C_EBADF;
+    full_path(o->node, current->cwd, sizeof(current->cwd));
+    return 0;
+}
+
+/* mkdirat(dirfd, path, mode) */
+static i64 lx_mkdirat(u64 a, u64 b) {
+    char path[256];
+    int r;
+    if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) return path_err(r);
+    if (node_find(path)) return -C_EEXIST;
+    if (path_locked(path)) return -C_EPERM;
+    return node_create(path, 1) ? 0 : -C_ENOENT;
+}
+
+/* unlinkat(dirfd, path, flags) */
+/* unlink a file / rmdir an empty folder, as Linux does: rmtree and tempfile count on it */
+static i64 lx_remove(const char *path, int folder) {
+    Node *n = node_find(path);
+    if (!n) return -C_ENOENT;
+    if (folder && !n->is_dir) return -C_ENOTDIR;
+    if (!folder && n->is_dir) return -C_EISDIR;
+    if (folder && n->child) return -C_ENOTEMPTY;
+    if (path_locked(path) || programs_using(path, 0)) return -C_EPERM;
+    return node_delete(n);
+}
+static i64 lx_unlinkat(u64 a, u64 b, u64 c) {                                    /* c: AT_REMOVEDIR (0x200) = a folder */
+    char path[256];
+    int r;
+    if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) return path_err(r);
+    return lx_remove(path, (c & 0x200) != 0);
+}
+
+/* ftruncate(fd, length) */
+static i64 lx_ftruncate(u64 a, u64 b) {
+    OpenFile *o = fd_get((int)a);
+    if (o && o->chr) return chardev_resize(o->chr, b);                          /* shared memory (shared.c) */
+    if (!o || !o->node || o->node->is_dir || (o->flags & 3) == C_O_RDONLY) return -C_EBADF;     /* (opened for reading only) */
+    node_truncate(o->node, b);
+    files_changed(o->node);
+    return 0;
+}
+
+/* poll(fds, n, timeout ms, -1 = for ever): files are always ready, sockets when they are (sock.c). Nothing ready
+   and time left: LX_AGAIN, the call comes again (current->net_deadline keeps when it ends) */
+static i64 lx_poll(u64 a, u64 b, i64 timeout) {
+    u64 n = b, ready = 0;
+    if (n > 64 || !user_ok(a, n * 8)) return -C_EINVAL;
+    for (u64 i = 0; i < n; i++) {
+        int fd = *(int *)(a + i * 8);
+        short ev = *(short *)(a + i * 8 + 4), rev = 0;
+        OpenFile *o = fd_get(fd);
+        if (fd < 0) { *(short *)(a + i * 8 + 6) = 0; continue; }
+        if (!o) rev = LX_POLLNVAL;
+        else if (o->pipe) rev = ev & (o->wend ? 4 : 1);                         /* pipes: said ready; read/write wait themselves */
+        else if (o->chr) rev = chardev_poll(o->chr, ev);                         /* a driver's device: it says */
+        else if (o->sock) rev = sock_ready(o->sock, ev);                         /* a socket: bytes there, connected ... */
+        else rev = ev & 5;
+        *(short *)(a + i * 8 + 6) = rev;
+        if (rev) ready++;
+    }
+    if (!ready && timeout) {
+        if (!current->net_deadline) current->net_deadline = ticks + (timeout < 0 ? (u64)1 << 62 : (u64)timeout);
+        if (ticks < current->net_deadline) return LX_AGAIN;
+    }
+    current->net_deadline = 0;
+    return ready;
+}
+
+/* Files and starting programs; 0 if it is none of these */
+static Frame *lx_files(Frame *f) {
+    u64 nr = f->rax, a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10;
+    i64 ret = -C_ENOSYS;
+    char path[256];
+    int r;
+    switch (nr) {
+    case 137: case 138: ret = lx_statfs(nr, a, b); break;                           /* statfs, fstatfs: one disk */
     case 257:                                                                       /* openat(dirfd, path, flags, mode) */
         if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
         ret = file_open(path, (int)c);
@@ -439,95 +612,29 @@ static Frame *linux_syscall(Frame *f) {
         if ((r = fetch_path(a, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
         ret = linux_stat(path, b);
         break;
-    case 262:                                                                       /* newfstatat(dirfd, path, buf, flags) */
-        if ((d & LX_AT_EMPTY_PATH) && user_ok(b, 1) && !*(char *)b) {               /* the fd itself */
-            OpenFile *o = fd_get((int)a);
-            if (!o) { ret = -C_EBADF; break; }
-            if (!user_ok(c, 144)) { ret = -C_EFAULT; break; }
-            stat_fill(o->node, o, c);
-            ret = 0;
-            break;
-        }
-        if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
-        ret = linux_stat(path, c);
-        break;
+    case 262: ret = lx_fstatat(a, b, c, d); break;                                  /* newfstatat(dirfd, path, buf, flags) */
     case 332: ret = -C_ENOSYS; break;                                               /* statx: libraries fall back */
     case 21: case 269: case 439:                                                    /* access, faccessat, faccessat2 */
         r = nr == 21 ? fetch_path(a, path, sizeof(path)) : at_path((int)a, b, path, sizeof(path));
         if (r <= 0) { ret = path_err(r); break; }
         ret = node_find(path) || chardev_find(path) || dev_kind(path) ? 0 : -C_ENOENT;
         break;
-    case SYS_READLINK: case 267: {                                                  /* readlink, readlinkat */
-        u64 up = nr == 89 ? a : b, buf = nr == 89 ? b : c, max = nr == 89 ? c : d;
-        char raw[256];
-        if (!fetch_string(up, raw, sizeof(raw))) { ret = -C_EFAULT; break; }
-        if (!strcmp(raw, "/proc/self/exe")) {
-            int n = strlen(current->path);
-            if (!user_ok(buf, max)) { ret = -C_EFAULT; break; }
-            if ((u64)n > max) n = (int)max;
-            memcpy((void *)buf, current->path, n);
-            ret = n;
-        } else ret = -C_EINVAL;                                                     /* Colibri has no links: "not a link" */
+    case SYS_READLINK: case 267: ret = lx_readlink(nr, a, b, c, d); break;          /* readlink, readlinkat */
+    case 17: case 18: ret = lx_pread_write(nr, a, b, c, d); break;                  /* pread64, pwrite64(fd, buf, n, pos) */
+    case 19: case 20: ret = lx_readv_writev(nr, a, b, c); break;                    /* readv, writev(fd, iov, count) */
+    case 81:  ret = lx_fchdir(a); break;                                            /* fchdir */
+    case 258: ret = lx_mkdirat(a, b); break;                                        /* mkdirat */
+    case 263: ret = lx_unlinkat(a, b, c); break;                                    /* unlinkat */
+    case 84:                                                                        /* rmdir */
+        if ((r = fetch_path(a, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
+        ret = lx_remove(path, 1);
         break;
-    }
-    case 17: case 18: {                                                             /* pread64, pwrite64(fd, buf, n, pos) */
-        OpenFile *o = fd_get((int)a);
-        u64 keep;
-        if (!o) { ret = -C_EBADF; break; }
-        if (!o->node) { ret = -29; break; }                                         /* ESPIPE */
-        keep = o->pos;
-        o->pos = d;
-        ret = nr == 17 ? sys_read((int)a, b, c) : sys_write((int)a, b, c);
-        o->pos = keep;
+    case 90: case 91: case 268: case 92: case 93: case 94: case 260:               /* chmod, fchmod, fchmodat, chown ...: */
+    case 132: case 235: case 261: case 280:                                         /* utime, utimes, futimesat, utimensat: */
+        ret = 0;                                                                    /* Colibri keeps no modes, owners or times per file */
         break;
-    }
-    case 19: case 20: {                                                             /* readv, writev(fd, iov, count) */
-        i64 total = 0;
-        if (c > 1024 || !user_ok(b, c * 16)) { ret = -C_EINVAL; break; }
-        for (u64 i = 0; i < c; i++) {
-            u64 base = ((u64 *)b)[i * 2], len = ((u64 *)b)[i * 2 + 1];
-            i64 n;
-            if (!len) continue;
-            n = nr == 19 ? sys_read((int)a, base, len) : sys_write((int)a, base, len);
-            if (n < 0) { if (!total) total = n; break; }
-            total += n;
-            if ((u64)n < len) break;
-        }
-        ret = total;
-        break;
-    }
-    case 81: {                                                                      /* fchdir */
-        OpenFile *o = fd_get((int)a);
-        if (!o || !o->node || !o->node->is_dir) { ret = -C_EBADF; break; }
-        full_path(o->node, current->cwd, sizeof(current->cwd));
-        ret = 0;
-        break;
-    }
-    case 258:                                                                       /* mkdirat */
-        if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
-        if (node_find(path)) { ret = -C_EEXIST; break; }
-        if (path_locked(path)) { ret = -C_EPERM; break; }
-        ret = node_create(path, 1) ? 0 : -C_ENOENT;
-        break;
-    case 263: {                                                                     /* unlinkat */
-        Node *n;
-        if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
-        n = node_find(path);
-        if (!n) { ret = -C_ENOENT; break; }
-        if (path_locked(path) || programs_using(path, 0)) { ret = -C_EPERM; break; }
-        ret = node_delete(n);
-        break;
-    }
     case 319: ret = shared_new(); break;                                            /* memfd_create(name, flags) */
-    case 77: {                                                                      /* ftruncate */
-        OpenFile *o = fd_get((int)a);
-        if (o && o->chr) { ret = chardev_resize(o->chr, b); break; }                /* shared memory (shared.c) */
-        if (!o || !o->node || o->node->is_dir || (o->flags & 3) == C_O_RDONLY) { ret = -C_EBADF; break; }     /* (opened for reading only) */
-        node_truncate(o->node, b);
-        files_changed(o->node);
-        ret = 0;
-        break;
-    }
+    case 77:  ret = lx_ftruncate(a, b); break;                                      /* ftruncate */
     case 74: case 75: ret = fd_get((int)a) ? 0 : -C_EBADF; break;                   /* fsync, fdatasync: saved a moment later anyway */
     case 292: {                                                                     /* dup3(old, new, flags) = dup2 + O_CLOEXEC */
         Frame *back;
@@ -538,22 +645,11 @@ static Frame *linux_syscall(Frame *f) {
         if ((i64)f->rax >= 0 && (c & LX_O_CLOEXEC)) current->files[f->rax].flags |= LX_O_CLOEXEC;
         return back;
     }
-    case 7: {                                                                       /* poll(fds, n, timeout): files are always ready */
-        u64 n = b, ready = 0;
-        if (n > 64 || !user_ok(a, n * 8)) { ret = -C_EINVAL; break; }
-        for (u64 i = 0; i < n; i++) {
-            int fd = *(int *)(a + i * 8);
-            short ev = *(short *)(a + i * 8 + 4), rev = 0;
-            OpenFile *o = fd_get(fd);
-            if (fd < 0) { *(short *)(a + i * 8 + 6) = 0; continue; }
-            if (!o) rev = LX_POLLNVAL;
-            else if (o->pipe) rev = ev & (o->wend ? 4 : 1);                         /* pipes: said ready; read/write wait themselves */
-            else if (o->chr) rev = chardev_poll(o->chr, ev);                         /* a driver's device: it says */
-            else rev = ev & 5;
-            *(short *)(a + i * 8 + 6) = rev;
-            if (rev) ready++;
-        }
-        ret = ready;
+    case 7: case 271: {                                                             /* poll(fds, n, ms), ppoll(fds, n, timespec*, mask) */
+        i64 ms = (int)c;
+        if (nr == 271) ms = !c ? -1 : user_ok(c, 16) ? (i64)(((u64 *)c)[0] * 1000 + ((u64 *)c)[1] / 1000000) : 0;
+        ret = lx_poll(a, b, ms);
+        if (ret == LX_AGAIN) return net_wait(f, nr);                                /* nothing yet: look again soon */
         break;
     }
     case 59: case 322:                                                              /* execve, execveat */
@@ -563,10 +659,18 @@ static Frame *linux_syscall(Frame *f) {
         break;
     case 57: case 58: ret = -C_ENOSYS; break;                                       /* fork, vfork: Colibri starts programs new (posix_spawn later) */
     default:
-        klog("Linux call %lu not there yet (%s)", nr, current->name);
-        ret = -C_ENOSYS;
+        return 0;
     }
-    f->rax = ret;
-    if (cur->sig_pending & ~cur->sig_mask) return signal_deliver(f);   /* e.g. raise(): Linux delivers before returning */
-    return f;
+    return lx_answer(f, ret);
+}
+
+static Frame *linux_syscall(Frame *f) {
+    u64 nr = f->rax;
+    Frame *r = lx_memory_threads(f);
+    if (!r) r = lx_sockets(f);
+    if (!r) r = lx_signals_ids_time(f);
+    if (!r) r = lx_files(f);
+    if (r) return r;
+    klog("Linux call %lu not there yet (%s)", nr, current->name);
+    return lx_answer(f, -C_ENOSYS);
 }

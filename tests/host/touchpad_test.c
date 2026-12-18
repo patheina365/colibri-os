@@ -4,6 +4,7 @@
    clang -I kernel tests/host/touchpad_test.c kernel/hid.c kernel/touchpad.c -o /tmp/tp && /tmp/tp */
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include "hid.h"
 #include "touchpad.h"
 
@@ -92,5 +93,13 @@ int main(void) {
     { int f[][4] = {{1, 2, 900, 500}}; run(&t, &m, 1, f, 0, 0, 5005, ev); }
     must("one finger per message: both are there", t.f[0].used + t.f[1].used + t.f[2].used == 2);
     printf("%d failed\n", bad);
+    {   /* a forged device: sizes and counts of 4 billion must not keep the kernel busy or overflow */
+        static const uint8_t forged[] = {0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03,
+            0x77, 0xFF, 0xFF, 0xFF, 0xFF, 0x97, 0xFF, 0xFF, 0xFF, 0xFF, 0x81, 0x02,
+            0x05, 0x01, 0x09, 0x30, 0x77, 0xFF, 0xFF, 0xFF, 0x7F, 0x97, 0x00, 0x00, 0x00, 0x80, 0x81, 0x06, 0xC0};
+        clock_t at = clock();
+        hid_parse(forged, sizeof(forged), &m);
+        must("a forged description with giant counts is done at once", clock() - at < CLOCKS_PER_SEC / 10);
+    }
     return bad != 0;
 }

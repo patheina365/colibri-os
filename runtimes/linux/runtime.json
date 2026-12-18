@@ -1,5 +1,6 @@
 {
   "name": "Linux Base",
+  "group": "Runtimes",
   "version": "1.1",
   "author": "musl (MIT), glibc (LGPL)",
   "description": "What Linux programs need to start: musl 1.2.5 (Java uses it) and glibc 2.41 from Debian (most Linux programs and graphics drivers use it).",

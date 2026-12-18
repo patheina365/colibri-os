@@ -561,110 +561,128 @@ static int retry_fresh(Fetch *f) {
     return 1;
 }
 
+/* the steps of fetch_pump, one per state: each returns PUMP_ON to go on with the next step at once,
+   else what fetch_pump returns (0 = ask again later, 1 = done) */
+#define PUMP_ON (-1)
+
+static int pump_dns(Fetch *f, uint64_t now) {
+    int r = c_dns_lookup(f->u.host, &f->ip, 1);
+    if (r == 0) { f->state = F_CONNECT; return PUMP_ON; }
+    if (r == -C_ENOENT) { fail(f, c_tr("The name %s does not exist (the DNS server said no, or did not answer 4 times)"), f->u.host); return 1; }
+    if (r == -C_ENETUNREACH) { fail(f, c_tr("There is no network connection (DNS for %s)"), f->u.host); return 1; }
+    if (r != -C_ETIMEDOUT && r < 0) { fail_code(f, c_tr("Looking up the name failed"), r); return 1; }
+    if (now - f->last_activity > 12000) { fail(f, c_tr("The DNS server did not answer for %s within 12 seconds"), f->u.host); return 1; }
+    return 0;                                   /* the answer is on its way: ask again later */
+}
+
+static int pump_connect(Fetch *f, uint64_t now) {
+    int s = c_tcp_connect(f->ip, f->u.port, 10000);
+    if (s < 0) {
+        char what[300];
+        snprintf(what, sizeof(what), c_tr("Could not connect to %s"), f->u.host);
+        fail_code(f, what, s);
+        return 1;
+    }
+    Conn *c = calloc(1, sizeof(Conn));
+    if (!c) { c_tcp_close(s); fail(f, c_tr("Out of memory"), 0); return 1; }
+    c->sock = s;
+    conn_key(&f->u, c->key, sizeof(c->key));
+    f->conn = c;
+    f->last_activity = now;
+    if (!strcmp(f->u.scheme, "https")) {
+        c->tls = tls_new(s, f->u.host);
+        if (!c->tls) { fail(f, c_tr("Secure connection (HTTPS) is not available"), 0); return 1; }
+        f->state = F_HANDSHAKE;
+    } else f->state = F_SEND;
+    return PUMP_ON;
+}
+
+static int pump_handshake(Fetch *f, uint64_t now) {
+    int r = tls_handshake(f->conn->tls);
+    if (r > 0) { f->state = F_SEND; f->last_activity = now; return PUMP_ON; }
+    if (r < 0) { fail(f, "%s", tls_error(f->conn->tls)); return 1; }
+    if (now - f->last_activity > IDLE_TIMEOUT) { fail(f, c_tr("TLS handshake with %s: no answer for 25 seconds"), f->u.host); return 1; }
+    return 0;
+}
+
+static int pump_send(Fetch *f, uint64_t now) {
+    if (send_request(f) < 0) {
+        if (retry_fresh(f)) return PUMP_ON;
+        fail(f, c_tr("Could not send the request to %s"), f->u.host);
+        return 1;
+    }
+    f->state = F_HEAD;
+    f->last_activity = now;
+    return PUMP_ON;
+}
+
+/* F_HEAD, F_BODY: what came, the head once it is complete, then the body */
+static int pump_receive(Fetch *f, uint64_t now) {
+    char tmp[16384];
+    int n = conn_recv(f->conn, tmp, sizeof(tmp));
+    if (n > 0) {
+        buf_add(&f->in, tmp, n);
+        f->last_activity = now;
+    } else if (n == 0) {
+        if (now - f->last_activity > IDLE_TIMEOUT) {
+            char what[300];
+            snprintf(what, sizeof(what), c_tr("%s stopped sending for 25 seconds (%lu bytes came)"), f->u.host, (unsigned long)(f->body.len + f->in.len));
+            fail(f, "%s", what);
+            return 1;
+        }
+        return 0;
+    } else {
+        /* closed (or error) */
+        if (f->state == F_HEAD) {
+            if (retry_fresh(f)) return PUMP_ON;
+            if (n < -1 && f->conn->tls) { fail(f, "%s", tls_error(f->conn->tls)); return 1; }
+            fail(f, c_tr("%s closed the connection without an answer"), f->u.host);
+            return 1;
+        }
+        take_body(f);
+        if (f->chunked || (f->content_length >= 0 && (long)f->body.len < f->content_length)) {
+            /* cut off: show what came (like browsers do) */
+        }
+        finish(f, 0);
+        return f->state == F_DONE || f->state == F_ERROR;
+    }
+    if (f->state == F_HEAD) {
+        char *end = 0;
+        for (size_t i = 3; i < f->in.len; i++)
+            if (f->in.data[i] == '\n' && f->in.data[i - 1] == '\r' && f->in.data[i - 2] == '\n' && f->in.data[i - 3] == '\r') { end = f->in.data + i + 1; break; }
+        if (!end) {
+            if (f->in.len > 256 * 1024) { fail(f, c_tr("The answer from %s is broken"), f->u.host); return 1; }
+            return PUMP_ON;
+        }
+        size_t hl = end - f->in.data;
+        if (parse_head(f, hl) < 0) { fail(f, c_tr("The answer from %s is broken"), f->u.host); return 1; }
+        memmove(f->in.data, end, f->in.len - hl);
+        f->in.len -= hl;
+        if (f->status == 100) { f->status = 0; return PUMP_ON; }   /* "Continue": the real answer follows */
+        f->state = F_BODY;
+    }
+    int r = take_body(f);
+    if (r < 0) { fail(f, c_tr("The file is too big"), 0); return 1; }
+    if (r) { finish(f, 1); if (f->state == F_DONE || f->state == F_ERROR) return 1; }
+    return PUMP_ON;
+}
+
 int fetch_pump(Fetch *f) {
     if (!f) return 1;
     for (int steps = 0; steps < 64; steps++) {
         uint64_t now = c_millis();
         if (!f->started) f->started = now;
         if (f->state != f->last_state || !f->step_started) { f->last_state = f->state; f->step_started = now; }
+        int r = PUMP_ON;
         switch (f->state) {
         case F_DONE: case F_ERROR: return 1;
-        case F_DNS: {
-            int r = c_dns_lookup(f->u.host, &f->ip, 1);
-            if (r == 0) { f->state = F_CONNECT; break; }
-            if (r == -C_ENOENT) { fail(f, c_tr("The name %s does not exist (the DNS server said no, or did not answer 4 times)"), f->u.host); return 1; }
-            if (r == -C_ENETUNREACH) { fail(f, c_tr("There is no network connection (DNS for %s)"), f->u.host); return 1; }
-            if (r != -C_ETIMEDOUT && r < 0) { fail_code(f, c_tr("Looking up the name failed"), r); return 1; }
-            if (now - f->last_activity > 12000) { fail(f, c_tr("The DNS server did not answer for %s within 12 seconds"), f->u.host); return 1; }
-            return 0;                                   /* the answer is on its way: ask again later */
+        case F_DNS: r = pump_dns(f, now); break;
+        case F_CONNECT: r = pump_connect(f, now); break;
+        case F_HANDSHAKE: r = pump_handshake(f, now); break;
+        case F_SEND: r = pump_send(f, now); break;
+        case F_HEAD: case F_BODY: r = pump_receive(f, now); break;
         }
-        case F_CONNECT: {
-            int s = c_tcp_connect(f->ip, f->u.port, 10000);
-            if (s < 0) {
-                char what[300];
-                snprintf(what, sizeof(what), c_tr("Could not connect to %s"), f->u.host);
-                fail_code(f, what, s);
-                return 1;
-            }
-            Conn *c = calloc(1, sizeof(Conn));
-            if (!c) { c_tcp_close(s); fail(f, c_tr("Out of memory"), 0); return 1; }
-            c->sock = s;
-            conn_key(&f->u, c->key, sizeof(c->key));
-            f->conn = c;
-            f->last_activity = now;
-            if (!strcmp(f->u.scheme, "https")) {
-                c->tls = tls_new(s, f->u.host);
-                if (!c->tls) { fail(f, c_tr("Secure connection (HTTPS) is not available"), 0); return 1; }
-                f->state = F_HANDSHAKE;
-            } else f->state = F_SEND;
-            break;
-        }
-        case F_HANDSHAKE: {
-            int r = tls_handshake(f->conn->tls);
-            if (r > 0) { f->state = F_SEND; f->last_activity = now; break; }
-            if (r < 0) { fail(f, "%s", tls_error(f->conn->tls)); return 1; }
-            if (now - f->last_activity > IDLE_TIMEOUT) { fail(f, c_tr("TLS handshake with %s: no answer for 25 seconds"), f->u.host); return 1; }
-            return 0;
-        }
-        case F_SEND:
-            if (send_request(f) < 0) {
-                if (retry_fresh(f)) break;
-                fail(f, c_tr("Could not send the request to %s"), f->u.host);
-                return 1;
-            }
-            f->state = F_HEAD;
-            f->last_activity = now;
-            break;
-        case F_HEAD: case F_BODY: {
-            char tmp[16384];
-            int n = conn_recv(f->conn, tmp, sizeof(tmp));
-            if (n > 0) {
-                buf_add(&f->in, tmp, n);
-                f->last_activity = now;
-            } else if (n == 0) {
-                if (now - f->last_activity > IDLE_TIMEOUT) {
-                    char what[300];
-                    snprintf(what, sizeof(what), c_tr("%s stopped sending for 25 seconds (%lu bytes came)"), f->u.host, (unsigned long)(f->body.len + f->in.len));
-                    fail(f, "%s", what);
-                    return 1;
-                }
-                return 0;
-            } else {
-                /* closed (or error) */
-                if (f->state == F_HEAD) {
-                    if (retry_fresh(f)) break;
-                    if (n < -1 && f->conn->tls) { fail(f, "%s", tls_error(f->conn->tls)); return 1; }
-                    fail(f, c_tr("%s closed the connection without an answer"), f->u.host);
-                    return 1;
-                }
-                take_body(f);
-                if (f->chunked || (f->content_length >= 0 && (long)f->body.len < f->content_length)) {
-                    /* cut off: show what came (like browsers do) */
-                }
-                finish(f, 0);
-                return f->state == F_DONE || f->state == F_ERROR;
-            }
-            if (f->state == F_HEAD) {
-                char *end = 0;
-                for (size_t i = 3; i < f->in.len; i++)
-                    if (f->in.data[i] == '\n' && f->in.data[i - 1] == '\r' && f->in.data[i - 2] == '\n' && f->in.data[i - 3] == '\r') { end = f->in.data + i + 1; break; }
-                if (!end) {
-                    if (f->in.len > 256 * 1024) { fail(f, c_tr("The answer from %s is broken"), f->u.host); return 1; }
-                    break;
-                }
-                size_t hl = end - f->in.data;
-                if (parse_head(f, hl) < 0) { fail(f, c_tr("The answer from %s is broken"), f->u.host); return 1; }
-                memmove(f->in.data, end, f->in.len - hl);
-                f->in.len -= hl;
-                if (f->status == 100) { f->status = 0; break; }   /* "Continue": the real answer follows */
-                f->state = F_BODY;
-            }
-            int r = take_body(f);
-            if (r < 0) { fail(f, c_tr("The file is too big"), 0); return 1; }
-            if (r) { finish(f, 1); if (f->state == F_DONE || f->state == F_ERROR) return 1; }
-            break;
-        }
-        }
+        if (r != PUMP_ON) return r;
     }
     return 0;
 }

@@ -782,91 +782,91 @@ static int known_function(const char *name) {
     return strstr(known_fns, w) != 0;
 }
 
-static double function(const char *name) {
-    double v[4] = {0, 0, 0, 0};
-    int n;
-    static const char *const aggs[] = {"SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT", "PRODUCT", "AND", "OR"};
-    for (unsigned k = 0; k < sizeof(aggs) / sizeof(aggs[0]); k++) {
-        if (strcmp(name, aggs[k])) continue;
-        Agg a = {0, 1, 0, 0, 0, 1, 0};
-        skip();
-        if (*pp != ')') {
-            for (;;) {
-                agg_arg(&a);
-                skip();
-                if (*pp == ',' || *pp == ';') { pp++; continue; }
-                if (*pp == ')') break;
-                fail(E_SYNTAX);
-                return 0;
-            }
-        }
-        pp++;
-        switch (k) {
-        case 0: return a.sum;
-        case 1: case 2: if (!a.n) { fail(E_DIV); return 0; } return a.sum / a.n;
-        case 3: return a.n ? a.lo : 0;
-        case 4: return a.n ? a.hi : 0;
-        case 5: return a.n;
-        case 6: return a.n ? a.prod : 0;
-        case 7: return a.n && a.all_true;
-        default: return a.any_true;
-        }
-    }
-    if (!strcmp(name, "IF")) {
-        /* only the chosen branch may bring its error along; text comes along too */
-        double cond, yes, no = 0;
-        int e0 = perr, ey, en = 0, yt = 0, nt = 0;
-        char ys[MAXTEXT], ns[MAXTEXT];
-        cond = num(compare());
-        skip();
-        if (*pp != ',' && *pp != ';') { fail(E_SYNTAX); return 0; }
-        pp++;
-        perr = 0;
-        yes = compare();
-        if (tx) { yt = 1; snprintf(ys, sizeof(ys), "%s", tx); tx = 0; }
-        ey = perr;
-        skip();
-        if (*pp == ',' || *pp == ';') {
-            pp++; perr = 0;
-            no = compare();
-            if (tx) { nt = 1; snprintf(ns, sizeof(ns), "%s", tx); tx = 0; }
-            en = perr;
-            skip();
-        }
-        if (*pp != ')') { perr = e0; fail(E_SYNTAX); return 0; }
-        pp++;
-        perr = e0;
-        if (ey == E_SYNTAX || en == E_SYNTAX) { fail(E_SYNTAX); return 0; }
-        if (cond != 0) { if (ey) fail(ey); if (yt) fn_tx = keep_text(ys); return yes; }
-        if (en) fail(en);
-        if (nt) fn_tx = keep_text(ns);
-        return no;
-    }
-    if (!strcmp(name, "COUNTIF")) return count_if(0);
-    if (!strcmp(name, "SUMIF")) return count_if(1);
-    if (!strcmp(name, "AVERAGEIF")) return count_if(2);
-    if (!strcmp(name, "VLOOKUP")) return vlookup();
-    if (!strcmp(name, "COUNTA")) {                         /* how many cells are not empty */
-        int cnt = 0;
-        skip();
-        if (*pp == ')') { pp++; return 0; }
+/* SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, AND, OR (k: the place in the list in function) */
+static double fn_aggregate(unsigned k) {
+    Agg a = {0, 1, 0, 0, 0, 1, 0};
+    skip();
+    if (*pp != ')') {
         for (;;) {
-            Range g;
-            if (range_arg(&g)) {
-                Sheet *home = D;
-                if (g.sh) {
-                    bind_data(g.sh);
-                    for (int r = g.r0; r <= g.r1; r++)
-                        for (int c = g.c0; c <= g.c1; c++) cnt += cell[r * COLS + c] != 0;
-                    bind_data(home);
-                }
-            } else { compare(); tx = 0; cnt++; }
-            if (arg_sep()) continue;
-            arg_end();
-            return cnt;
+            agg_arg(&a);
+            skip();
+            if (*pp == ',' || *pp == ';') { pp++; continue; }
+            if (*pp == ')') break;
+            fail(E_SYNTAX);
+            return 0;
         }
     }
-    n = args_scalar(v, 4);
+    pp++;
+    switch (k) {
+    case 0: return a.sum;
+    case 1: case 2: if (!a.n) { fail(E_DIV); return 0; } return a.sum / a.n;
+    case 3: return a.n ? a.lo : 0;
+    case 4: return a.n ? a.hi : 0;
+    case 5: return a.n;
+    case 6: return a.n ? a.prod : 0;
+    case 7: return a.n && a.all_true;
+    default: return a.any_true;
+    }
+}
+
+/* IF(condition, yes, no) */
+static double fn_if(void) {
+    /* only the chosen branch may bring its error along; text comes along too */
+    double cond, yes, no = 0;
+    int e0 = perr, ey, en = 0, yt = 0, nt = 0;
+    char ys[MAXTEXT], ns[MAXTEXT];
+    cond = num(compare());
+    skip();
+    if (*pp != ',' && *pp != ';') { fail(E_SYNTAX); return 0; }
+    pp++;
+    perr = 0;
+    yes = compare();
+    if (tx) { yt = 1; snprintf(ys, sizeof(ys), "%s", tx); tx = 0; }
+    ey = perr;
+    skip();
+    if (*pp == ',' || *pp == ';') {
+        pp++; perr = 0;
+        no = compare();
+        if (tx) { nt = 1; snprintf(ns, sizeof(ns), "%s", tx); tx = 0; }
+        en = perr;
+        skip();
+    }
+    if (*pp != ')') { perr = e0; fail(E_SYNTAX); return 0; }
+    pp++;
+    perr = e0;
+    if (ey == E_SYNTAX || en == E_SYNTAX) { fail(E_SYNTAX); return 0; }
+    if (cond != 0) { if (ey) fail(ey); if (yt) fn_tx = keep_text(ys); return yes; }
+    if (en) fail(en);
+    if (nt) fn_tx = keep_text(ns);
+    return no;
+}
+
+/* COUNTA: how many cells are not empty */
+static double fn_counta(void) {
+    int cnt = 0;
+    skip();
+    if (*pp == ')') { pp++; return 0; }
+    for (;;) {
+        Range g;
+        if (range_arg(&g)) {
+            Sheet *home = D;
+            if (g.sh) {
+                bind_data(g.sh);
+                for (int r = g.r0; r <= g.r1; r++)
+                    for (int c = g.c0; c <= g.c1; c++) cnt += cell[r * COLS + c] != 0;
+                bind_data(home);
+            }
+        } else { compare(); tx = 0; cnt++; }
+        if (arg_sep()) continue;
+        arg_end();
+        return cnt;
+    }
+}
+
+/* the functions with plain number arguments (ABS, ROUND, DATE ...) */
+static double fn_scalar(const char *name) {
+    double v[4] = {0, 0, 0, 0};
+    int n = args_scalar(v, 4);
     if (!strcmp(name, "ABS") && n == 1) return fabs(v[0]);
     if (!strcmp(name, "INT") && n == 1) return floor(v[0]);
     if (!strcmp(name, "NOT") && n == 1) return v[0] == 0;
@@ -905,6 +905,19 @@ static double function(const char *name) {
     if (!strcmp(name, "DAYS") && n == 2) return floor(v[0]) - floor(v[1]);   /* DAYS(end, start) */
     fail(known_function(name) ? E_SYNTAX : E_NAME);
     return 0;
+}
+
+static double function(const char *name) {
+    static const char *const aggs[] = {"SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT", "PRODUCT", "AND", "OR"};
+    for (unsigned k = 0; k < sizeof(aggs) / sizeof(aggs[0]); k++)
+        if (!strcmp(name, aggs[k])) return fn_aggregate(k);
+    if (!strcmp(name, "IF")) return fn_if();
+    if (!strcmp(name, "COUNTIF")) return count_if(0);
+    if (!strcmp(name, "SUMIF")) return count_if(1);
+    if (!strcmp(name, "AVERAGEIF")) return count_if(2);
+    if (!strcmp(name, "VLOOKUP")) return vlookup();
+    if (!strcmp(name, "COUNTA")) return fn_counta();                   /* how many cells are not empty */
+    return fn_scalar(name);
 }
 
 static double unary(void);
@@ -3941,40 +3954,27 @@ static void draw_bar(int i, int x, int y, int w, int h) {
 
 static void draw_charts(void);
 
-static void draw_grid(void) {
-    int c0, r0, c1, r1, bottom = grid_bottom(), fh = c_font_height(C_FONT_NORMAL);
-    int vr[260], vy[261], nvr = 0, vc[COLS + 1], vx[COLS + 2], nvc = 0, r, c, y, x;
-    int x0, y0, x1, y1, one_merge;
-    fix_scroll();
-    update_looks();
-    sel_rect(&c0, &r0, &c1, &r1);
-    {
-        int k = merge_at(c0, r0);
-        one_merge = k >= 0 && merges[k].c0 == c0 && merges[k].r0 == r0 && merges[k].c1 == c1 && merges[k].r1 == r1;
-    }
-    for (r = first_row(), y = CELLS_Y; r < ROWS && y < bottom && nvr < 259; y += RH(r), r = next_row(r)) { vr[nvr] = r; vy[nvr++] = y; }
-    vy[nvr] = y;
-    for (c = first_col(), x = HEAD_W; c < COLS && x < win.w; x += colw[c], c = next_col(c)) { vc[nvc] = c; vx[nvc++] = x; }
-    vx[nvc] = x;
+/* the rows and columns on screen right now, with their positions (filled by draw_grid) */
+static struct { int r[260], y[261], nr, c[COLS + 1], x[COLS + 2], nc; } vis;
 
-    c_fill(&win, 0, GY, win.w, bottom - GY, sheet_color());
-    c_clip(&win, HEAD_W, CELLS_Y, win.w - HEAD_W, bottom - CELLS_Y);
-
+/* Cell backgrounds: fill colours, the selected range, the lines and joined cells */
+static void draw_cell_backs(int c0, int r0, int c1, int r1, int one_merge, int bottom) {
+    int x0, y0, x1, y1;
     /* fill colours */
-    for (int a = 0; a < nvr; a++)
-        for (int b = 0; b < nvc; b++) {
-            int i = vr[a] * COLS + vc[b];
+    for (int a = 0; a < vis.nr; a++)
+        for (int b = 0; b < vis.nc; b++) {
+            int i = vis.r[a] * COLS + vis.c[b];
             CColor f;
-            if (merge_at(vc[b], vr[a]) >= 0) continue;
-            if ((f = cell_fill(i))) c_fill(&win, vx[b], vy[a], colw[vc[b]], RH(vr[a]), f);
-            draw_bar(i, vx[b], vy[a], colw[vc[b]], RH(vr[a]));
+            if (merge_at(vis.c[b], vis.r[a]) >= 0) continue;
+            if ((f = cell_fill(i))) c_fill(&win, vis.x[b], vis.y[a], colw[vis.c[b]], RH(vis.r[a]), f);
+            draw_bar(i, vis.x[b], vis.y[a], colw[vis.c[b]], RH(vis.r[a]));
         }
     /* the selected range */
     if ((c0 != c1 || r0 != r1) && !one_merge && range_rect(c0, r0, c1, r1, &x0, &y0, &x1, &y1))
         c_fill(&win, x0, y0, x1 - x0, y1 - y0, accent_alpha(36));
     /* lines */
-    for (int a = 0; a < nvr; a++) c_fill(&win, HEAD_W, vy[a] + RH(vr[a]) - 1, win.w, 1, c_theme.line);
-    for (int b = 0; b < nvc; b++) c_fill(&win, vx[b] + colw[vc[b]] - 1, CELLS_Y, 1, bottom - CELLS_Y, c_theme.line);
+    for (int a = 0; a < vis.nr; a++) c_fill(&win, HEAD_W, vis.y[a] + RH(vis.r[a]) - 1, win.w, 1, c_theme.line);
+    for (int b = 0; b < vis.nc; b++) c_fill(&win, vis.x[b] + colw[vis.c[b]] - 1, CELLS_Y, 1, bottom - CELLS_Y, c_theme.line);
     /* joined cells: one area each, without the lines inside */
     for (int k = 0; k < nmerges; k++) {
         Merge *m = &merges[k];
@@ -3990,13 +3990,16 @@ static void draw_grid(void) {
     /* frozen rows and columns: a stronger line where the scrolling part begins */
     if (freeze_rows) c_fill(&win, HEAD_W, scroll_top_y() - 1, win.w, 2, c_theme.text_dim & 0x90FFFFFF);
     if (freeze_cols) c_fill(&win, scroll_left_x() - 1, CELLS_Y, 2, bottom - CELLS_Y, c_theme.text_dim & 0x90FFFFFF);
+}
 
-    /* contents */
-    for (int a = 0; a < nvr; a++)
-        for (int b = 0; b < nvc; b++) {
-            int i = vr[a] * COLS + vc[b];
-            if (!cell[i] || (editing && vc[b] == cc && vr[a] == cr) || merge_at(vc[b], vr[a]) >= 0) continue;
-            draw_cell_content(i, vc[b], vr[a], vx[b], vy[a], colw[vc[b]], RH(vr[a]), 0);
+/* The contents of the cells, joined cells last */
+static void draw_cell_texts(int bottom) {
+    int x0, y0, x1, y1;
+    for (int a = 0; a < vis.nr; a++)
+        for (int b = 0; b < vis.nc; b++) {
+            int i = vis.r[a] * COLS + vis.c[b];
+            if (!cell[i] || (editing && vis.c[b] == cc && vis.r[a] == cr) || merge_at(vis.c[b], vis.r[a]) >= 0) continue;
+            draw_cell_content(i, vis.c[b], vis.r[a], vis.x[b], vis.y[a], colw[vis.c[b]], RH(vis.r[a]), 0);
             c_clip(&win, HEAD_W, CELLS_Y, win.w - HEAD_W, bottom - CELLS_Y);
         }
     for (int k = 0; k < nmerges; k++) {
@@ -4007,10 +4010,11 @@ static void draw_grid(void) {
         draw_cell_content(i, m->c0, m->r0, x0, y0, x1 - x0, y1 - y0, 1);
         c_clip(&win, HEAD_W, CELLS_Y, win.w - HEAD_W, bottom - CELLS_Y);
     }
+}
 
-    if (editing) draw_formula_refs();
-
-    /* frame around the selection and the active cell */
+/* Frame around the selection and the active cell (with the text being typed), the fill area and its handle */
+static void draw_cursor(int c0, int r0, int c1, int r1, int one_merge, int bottom, int fh) {
+    int x0, y0, x1, y1;
     if ((c0 != c1 || r0 != r1) && !one_merge && range_rect(c0, r0, c1, r1, &x0, &y0, &x1, &y1))
         c_round_outline(&win, x0 - 1, y0 - 1, x1 - x0 + 1, y1 - y0 + 1, 2, c_theme.accent);
     {
@@ -4049,8 +4053,10 @@ static void draw_grid(void) {
             c_fill(&win, hx - 3, hy - 3, 7, 7, c_theme.accent);
         }
     }
-    draw_charts();
-    c_clip(&win, 0, 0, 0, 0);
+}
+
+/* While filling: a small label with what the last cell will get */
+static void draw_fill_tip(void) {
     if (drag == 4 && fh_to > (fh_down ? fh_r1 : fh_c1)) {      /* what the last cell will get */
         char out[MAXTEXT];
         int L = fh_down ? fh_c0 : fh_r0, k = fh_to - (fh_down ? fh_r0 : fh_c0), lx, ly, w;
@@ -4069,15 +4075,18 @@ static void draw_grid(void) {
         c_round_rect(&win, lx, ly, w, 24, 6, c_theme.dark ? C_RGB(60, 64, 76) : C_RGB(40, 44, 52));
         c_text(&win, lx + 8, ly + (24 - c_font_height(of.font_small)) / 2, out, of.font_small, C_RGB(255, 255, 255));
     }
+}
 
+/* Column letters, row numbers and the corner */
+static void draw_heads(int c0, int r0, int c1, int r1, int bottom, int fh) {
     /* column letters */
     c_fill(&win, 0, GY, win.w, HEAD_H, header_color());
-    for (int b = 0; b < nvc; b++) {
-        char t[2] = {(char)('A' + vc[b]), 0};
-        int on = vc[b] >= c0 && vc[b] <= c1, w = colw[vc[b]];
-        if (on) c_fill(&win, vx[b], GY, w, HEAD_H, accent_alpha(40));
-        c_fill(&win, vx[b] + w - 1, GY + 5, 1, HEAD_H - 10, c_theme.line);
-        c_text(&win, vx[b] + (w - c_text_width(t, C_FONT_BOLD)) / 2, GY + (HEAD_H - fh) / 2, t,
+    for (int b = 0; b < vis.nc; b++) {
+        char t[2] = {(char)('A' + vis.c[b]), 0};
+        int on = vis.c[b] >= c0 && vis.c[b] <= c1, w = colw[vis.c[b]];
+        if (on) c_fill(&win, vis.x[b], GY, w, HEAD_H, accent_alpha(40));
+        c_fill(&win, vis.x[b] + w - 1, GY + 5, 1, HEAD_H - 10, c_theme.line);
+        c_text(&win, vis.x[b] + (w - c_text_width(t, C_FONT_BOLD)) / 2, GY + (HEAD_H - fh) / 2, t,
                on ? C_FONT_BOLD : C_FONT_NORMAL, on ? c_theme.accent : c_theme.text_dim);
     }
     c_fill(&win, 0, CELLS_Y - 1, win.w, 1, c_theme.line);
@@ -4085,13 +4094,13 @@ static void draw_grid(void) {
     /* row numbers */
     c_clip(&win, 0, CELLS_Y, HEAD_W, bottom - CELLS_Y);
     c_fill(&win, 0, CELLS_Y, HEAD_W, bottom - CELLS_Y, header_color());
-    for (int a = 0; a < nvr; a++) {
+    for (int a = 0; a < vis.nr; a++) {
         char t[8];
-        int on = vr[a] >= r0 && vr[a] <= r1, h = RH(vr[a]);
-        sprintf(t, "%d", vr[a] + 1);
-        if (on) c_fill(&win, 0, vy[a], HEAD_W, h, accent_alpha(40));
-        c_fill(&win, 6, vy[a] + h - 1, HEAD_W - 12, 1, c_theme.line);
-        c_text(&win, (HEAD_W - c_text_width(t, C_FONT_NORMAL)) / 2, vy[a] + (h - fh) / 2, t,
+        int on = vis.r[a] >= r0 && vis.r[a] <= r1, h = RH(vis.r[a]);
+        sprintf(t, "%d", vis.r[a] + 1);
+        if (on) c_fill(&win, 0, vis.y[a], HEAD_W, h, accent_alpha(40));
+        c_fill(&win, 6, vis.y[a] + h - 1, HEAD_W - 12, 1, c_theme.line);
+        c_text(&win, (HEAD_W - c_text_width(t, C_FONT_NORMAL)) / 2, vis.y[a] + (h - fh) / 2, t,
                on ? C_FONT_BOLD : C_FONT_NORMAL, on ? c_theme.accent : c_theme.text_dim);
     }
     if (freeze_rows) c_fill(&win, 0, scroll_top_y() - 1, HEAD_W, 2, c_theme.text_dim & 0x90FFFFFF);
@@ -4103,6 +4112,38 @@ static void draw_grid(void) {
         int s = 8, xx = HEAD_W - 8 - s, yy = GY + HEAD_H - 6 - s;
         for (int k = 0; k < s; k++) c_fill(&win, xx + s - 1 - k, yy + k, k + 1, 1, c_theme.text_dim & 0x80FFFFFF);
     }
+}
+
+static void draw_grid(void) {
+    int c0, r0, c1, r1, bottom = grid_bottom(), fh = c_font_height(C_FONT_NORMAL);
+    int r, c, y, x, one_merge;
+    fix_scroll();
+    update_looks();
+    sel_rect(&c0, &r0, &c1, &r1);
+    {
+        int k = merge_at(c0, r0);
+        one_merge = k >= 0 && merges[k].c0 == c0 && merges[k].r0 == r0 && merges[k].c1 == c1 && merges[k].r1 == r1;
+    }
+    vis.nr = vis.nc = 0;
+    for (r = first_row(), y = CELLS_Y; r < ROWS && y < bottom && vis.nr < 259; y += RH(r), r = next_row(r)) { vis.r[vis.nr] = r; vis.y[vis.nr++] = y; }
+    vis.y[vis.nr] = y;
+    for (c = first_col(), x = HEAD_W; c < COLS && x < win.w; x += colw[c], c = next_col(c)) { vis.c[vis.nc] = c; vis.x[vis.nc++] = x; }
+    vis.x[vis.nc] = x;
+
+    c_fill(&win, 0, GY, win.w, bottom - GY, sheet_color());
+    c_clip(&win, HEAD_W, CELLS_Y, win.w - HEAD_W, bottom - CELLS_Y);
+
+    draw_cell_backs(c0, r0, c1, r1, one_merge, bottom);
+    draw_cell_texts(bottom);
+
+    if (editing) draw_formula_refs();
+
+    draw_cursor(c0, r0, c1, r1, one_merge, bottom, fh);
+    draw_charts();
+    c_clip(&win, 0, 0, 0, 0);
+    draw_fill_tip();
+
+    draw_heads(c0, r0, c1, r1, bottom, fh);
 }
 
 static void draw_formula_bar(void) {
@@ -4174,6 +4215,37 @@ static void mini_table(CWindow *w, int x, int y, int s, CColor c, int mark_row, 
     for (int k = 1; k < 3; k++) { c_fill(w, x + k * cw, y, 1, s, c); c_fill(w, x, y + k * rh, s, 1, c); }
 }
 
+/* the small pictures of the three kinds of chart */
+static void chart_icon(CWindow *w, int icon, int x, int y, int s, CColor c) {
+    switch (icon) {
+    case I_CHART_BAR: {
+        int bw = (s - 6) / 3;
+        c_fill(w, x + 3, y + s - 3, s - 6, 1, c);
+        c_round_rect(w, x + 4, y + s * 5 / 9, bw - 2, s * 4 / 9 - 3, 1, chart_colors[0]);
+        c_round_rect(w, x + 4 + bw, y + s / 4, bw - 2, s * 3 / 4 - 3, 1, chart_colors[1]);
+        c_round_rect(w, x + 4 + 2 * bw, y + s * 2 / 5, bw - 2, s * 3 / 5 - 3, 1, chart_colors[2]);
+        break;
+    }
+    case I_CHART_LINE: {
+        int x0 = x + 3, y0 = y + s - 5, x1 = x + s / 3, y1 = y + s / 2, x2 = x + s * 2 / 3, y2 = y + s * 2 / 3, x3 = x + s - 3, y3 = y + 4;
+        c_fill(w, x + 3, y + s - 3, s - 6, 1, c);
+        c_line(w, x0, y0, x1, y1, chart_colors[1]); c_line(w, x0, y0 - 1, x1, y1 - 1, chart_colors[1]);
+        c_line(w, x1, y1, x2, y2, chart_colors[1]); c_line(w, x1, y1 - 1, x2, y2 - 1, chart_colors[1]);
+        c_line(w, x2, y2, x3, y3, chart_colors[1]); c_line(w, x2, y2 - 1, x3, y3 - 1, chart_colors[1]);
+        break;
+    }
+    case I_CHART_PIE: {
+        int r = s / 2 - 2;
+        c_circle(w, x + s / 2, y + s / 2, r, chart_colors[1]);
+        for (int dy = -r; dy <= 0; dy++) {           /* a quarter in another colour */
+            int hw = (int)sqrt((double)r * r - (double)dy * dy);
+            c_fill(w, x + s / 2, y + s / 2 + dy, hw, 1, chart_colors[2]);
+        }
+        break;
+    }
+    }
+}
+
 static void app_icon(CWindow *w, int icon, int x, int y, int s, CColor c) {
     int m = s / 6;
     switch (icon) {
@@ -4221,31 +4293,7 @@ static void app_icon(CWindow *w, int icon, int x, int y, int s, CColor c) {
         for (int k = 0; k < 4; k++) c_fill(w, x + s - 10 + k, ay - 3 + k, 1, 8 - 2 * k, c);
         break;
     }
-    case I_CHART_BAR: {
-        int bw = (s - 6) / 3;
-        c_fill(w, x + 3, y + s - 3, s - 6, 1, c);
-        c_round_rect(w, x + 4, y + s * 5 / 9, bw - 2, s * 4 / 9 - 3, 1, chart_colors[0]);
-        c_round_rect(w, x + 4 + bw, y + s / 4, bw - 2, s * 3 / 4 - 3, 1, chart_colors[1]);
-        c_round_rect(w, x + 4 + 2 * bw, y + s * 2 / 5, bw - 2, s * 3 / 5 - 3, 1, chart_colors[2]);
-        break;
-    }
-    case I_CHART_LINE: {
-        int x0 = x + 3, y0 = y + s - 5, x1 = x + s / 3, y1 = y + s / 2, x2 = x + s * 2 / 3, y2 = y + s * 2 / 3, x3 = x + s - 3, y3 = y + 4;
-        c_fill(w, x + 3, y + s - 3, s - 6, 1, c);
-        c_line(w, x0, y0, x1, y1, chart_colors[1]); c_line(w, x0, y0 - 1, x1, y1 - 1, chart_colors[1]);
-        c_line(w, x1, y1, x2, y2, chart_colors[1]); c_line(w, x1, y1 - 1, x2, y2 - 1, chart_colors[1]);
-        c_line(w, x2, y2, x3, y3, chart_colors[1]); c_line(w, x2, y2 - 1, x3, y3 - 1, chart_colors[1]);
-        break;
-    }
-    case I_CHART_PIE: {
-        int r = s / 2 - 2;
-        c_circle(w, x + s / 2, y + s / 2, r, chart_colors[1]);
-        for (int dy = -r; dy <= 0; dy++) {           /* a quarter in another colour */
-            int hw = (int)sqrt((double)r * r - (double)dy * dy);
-            c_fill(w, x + s / 2, y + s / 2 + dy, hw, 1, chart_colors[2]);
-        }
-        break;
-    }
+    case I_CHART_BAR: case I_CHART_LINE: case I_CHART_PIE: chart_icon(w, icon, x, y, s, c); break;
     case I_WRAP: {
         c_fill(w, x + 3, y + 5, s - 6, 2, c);
         c_fill(w, x + 3, y + s / 2, s - 10, 2, c);
@@ -4454,35 +4502,51 @@ static void ribbon_data(void) {
     c_office_group(&of, x0, x + 74, "Share");
 }
 
+/* the File menu: new, open (with the last files), save, export ... */
+static void file_menu(void) {
+    int h = 34, i = 0, rows = 8 + nrecent + (nrecent ? 1 : 0);
+    c_office_popup_frame(&of, nrecent ? 320 : 240, rows * h + 12);
+    if (c_office_menu_item(&of, i++, h, "New", "Ctrl+N", 0)) command(CMD_NEW);
+    if (c_office_menu_item(&of, i++, h, "Open...", "Ctrl+O", 0)) command(CMD_OPEN);
+    for (int r = 0; r < nrecent; r++) {
+        char folder[160];
+        const char *b = c_path_name(recent[r]);
+        snprintf(folder, sizeof(folder), "%.*s", (int)(b - recent[r] > 1 ? b - recent[r] - 1 : 1), recent[r]);
+        if (c_office_menu_item(&of, i++, h, b, folder, 0)) {
+            of.popup = 0;
+            snprintf(open_after, sizeof(open_after), "%s", recent[r]);
+            if (modified) ask_first(4);
+            else load(open_after);
+        }
+    }
+    if (nrecent) { c_office_menu_line(&of, i, h); }
+    if (c_office_menu_item(&of, i++, h, "Save", "Ctrl+S", 0)) command(CMD_SAVE);
+    if (c_office_menu_item(&of, i++, h, "Save As...", "Ctrl+Shift+S", 0)) command(CMD_SAVE_AS);
+    if (c_office_menu_item(&of, i++, h, "Export as CSV...", "", 0)) command(CMD_EXPORT);
+    c_office_menu_line(&of, i, h);
+    if (c_office_menu_item(&of, i++, h, "Show Formulas", "", show_formulas)) command(CMD_SHOW_FORMULAS);
+    if (c_office_menu_item(&of, i++, h, "Functions and Keys", "F1", 0)) command(CMD_HELP);
+    c_office_menu_line(&of, i, h);
+    if (c_office_menu_item(&of, i++, h, "Quit", "", 0)) command(CMD_QUIT);
+}
+
+/* the list of all functions in two columns; a click puts one into the cell */
+static void function_list(void) {
+    int h = 28, n = (int)(sizeof(fn_names) / sizeof(fn_names[0])), rows = (n + 1) / 2, cw = 300;
+    c_office_popup_frame(&of, 2 * cw + 12, rows * h + 12);
+    for (int k = 0; k < n; k++) {
+        int ix = of.popup_x + 6 + (k / rows) * cw, iy = of.popup_y + 6 + (k % rows) * h;
+        int hov = c_ui_hover(&ui, ix, iy, cw, h);
+        if (hov) c_round_rect(&win, ix + 2, iy + 1, cw - 4, h - 2, 6, accent_alpha(40));
+        c_text(&win, ix + 12, iy + (h - c_font_height(of.font_small_bold)) / 2, fn_names[k], of.font_small_bold, c_theme.text);
+        c_text(&win, ix + 104, iy + (h - c_font_height(of.font_small)) / 2, fn_hints[k], of.font_small, c_theme.text_dim);
+        if (hov && ui.clicked) { c_office_popup_close(&of); insert_function(fn_names[k]); ui.clicked = 0; }
+    }
+}
+
 static void draw_popup(void) {
     switch (c_office_popup(&of, &ui)) {
-    case P_FILE: {
-        int h = 34, i = 0, rows = 8 + nrecent + (nrecent ? 1 : 0);
-        c_office_popup_frame(&of, nrecent ? 320 : 240, rows * h + 12);
-        if (c_office_menu_item(&of, i++, h, "New", "Ctrl+N", 0)) command(CMD_NEW);
-        if (c_office_menu_item(&of, i++, h, "Open...", "Ctrl+O", 0)) command(CMD_OPEN);
-        for (int r = 0; r < nrecent; r++) {
-            char folder[160];
-            const char *b = c_path_name(recent[r]);
-            snprintf(folder, sizeof(folder), "%.*s", (int)(b - recent[r] > 1 ? b - recent[r] - 1 : 1), recent[r]);
-            if (c_office_menu_item(&of, i++, h, b, folder, 0)) {
-                of.popup = 0;
-                snprintf(open_after, sizeof(open_after), "%s", recent[r]);
-                if (modified) ask_first(4);
-                else load(open_after);
-            }
-        }
-        if (nrecent) { c_office_menu_line(&of, i, h); }
-        if (c_office_menu_item(&of, i++, h, "Save", "Ctrl+S", 0)) command(CMD_SAVE);
-        if (c_office_menu_item(&of, i++, h, "Save As...", "Ctrl+Shift+S", 0)) command(CMD_SAVE_AS);
-        if (c_office_menu_item(&of, i++, h, "Export as CSV...", "", 0)) command(CMD_EXPORT);
-        c_office_menu_line(&of, i, h);
-        if (c_office_menu_item(&of, i++, h, "Show Formulas", "", show_formulas)) command(CMD_SHOW_FORMULAS);
-        if (c_office_menu_item(&of, i++, h, "Functions and Keys", "F1", 0)) command(CMD_HELP);
-        c_office_menu_line(&of, i, h);
-        if (c_office_menu_item(&of, i++, h, "Quit", "", 0)) command(CMD_QUIT);
-        break;
-    }
+    case P_FILE: file_menu(); break;
     case P_FORMAT: {
         static const char *const names[] = {"General", "Number  1234.50", "Percent  12.5%", "Thousands  1,234.50",
                                             "Euro  1,234.50 \xE2\x82\xAC", "Dollar  $1,234.50", "Date  24.12.2026"};
@@ -4541,19 +4605,7 @@ static void draw_popup(void) {
         if (c_office_menu_item(&of, 4, h, "Move Right", 0, 0)) command(CMD_SHEET_RIGHT);
         break;
     }
-    case P_FUNC: {
-        int h = 28, n = (int)(sizeof(fn_names) / sizeof(fn_names[0])), rows = (n + 1) / 2, cw = 300;
-        c_office_popup_frame(&of, 2 * cw + 12, rows * h + 12);
-        for (int k = 0; k < n; k++) {
-            int ix = of.popup_x + 6 + (k / rows) * cw, iy = of.popup_y + 6 + (k % rows) * h;
-            int hov = c_ui_hover(&ui, ix, iy, cw, h);
-            if (hov) c_round_rect(&win, ix + 2, iy + 1, cw - 4, h - 2, 6, accent_alpha(40));
-            c_text(&win, ix + 12, iy + (h - c_font_height(of.font_small_bold)) / 2, fn_names[k], of.font_small_bold, c_theme.text);
-            c_text(&win, ix + 104, iy + (h - c_font_height(of.font_small)) / 2, fn_hints[k], of.font_small, c_theme.text_dim);
-            if (hov && ui.clicked) { c_office_popup_close(&of); insert_function(fn_names[k]); ui.clicked = 0; }
-        }
-        break;
-    }
+    case P_FUNC: function_list(); break;
     }
     c_office_popup_end(&of, &ui);
 }
@@ -4794,13 +4846,62 @@ static void after_confirmed(void) {
     if (then == 4) load(open_after);
 }
 
+/* In the colour rule card: a cell to try the rule on (a scale: low, middle, high) */
+static void rule_sample(int x, int y, int scale) {
+    static const char *const samples[] = {"10", "55", "100"};
+    int cells = scale ? 3 : 1, cw = scale ? 60 : 180, fh = c_font_height(C_FONT_NORMAL);
+    for (int k = 0; k < cells; k++) {
+        int sx = x + 300 + k * cw, sy = y + 282, font = rule_look & LOOK_BOLD && rule_op != RULE_BARS ? C_FONT_BOLD : C_FONT_NORMAL, tw;
+        const char *s = scale ? samples[k] : rule_cat == CAT_TEXT ? "Text" : rule_cat == CAT_DATE ? "24.12.2026" : "1,234.00";
+        CColor col = scale && rule_op != RULE_BARS ? scale_color(rule_op, rule_color, k / 2.0) : rule_color, ink = c_theme.text;
+        c_fill(&win, sx, sy, cw, ROW_H, sheet_color());
+        if (rule_op == RULE_BARS) c_round_rect(&win, sx + 3, sy + 3, (cw - 7) * (k ? 45 * k + 10 : 10) / 100, ROW_H - 7, 3, (col & 0xFFFFFF) | 0x90000000u);
+        else if (rule_look & LOOK_LETTERS) ink = col;
+        else { c_fill(&win, sx, sy, cw, ROW_H, col); ink = ink_on(col); }
+        c_round_outline(&win, sx, sy, cw + 1, ROW_H + 1, 0, c_theme.line);
+        tw = c_text_width(s, font);
+        c_text(&win, sx + cw - 8 - tw, sy + (ROW_H - fh) / 2, s, font, ink);
+        if (rule_look & LOOK_STRIKE && rule_op != RULE_BARS) c_fill(&win, sx + cw - 8 - tw, sy + ROW_H / 2 + 1, tw, 1, ink);
+    }
+}
+
+/* In the colour rule card: the rules of this sheet, with Up, Edit and Delete */
+static void rule_list(int x, int y, int w, int shown) {
+    char *before = extra_text(S, EXTRA_RULES);
+    int changed = 0;
+    for (int k = rule_top, ly = y + 392; k < nrules && k < rule_top + shown; k++, ly += 28) {
+        char t[200];
+        if (k == rule_edit) c_round_rect(&win, x + 16, ly, w - 32, 28, 6, c_office_tint(40));
+        if (rules[k].op == RULE_SCALE_UP || rules[k].op == RULE_SCALE_DOWN)
+            for (int j = 0; j < 3; j++) c_fill(&win, x + 22 + j * 6, ly + 5, 6, 18, scale_color(rules[k].op, 0, j / 2.0));
+        else c_round_rect(&win, x + 22, ly + 5, 18, 18, 4, rules[k].fill);
+        rule_text(&rules[k], t, sizeof(t));
+        c_clip(&win, x + 50, ly, w - 50 - 196, 28);
+        c_text(&win, x + 50, ly + (28 - c_font_height(C_FONT_NORMAL)) / 2, t, C_FONT_NORMAL, c_theme.text);
+        c_clip(&win, 0, 0, 0, 0);
+        if (changed) continue;                      /* (the list is another one now) */
+        if (BTN(x + w - 190, ly + 1, 36, SMALL, "Up", 0, k ? 0 : -1)) {
+            Rule u = rules[k];
+            rules[k] = rules[k - 1];
+            rules[k - 1] = u;
+            changed = 1;
+        } else if (BTN(x + w - 148, ly + 1, 48, SMALL, "Edit", 0, 0)) edit_rule(k);
+        else if (BTN(x + w - 94, ly + 1, 72, SMALL, "Delete", 0, 0)) {
+            memmove(&rules[k], &rules[k + 1], (nrules - k - 1) * sizeof(Rule));
+            nrules--;
+            changed = 1;
+        }
+    }
+    if (changed) { rule_edit = -1; begin_group(); remember_extra(EXTRA_RULES, before); }
+    else free(before);
+}
+
 static void draw_rules_dialog(void) {
     static const struct { const char *name; unsigned bit; } extras[] = {
         {"Bold", LOOK_BOLD}, {"Strikethrough", LOOK_STRIKE}, {"Colour the letters", LOOK_LETTERS}, {"Whole row", LOOK_ROW}};
     enum { W = 700, H = 590, SHOWN = 5 };
     int x, y, ask, ok = 0, n = 0, chosen = 0, changed = 0, scale;
     CColor c = 0;
-    char *before;
     dialog_box(W, H, &x, &y);
     c_text(&win, x + 22, y + 20, rule_edit < 0 ? "New Colour Rule" : "Change Colour Rule", C_FONT_BOLD, c_theme.text);
     c_text(&win, x + W - 222, y + 20, "Cells", C_FONT_NORMAL, c_theme.text_dim);
@@ -4844,23 +4945,7 @@ static void draw_rules_dialog(void) {
         if (extras[k].bit == LOOK_ROW && scale) continue;
         if (BTN(x + 300 + k % 2 * 152, y + 206 + k / 2 * 30, 148, SMALL, extras[k].name, 0, (rule_look & extras[k].bit) != 0)) rule_look ^= extras[k].bit;
     }
-    {   /* a cell to try it on (a scale: low, middle, high) */
-        static const char *const samples[] = {"10", "55", "100"};
-        int cells = scale ? 3 : 1, cw = scale ? 60 : 180, fh = c_font_height(C_FONT_NORMAL);
-        for (int k = 0; k < cells; k++) {
-            int sx = x + 300 + k * cw, sy = y + 282, font = rule_look & LOOK_BOLD && rule_op != RULE_BARS ? C_FONT_BOLD : C_FONT_NORMAL, tw;
-            const char *s = scale ? samples[k] : rule_cat == CAT_TEXT ? "Text" : rule_cat == CAT_DATE ? "24.12.2026" : "1,234.00";
-            CColor col = scale && rule_op != RULE_BARS ? scale_color(rule_op, rule_color, k / 2.0) : rule_color, ink = c_theme.text;
-            c_fill(&win, sx, sy, cw, ROW_H, sheet_color());
-            if (rule_op == RULE_BARS) c_round_rect(&win, sx + 3, sy + 3, (cw - 7) * (k ? 45 * k + 10 : 10) / 100, ROW_H - 7, 3, (col & 0xFFFFFF) | 0x90000000u);
-            else if (rule_look & LOOK_LETTERS) ink = col;
-            else { c_fill(&win, sx, sy, cw, ROW_H, col); ink = ink_on(col); }
-            c_round_outline(&win, sx, sy, cw + 1, ROW_H + 1, 0, c_theme.line);
-            tw = c_text_width(s, font);
-            c_text(&win, sx + cw - 8 - tw, sy + (ROW_H - fh) / 2, s, font, ink);
-            if (rule_look & LOOK_STRIKE && rule_op != RULE_BARS) c_fill(&win, sx + cw - 8 - tw, sy + ROW_H / 2 + 1, tw, 1, ink);
-        }
-    }
+    rule_sample(x, y, scale);
     if (c_button(&win, &ui, x + W - 162, y + 320, 140, 32, rule_edit < 0 ? "Add Rule" : "Save Change", 1)) ok = 1;
     if (rule_edit >= 0 && c_button(&win, &ui, x + W - 272, y + 320, 100, 32, "Cancel", 0)) { rule_edit = -1; rule_a[0] = rule_b[0] = 0; }
 
@@ -4868,33 +4953,7 @@ static void draw_rules_dialog(void) {
     c_fill(&win, x + 22, y + 362, W - 44, 1, c_theme.line);
     c_text(&win, x + 22, y + 370, nrules ? "Rules in this sheet (the upper ones win)" : "No rules in this sheet yet", of.font_small_bold, c_theme.text);
     rule_top = max(0, min(nrules - SHOWN, rule_top - ui.wheel));
-    before = extra_text(S, EXTRA_RULES);
-    changed = 0;
-    for (int k = rule_top, ly = y + 392; k < nrules && k < rule_top + SHOWN; k++, ly += 28) {
-        char t[200];
-        if (k == rule_edit) c_round_rect(&win, x + 16, ly, W - 32, 28, 6, c_office_tint(40));
-        if (rules[k].op == RULE_SCALE_UP || rules[k].op == RULE_SCALE_DOWN)
-            for (int j = 0; j < 3; j++) c_fill(&win, x + 22 + j * 6, ly + 5, 6, 18, scale_color(rules[k].op, 0, j / 2.0));
-        else c_round_rect(&win, x + 22, ly + 5, 18, 18, 4, rules[k].fill);
-        rule_text(&rules[k], t, sizeof(t));
-        c_clip(&win, x + 50, ly, W - 50 - 196, 28);
-        c_text(&win, x + 50, ly + (28 - c_font_height(C_FONT_NORMAL)) / 2, t, C_FONT_NORMAL, c_theme.text);
-        c_clip(&win, 0, 0, 0, 0);
-        if (changed) continue;                      /* (the list is another one now) */
-        if (BTN(x + W - 190, ly + 1, 36, SMALL, "Up", 0, k ? 0 : -1)) {
-            Rule u = rules[k];
-            rules[k] = rules[k - 1];
-            rules[k - 1] = u;
-            changed = 1;
-        } else if (BTN(x + W - 148, ly + 1, 48, SMALL, "Edit", 0, 0)) edit_rule(k);
-        else if (BTN(x + W - 94, ly + 1, 72, SMALL, "Delete", 0, 0)) {
-            memmove(&rules[k], &rules[k + 1], (nrules - k - 1) * sizeof(Rule));
-            nrules--;
-            changed = 1;
-        }
-    }
-    if (changed) { rule_edit = -1; begin_group(); remember_extra(EXTRA_RULES, before); }
-    else free(before);
+    rule_list(x, y, W, SHOWN);
     if (nrules > SHOWN) {
         char t[60];
         snprintf(t, sizeof(t), "%d to %d of %d - scroll for more", rule_top + 1, rule_top + SHOWN, nrules);
@@ -4902,6 +4961,81 @@ static void draw_rules_dialog(void) {
     }
     if (c_button(&win, &ui, x + W - 122, y + H - 46, 100, 32, "Done", 0)) dialog = 0;
     if (ok) save_rule();
+}
+
+/* the card "Rename Sheet" */
+static void sheet_name_dialog(void) {
+    int x, y, ok;
+    dialog_box(400, 156, &x, &y);
+    c_text(&win, x + 20, y + 18, "Rename Sheet", C_FONT_BOLD, c_theme.text);
+    ok = c_textfield(&win, &ui, 6, x + 20, y + 50, 360, sheet_text, sizeof(sheet_text), "For example: January");
+    if (c_button(&win, &ui, x + 400 - 120, y + 104, 100, 32, "Rename", 1)) ok = 1;
+    if (c_button(&win, &ui, x + 20, y + 104, 100, 32, "Cancel", 0)) dialog = 0;
+    if (ok) {
+        char t[32];
+        int a = 0, n;
+        while (sheet_text[a] == ' ') a++;
+        snprintf(t, sizeof(t), "%s", sheet_text + a);
+        n = (int)strlen(t);
+        while (n && t[n - 1] == ' ') t[--n] = 0;
+        if (rename_sheet(cur, t)) dialog = 0;
+    }
+}
+
+/* the card for the dollar to euro rate (TOEUR, TOUSD) */
+static void rate_dialog(void) {
+    int x, y, ok;
+    dialog_box(460, 200, &x, &y);
+    c_text(&win, x + 22, y + 18, "Exchange Rate", C_FONT_BOLD, c_theme.text);
+    c_text(&win, x + 22, y + 46, "How many euros is 1 US dollar? CountBird has no internet,", of.font_small, c_theme.text_dim);
+    c_text(&win, x + 22, y + 64, "so please type in today's rate. TOEUR and TOUSD use it.", of.font_small, c_theme.text_dim);
+    c_text(&win, x + 22, y + 104, "1 $  =", C_FONT_BOLD, c_theme.text);
+    ok = c_textfield(&win, &ui, 5, x + 84, y + 98, 140, rate_text, sizeof(rate_text), "0.86");
+    c_text(&win, x + 234, y + 104, "\xE2\x82\xAC", C_FONT_BOLD, c_theme.text);
+    if (c_button(&win, &ui, x + 460 - 122, y + 148, 100, 32, "Save", 1)) ok = 1;
+    if (c_button(&win, &ui, x + 22, y + 148, 100, 32, "Cancel", 0)) dialog = 0;
+    if (ok) {
+        double v;
+        int pct;
+        if (parse_number(rate_text, &v, &pct) && !pct && v > 0 && v < 1e6) {
+            char s[32];
+            usd_eur = v;
+            snprintf(s, sizeof(s), "%.10g", v);
+            c_pref_set_text("usd_eur", s);
+            need_recalc = 1;
+            dialog = 0;
+            say("Exchange rate saved");
+        } else c_notify("Please type a number, for example 0.86");
+    }
+}
+
+/* the card "Functions and Keys" */
+static void help_dialog(void) {
+    static const char *const lines[] = {
+        "Typing", "Type in a cell, Enter = down, Tab = right, Esc = cancel, F2 = change the cell",
+        "", "Shift+arrows choose a range, Ctrl+arrows jump to the end of the data",
+        "Formulas", "Start with =   e.g.  =A1*2   =SUM(A1:A9)   =IF(B2>100, 1, 0)",
+        "", "While typing a formula, click a cell (or drag) to put its name in",
+        "", "+ - * / ^ %  and  = <> < > <= >=   $A$1 stays fixed when copied",
+        "Functions", "SUM  AVERAGE  MIN  MAX  COUNT  COUNTA  PRODUCT  AND  OR  NOT  IF  ROUND  ABS  INT",
+        "", "COUNTIF(B2:B9, \">100\")   SUMIF(A2:A9, \"Food\", B2:B9)   VLOOKUP(\"Rent\", A2:B9, 2, FALSE)",
+        "Dates", "Type 24.12.2026.  TODAY()  DATE(y, m, d)  YEAR  MONTH  DAY  WEEKDAY  DAYS(end, start)",
+        "Sheets", "+ at the bottom adds one.  Other sheets in a formula: =January!B10",
+        "Money", "Type 12,50 \xE2\x82\xAC or $3.99.  TOEUR(x) dollars to euros, TOUSD(x) back (rate: Formulas tab)",
+        "Keys", "Ctrl+Z undo, Ctrl+Y redo, Ctrl+C/X/V copy, cut (moves formulas along), paste",
+        "", "Ctrl+D fill down, Ctrl+R fill right, Ctrl+B bold, Ctrl+U underline, Ctrl+F find",
+        "Files", ".count keeps formulas, formats and colours; .csv opens in other spreadsheets too",
+    };
+    int x, y, w = min(win.w - 40, 800), h = 456, ly;
+    dialog_box(w, h, &x, &y);
+    c_text(&win, x + 24, y + 18, "CountBird - Functions and Keys", C_FONT_LARGE, c_theme.text);
+    ly = y + 62;
+    for (unsigned k = 0; k < sizeof(lines) / sizeof(lines[0]); k += 2) {
+        if (lines[k][0]) { ly += 6; c_text(&win, x + 24, ly, lines[k], C_FONT_BOLD, c_theme.accent); }
+        c_text(&win, x + 120, ly, lines[k + 1], C_FONT_NORMAL, c_theme.text);
+        ly += 22;
+    }
+    if (c_button(&win, &ui, x + w - 120, y + h - 50, 100, 32, "Close", 1)) dialog = 0;
 }
 
 static void draw_dialog(void) {
@@ -4918,24 +5052,7 @@ static void draw_dialog(void) {
         else if (r == 3) { dialog = 0; after_confirm = 0; }
         return;
     }
-    if (dialog == D_SHEET_NAME) {
-        int ok;
-        dialog_box(400, 156, &x, &y);
-        c_text(&win, x + 20, y + 18, "Rename Sheet", C_FONT_BOLD, c_theme.text);
-        ok = c_textfield(&win, &ui, 6, x + 20, y + 50, 360, sheet_text, sizeof(sheet_text), "For example: January");
-        if (c_button(&win, &ui, x + 400 - 120, y + 104, 100, 32, "Rename", 1)) ok = 1;
-        if (c_button(&win, &ui, x + 20, y + 104, 100, 32, "Cancel", 0)) dialog = 0;
-        if (ok) {
-            char t[32];
-            int a = 0, n;
-            while (sheet_text[a] == ' ') a++;
-            snprintf(t, sizeof(t), "%s", sheet_text + a);
-            n = (int)strlen(t);
-            while (n && t[n - 1] == ' ') t[--n] = 0;
-            if (rename_sheet(cur, t)) dialog = 0;
-        }
-        return;
-    }
+    if (dialog == D_SHEET_NAME) { sheet_name_dialog(); return; }
     if (dialog == D_DEL_SHEET) {
         char t[120];
         int r;
@@ -4955,61 +5072,9 @@ static void draw_dialog(void) {
         if (ok) find_next();
         return;
     }
-    if (dialog == D_RATE) {
-        int ok;
-        dialog_box(460, 200, &x, &y);
-        c_text(&win, x + 22, y + 18, "Exchange Rate", C_FONT_BOLD, c_theme.text);
-        c_text(&win, x + 22, y + 46, "How many euros is 1 US dollar? CountBird has no internet,", of.font_small, c_theme.text_dim);
-        c_text(&win, x + 22, y + 64, "so please type in today's rate. TOEUR and TOUSD use it.", of.font_small, c_theme.text_dim);
-        c_text(&win, x + 22, y + 104, "1 $  =", C_FONT_BOLD, c_theme.text);
-        ok = c_textfield(&win, &ui, 5, x + 84, y + 98, 140, rate_text, sizeof(rate_text), "0.86");
-        c_text(&win, x + 234, y + 104, "\xE2\x82\xAC", C_FONT_BOLD, c_theme.text);
-        if (c_button(&win, &ui, x + 460 - 122, y + 148, 100, 32, "Save", 1)) ok = 1;
-        if (c_button(&win, &ui, x + 22, y + 148, 100, 32, "Cancel", 0)) dialog = 0;
-        if (ok) {
-            double v;
-            int pct;
-            if (parse_number(rate_text, &v, &pct) && !pct && v > 0 && v < 1e6) {
-                char s[32];
-                usd_eur = v;
-                snprintf(s, sizeof(s), "%.10g", v);
-                c_pref_set_text("usd_eur", s);
-                need_recalc = 1;
-                dialog = 0;
-                say("Exchange rate saved");
-            } else c_notify("Please type a number, for example 0.86");
-        }
-        return;
-    }
+    if (dialog == D_RATE) { rate_dialog(); return; }
     if (dialog == D_RULES) { draw_rules_dialog(); return; }
-    if (dialog == D_HELP) {
-        static const char *const lines[] = {
-            "Typing", "Type in a cell, Enter = down, Tab = right, Esc = cancel, F2 = change the cell",
-            "", "Shift+arrows choose a range, Ctrl+arrows jump to the end of the data",
-            "Formulas", "Start with =   e.g.  =A1*2   =SUM(A1:A9)   =IF(B2>100, 1, 0)",
-            "", "While typing a formula, click a cell (or drag) to put its name in",
-            "", "+ - * / ^ %  and  = <> < > <= >=   $A$1 stays fixed when copied",
-            "Functions", "SUM  AVERAGE  MIN  MAX  COUNT  COUNTA  PRODUCT  AND  OR  NOT  IF  ROUND  ABS  INT",
-            "", "COUNTIF(B2:B9, \">100\")   SUMIF(A2:A9, \"Food\", B2:B9)   VLOOKUP(\"Rent\", A2:B9, 2, FALSE)",
-            "Dates", "Type 24.12.2026.  TODAY()  DATE(y, m, d)  YEAR  MONTH  DAY  WEEKDAY  DAYS(end, start)",
-            "Sheets", "+ at the bottom adds one.  Other sheets in a formula: =January!B10",
-            "Money", "Type 12,50 \xE2\x82\xAC or $3.99.  TOEUR(x) dollars to euros, TOUSD(x) back (rate: Formulas tab)",
-            "Keys", "Ctrl+Z undo, Ctrl+Y redo, Ctrl+C/X/V copy, cut (moves formulas along), paste",
-            "", "Ctrl+D fill down, Ctrl+R fill right, Ctrl+B bold, Ctrl+U underline, Ctrl+F find",
-            "Files", ".count keeps formulas, formats and colours; .csv opens in other spreadsheets too",
-        };
-        int w = min(win.w - 40, 800), h = 456, ly;
-        dialog_box(w, h, &x, &y);
-        c_text(&win, x + 24, y + 18, "CountBird - Functions and Keys", C_FONT_LARGE, c_theme.text);
-        ly = y + 62;
-        for (unsigned k = 0; k < sizeof(lines) / sizeof(lines[0]); k += 2) {
-            if (lines[k][0]) { ly += 6; c_text(&win, x + 24, ly, lines[k], C_FONT_BOLD, c_theme.accent); }
-            c_text(&win, x + 120, ly, lines[k + 1], C_FONT_NORMAL, c_theme.text);
-            ly += 22;
-        }
-        if (c_button(&win, &ui, x + w - 120, y + h - 50, 100, 32, "Close", 1)) dialog = 0;
-        return;
-    }
+    if (dialog == D_HELP) { help_dialog(); return; }
 }
 
 static void draw(void) {
@@ -5219,6 +5284,56 @@ static unsigned picture_state(void) {
 }
 
 /* ======================================================================== */
+/* A key in the main loop; 1 = stop taking events until the next picture */
+static int key_event(CEvent *e) {
+    if (start_screen && !dialog) {
+        if ((e->mods & MOD_CTRL) && tolower(e->key) == 'o') command(CMD_OPEN);
+        else if (e->key == K_ENTER || e->key == K_ESC) { use_template(0); start_screen = 0; }
+        else if (e->key == K_F1) dialog = D_HELP;
+        e->key = 0;
+    } else if (of.popup && !dialog) {
+        if (e->key == K_ESC) of.popup = 0;
+        e->key = 0;
+    } else if (dialog) {
+        if (e->key == K_ESC) { dialog = 0; after_confirm = 0; e->key = 0; }
+        else if (dialog == D_HELP && e->key == K_ENTER) { dialog = 0; e->key = 0; }
+        return 1;                   /* text fields take one key per picture */
+    } else if (!cmenu.open) {
+        key(e->key, e->mods);
+        update_title();
+        e->key = 0;                  /* used up: a dialog opened by it must not get it too */
+    }
+    return 0;
+}
+
+/* The mouse button went up: finish what was being dragged */
+static void mouse_up_event(void) {
+    if (drag == 1 || drag == 2) drag = 0;
+    if (drag == 3) { drag = 0; modified = 1; update_title(); }
+    if (drag == 4) { drag = 0; fill_series(); update_title(); }
+    if (drag == 5 || drag == 6) {
+        drag = 0;
+        begin_group();
+        if (chart_before) remember_extra(-3, chart_before);
+        chart_before = 0;
+        update_title();
+    }
+}
+
+/* A right click on the sheet: choose the cell under it; 1 = open the menu */
+static int right_click_event(const CEvent *e) {
+    if (!dialog && !cmenu.open && !of.popup && !start_screen) {
+        int c, r, c0, r0, c1, r1;
+        sel_rect(&c0, &r0, &c1, &r1);
+        if (hit_cell(e->x, e->y, &c, &r)) {
+            if (editing) commit_edit();
+            if (c < c0 || c > c1 || r < r0 || r > r1) select_cell(c, r);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     CEvent e;
     if (c_window_open(&win, 980, 640, "CountBird", WINDOW_TRANSPARENT | WINDOW_RESIZABLE) < 0) return 1;
@@ -5263,23 +5378,7 @@ int main(int argc, char **argv) {
                 command(e.x);
                 break;
             case EV_KEY:
-                if (start_screen && !dialog) {
-                    if ((e.mods & MOD_CTRL) && tolower(e.key) == 'o') command(CMD_OPEN);
-                    else if (e.key == K_ENTER || e.key == K_ESC) { use_template(0); start_screen = 0; }
-                    else if (e.key == K_F1) dialog = D_HELP;
-                    e.key = 0;
-                } else if (of.popup && !dialog) {
-                    if (e.key == K_ESC) of.popup = 0;
-                    e.key = 0;
-                } else if (dialog) {
-                    if (e.key == K_ESC) { dialog = 0; after_confirm = 0; e.key = 0; }
-                    else if (dialog == D_HELP && e.key == K_ENTER) { dialog = 0; e.key = 0; }
-                    stop = 1;                   /* text fields take one key per picture */
-                } else if (!cmenu.open) {
-                    key(e.key, e.mods);
-                    update_title();
-                    e.key = 0;                  /* used up: a dialog opened by it must not get it too */
-                }
+                stop = key_event(&e);
                 break;
             case EV_MOUSE_DOWN:
                 if (!dialog && !cmenu.open && !of.popup && !start_screen) mouse_down(e.x, e.y, e.mods);
@@ -5291,29 +5390,11 @@ int main(int argc, char **argv) {
                 if (!dialog && !cmenu.open && !of.popup && !start_screen) mouse_move(e.x, e.y);
                 break;
             case EV_MOUSE_UP:
-                if (drag == 1 || drag == 2) drag = 0;
-                if (drag == 3) { drag = 0; modified = 1; update_title(); }
-                if (drag == 4) { drag = 0; fill_series(); update_title(); }
-                if (drag == 5 || drag == 6) {
-                    drag = 0;
-                    begin_group();
-                    if (chart_before) remember_extra(-3, chart_before);
-                    chart_before = 0;
-                    update_title();
-                }
+                mouse_up_event();
                 stop = dialog || cmenu.open || of.popup || start_screen || ui.press_y < GY;
                 break;
             case EV_RIGHT_CLICK:
-                want_menu = 0;
-                if (!dialog && !cmenu.open && !of.popup && !start_screen) {
-                    int c, r, c0, r0, c1, r1;
-                    sel_rect(&c0, &r0, &c1, &r1);
-                    if (hit_cell(e.x, e.y, &c, &r)) {
-                        if (editing) commit_edit();
-                        if (c < c0 || c > c1 || r < r0 || r > r1) select_cell(c, r);
-                        want_menu = 1;
-                    }
-                }
+                want_menu = right_click_event(&e);
                 stop = 1;
                 break;
             case EV_WHEEL:

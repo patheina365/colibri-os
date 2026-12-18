@@ -1,5 +1,6 @@
 {
   "name": "SSH",
+  "group": "Tools",
   "version": "1.0",
   "author": "Toobad Studios",
   "description": "Work on other computers: save them by name, sign in with one click, several at once, and copy files in both directions."

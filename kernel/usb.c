@@ -667,14 +667,10 @@ static u32 flap_id;
 static int flap_n;
 static int flap_quiet(UsbDev *d) { return ((u32)d->vid << 16 | d->pid) == flap_id && flap_n > 3; }
 
-static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_port) {
-    UsbDev *d = 0;
-    u8 desc[18], cfg[1024];
+/* enumerate, step 1: fill in the new device, give the chip its contexts and give it an address */
+static int dev_address(UsbDev *d, Xhci *x, int slot, int root_port, int speed, int parent, int parent_port) {
     u32 *sl, *ep;
-    int slot, i, total, r;
-    for (i = 0; i < MAX_DEV; i++) if (!devs[i].used) { d = &devs[i]; break; }
-    if (!d) return -1;
-    if (command(x, 0, 0, TRB_ENABLE_SLOT << 10, &slot) < 0 || slot <= 0) { klog("USB: no free slot"); return -1; }
+    int r;
     memset(d, 0, sizeof(*d));
     d->used = 1;
     d->x = x;
@@ -690,7 +686,7 @@ static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_p
        pieces in a row are where real chips get picky) */
     d->xfer_mem = pages_alloc(32);
     d->xfer = d->xfer_mem ? (u8 *)((d->xfer_mem + 0xFFFF) & ~0xFFFFull) : 0;
-    if (!d->in_ctx || !d->out_ctx || !d->xfer || !ring_init(&d->ep0)) goto fail;
+    if (!d->in_ctx || !d->out_ctx || !d->xfer || !ring_init(&d->ep0)) return -1;
     if (parent >= 0) {
         UsbDev *h = &devs[parent];
         int p = parent_port > 15 ? 15 : parent_port;
@@ -713,136 +709,229 @@ static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_p
     ep[4] = 8;
     if ((r = command(x, (u64)d->in_ctx, 0, (TRB_ADDRESS << 10) | ((u32)slot << 24), 0)) < 0) {
         klog("USB: port %d: address failed (%d)", root_port, r);
-        goto fail;
+        return -1;
     }
+    return 0;
+}
+
+/* enumerate, step 2: read its device description and its whole configuration into cfg. -> its length, -1 failed */
+static int dev_read_config(UsbDev *d, int root_port, int speed, int parent, u8 *cfg, int max) {
+    u8 desc[18];
+    u32 *ep;
+    int total, r;
     delay_ms(10);
-    if ((r = control(d, 0x80, 6, 0x100, 0, 8, desc)) < 0) { klog("USB: port %d%s: no answer (%d)", root_port, parent >= 0 ? " (behind hub)" : "", r); goto fail; }
+    if ((r = control(d, 0x80, 6, 0x100, 0, 8, desc)) < 0) { klog("USB: port %d%s: no answer (%d)", root_port, parent >= 0 ? " (behind hub)" : "", r); return -1; }
     if (speed < 3 && desc[7] && desc[7] != d->mps0) {   /* full speed: the real packet size */
         d->mps0 = desc[7];
         memset(d->in_ctx, 0, PAGE_SIZE);
         in_ctrl(d)[1] = 2;
         ep = in_ep(d, 1);
         ep[1] = (3 << 1) | (4 << 3) | ((u32)d->mps0 << 16);
-        command(x, (u64)d->in_ctx, 0, (TRB_EVALUATE << 10) | ((u32)slot << 24), 0);
+        command(d->x, (u64)d->in_ctx, 0, (TRB_EVALUATE << 10) | ((u32)d->slot << 24), 0);
     }
-    if ((r = control(d, 0x80, 6, 0x100, 0, 18, desc)) < 0) { klog("USB: port %d: no device description (%d)", root_port, r); goto fail; }
+    if ((r = control(d, 0x80, 6, 0x100, 0, 18, desc)) < 0) { klog("USB: port %d: no device description (%d)", root_port, r); return -1; }
     d->vid = (u16)(desc[8] | desc[9] << 8);
     d->pid = (u16)(desc[10] | desc[11] << 8);
-    if (control(d, 0x80, 6, 0x200, 0, 9, cfg) < 0) goto fail;
+    if (control(d, 0x80, 6, 0x200, 0, 9, cfg) < 0) return -1;
     total = cfg[2] | cfg[3] << 8;
-    if (total > (int)sizeof(cfg)) total = sizeof(cfg);
-    if (control(d, 0x80, 6, 0x200, 0, (u16)total, cfg) < 0) goto fail;
+    if (total > max) total = max;
+    if (control(d, 0x80, 6, 0x200, 0, (u16)total, cfg) < 0) return -1;
     d->config = cfg[5];
+    return total;
+}
 
-    /* what is it? walk through interfaces ("parts") and their endpoints */
-    {
-        int cur = 0;                                  /* 0 = not ours, 1 = keyboard/mouse part, 2 = stick/hub */
-        HidPart *hp = 0;
-        for (i = 0; i + 1 < total && cfg[i]; i += cfg[i]) {
-            int type = cfg[i + 1];
-            if (type == 4 && i + 8 < total) {         /* interface */
-                int cls = cfg[i + 5], sub = cfg[i + 6], proto = cfg[i + 7];
-                cur = 0; hp = 0;
-                if (d->kind == DEV_DISK || d->kind == DEV_HUB) break;
-                if (cfg[i + 3]) continue;             /* an alternative setting: keep the first */
-                if (!d->icls) d->icls = cls;
-                if (cls == 8 && proto == 0x50 && !d->parts) { d->kind = DEV_DISK; d->iface = cfg[i + 2]; cur = 2; }
-                else if (cls == 9 && !d->parts) { d->kind = DEV_HUB; d->iface = cfg[i + 2]; cur = 2; }
-                else if (cls == 3 && d->parts < MAX_PARTS) {
-                    hp = &d->part[d->parts];
-                    memset(hp, 0, sizeof(*hp));
-                    hp->iface = cfg[i + 2];
-                    hp->boot = sub == 1 && (proto == 1 || proto == 2) ? proto : 0;
-                    cur = 1;
-                }
-            } else if (type == 0x21 && cur == 1 && i + 8 < total) {   /* HID: how long its description is */
-                if (cfg[i + 6] == 0x22) hp->rlen = cfg[i + 7] | cfg[i + 8] << 8;
-            } else if (type == 5 && cur && i + 6 < total) {   /* endpoint */
-                int addr = cfg[i + 2], attr = cfg[i + 3] & 3, mps = (cfg[i + 4] | cfg[i + 5] << 8) & 0x7FF;
-                int dci = (addr & 15) * 2 + ((addr & 0x80) ? 1 : 0);
-                if (cur == 1) {
-                    if (attr == 3 && (addr & 0x80) && !hp->dci) { hp->dci = dci; hp->mps = mps; hp->interval = cfg[i + 6]; d->parts++; }
-                    continue;
-                }
-                if (attr == 3 && (addr & 0x80) && !d->int_dci) { d->int_dci = dci; d->int_mps = mps; d->int_interval = cfg[i + 6]; }
-                if (attr == 2 && (addr & 0x80) && !d->in_dci) { d->in_dci = dci; d->in_mps = mps; }
-                if (attr == 2 && !(addr & 0x80) && !d->out_dci) { d->out_dci = dci; d->out_mps = mps; }
+/* enumerate, step 3: what is it? walk through interfaces ("parts") and their endpoints */
+static void dev_parse_config(UsbDev *d, const u8 *cfg, int total) {
+    int cur = 0;                                  /* 0 = not ours, 1 = keyboard/mouse part, 2 = stick/hub */
+    HidPart *hp = 0;
+    for (int i = 0; i + 1 < total && cfg[i]; i += cfg[i]) {
+        int type = cfg[i + 1];
+        if (type == 4 && i + 8 < total) {         /* interface */
+            int cls = cfg[i + 5], sub = cfg[i + 6], proto = cfg[i + 7];
+            cur = 0; hp = 0;
+            if (d->kind == DEV_DISK || d->kind == DEV_HUB) break;
+            if (cfg[i + 3]) continue;             /* an alternative setting: keep the first */
+            if (!d->icls) d->icls = cls;
+            if (cls == 8 && proto == 0x50 && !d->parts) { d->kind = DEV_DISK; d->iface = cfg[i + 2]; cur = 2; }
+            else if (cls == 9 && !d->parts) { d->kind = DEV_HUB; d->iface = cfg[i + 2]; cur = 2; }
+            else if (cls == 3 && d->parts < MAX_PARTS) {
+                hp = &d->part[d->parts];
+                memset(hp, 0, sizeof(*hp));
+                hp->iface = cfg[i + 2];
+                hp->boot = sub == 1 && (proto == 1 || proto == 2) ? proto : 0;
+                cur = 1;
             }
+        } else if (type == 0x21 && cur == 1 && i + 8 < total) {   /* HID: how long its description is */
+            if (cfg[i + 6] == 0x22) hp->rlen = cfg[i + 7] | cfg[i + 8] << 8;
+        } else if (type == 5 && cur && i + 6 < total) {   /* endpoint */
+            int addr = cfg[i + 2], attr = cfg[i + 3] & 3, mps = (cfg[i + 4] | cfg[i + 5] << 8) & 0x7FF;
+            int dci = (addr & 15) * 2 + ((addr & 0x80) ? 1 : 0);
+            if (cur == 1) {
+                if (attr == 3 && (addr & 0x80) && !hp->dci) { hp->dci = dci; hp->mps = mps; hp->interval = cfg[i + 6]; d->parts++; }
+                continue;
+            }
+            if (attr == 3 && (addr & 0x80) && !d->int_dci) { d->int_dci = dci; d->int_mps = mps; d->int_interval = cfg[i + 6]; }
+            if (attr == 2 && (addr & 0x80) && !d->in_dci) { d->in_dci = dci; d->in_mps = mps; }
+            if (attr == 2 && !(addr & 0x80) && !d->out_dci) { d->out_dci = dci; d->out_mps = mps; }
         }
     }
+}
+
+/* A boot mouse: the simple language has no wheel on many mice (3 bytes).
+   If its full description has a wheel, use the full language. */
+static void hid_mouse_wheel(UsbDev *d, HidPart *p, u8 *rd) {
+    int len = p->rlen > 0 && p->rlen <= 4096 ? p->rlen : 1024;
+    int r;
+    memset(rd, 0, PAGE_SIZE);
+    r = control(d, 0x81, 6, 0x2200, (u16)p->iface, (u16)len, rd);
+    if (r == 0 && hid_parse(rd, len, &p->map) && p->map.ms && p->map.w_pos >= 0 && !p->map.kb) {
+        control(d, 0x21, 0x0B, 1, (u16)p->iface, 0, 0);   /* SET_PROTOCOL: the full language */
+        p->boot = 0;
+        p->ms = 1;
+        klog("USB: %04x:%04x part %d: mouse with wheel -- full language (buttons bit %d, x bit %d, wheel bit %d)",
+             d->vid, d->pid, p->iface, p->map.btn_pos, p->map.x_pos, p->map.w_pos);
+    }
+}
+
+/* A precision touchpad: ask it for the fingers */
+static void hid_touchpad_on(UsbDev *d, HidPart *p) {
+    static u8 fb[64];
+    int fl = hid_touch_switch(&p->map, 0, fb, 64);
+    int ok = fl && control(d, 0x21, 0x09, (u16)(0x0300 | p->map.mode_id), (u16)p->iface, (u16)fl, fb) == 0;
+    if (ok && (fl = hid_touch_switch(&p->map, 1, fb, 64)))
+        control(d, 0x21, 0x09, (u16)(0x0300 | p->map.sel_id), (u16)p->iface, (u16)fl, fb);
+    if (ok) {
+        memset(&p->tp, 0, sizeof(p->tp));
+        p->tp.xmax = p->map.tp_xmax;
+        p->tp.ymax = p->map.tp_ymax;
+        p->tp_on = 1;
+    }
+    klog("USB: %04x:%04x part %d: precision touchpad, %d fingers, %d x %d, message %d%s", d->vid, d->pid, p->iface,
+         p->map.tp_n, p->map.tp_xmax, p->map.tp_ymax, p->map.tp_id, ok ? " -- switched to fingers" : " -- could not be switched (stays a mouse)");
+}
+
+/* A part in the full language: read its description and find out what it is */
+static void hid_part_full(UsbDev *d, HidPart *p, u8 *rd) {
+    int len = p->rlen > 0 && p->rlen <= 4096 ? p->rlen : 1024;
+    int r;
+    memset(rd, 0, PAGE_SIZE);
+    r = control(d, 0x81, 6, 0x2200, (u16)p->iface, (u16)len, rd);   /* its description */
+    if (r == 0 && hid_parse(rd, len, &p->map)) { p->kb = p->map.kb; p->ms = p->map.ms; p->cs = p->map.cs; }
+    if (r == 0 && (p->map.tp || p->map.ms)) {   /* pointers: the description to the log (what a real one can do) */
+        char hex[100];
+        for (int at = 0; at < len && at < 1024; at += 32) {
+            int hn = 0;
+            for (int q = at; q < len && q < at + 32; q++) hn += format(hex + hn, sizeof(hex) - hn, "%02x", rd[q]);
+            klog("USB: %04x:%04x part %d description %d: %s", d->vid, d->pid, p->iface, at, hex);
+        }
+    }
+    if (r == 0 && p->map.tp) hid_touchpad_on(d, p);
+    if (p->kb || p->ms)
+        klog("USB: part %d: numbers %d, keys in %d, pointer in %d (buttons bit %d x%d, x bit %d, y bit %d)", p->iface,
+             p->map.ids, p->map.kb_id, p->map.ms_id, p->map.btn_pos, p->map.btn_n, p->map.x_pos, p->map.y_pos);
+    if (!flap_quiet(d)) klog("USB: %04x:%04x part %d: full language, %d byte description%s%s%s%s", d->vid, d->pid, p->iface, len,
+         r < 0 ? " -- could not be read" : "", p->kb ? ", keyboard" : "", p->ms ? ", pointer" : "",
+         p->cs ? ", special keys" : r == 0 && !p->kb && !p->ms ? ", nothing for us" : "");
+}
+
+/* enumerate, step 4 for keyboard / mouse / touchpad: what can each part do? Keeps only useful parts */
+static void hid_setup_parts(UsbDev *d) {
+    int kb = 0, ms = 0, n = 0;
+    u8 *rd = dma_page();
+    for (int k = 0; k < d->parts; k++) {
+        HidPart *p = &d->part[k];
+        if (p->boot == 2 && rd) hid_mouse_wheel(d, p, rd);
+        if (p->boot) {
+            control(d, 0x21, 0x0B, 0, (u16)p->iface, 0, 0);   /* SET_PROTOCOL: the simple language */
+            p->kb = p->boot == 1; p->ms = p->boot == 2;
+        } else if (rd && !p->ms) hid_part_full(d, p, rd);
+        control(d, 0x21, 0x0A, 0, (u16)p->iface, 0, 0);       /* SET_IDLE: report only changes */
+        kb |= p->kb; ms |= p->ms;
+        if (p->kb || p->ms || p->cs || p->tp_on) d->part[n++] = *p;    /* keep only useful parts */
+    }
+    for (int k = 0; k < n; k++) ms |= d->part[k].tp_on;
+    if (!kb && !ms) n = 0;                        /* only special keys (a headset ...): not a keyboard */
+    if (rd) pages_free((u64)rd, 1);
+    d->parts = n;
+    if (kb) d->kind = DEV_KEYBOARD;
+    else if (ms) d->kind = DEV_MOUSE;
+    format(d->name, sizeof(d->name), "%s %04x:%04x", kb && ms ? "keyboard+mouse" : kb ? "keyboard" : ms ? "mouse" : "device", d->vid, d->pid);
+}
+
+/* enumerate, step 5 for a keyboard or mouse: its endpoints, may it type?, then wait for its messages */
+static void hid_start(UsbDev *d) {
+    for (int k = 0; k < d->parts; k++) {
+        HidPart *p = &d->part[k];
+        p->buf = dma_page();
+        if (p->mps > 1024) p->mps = 1024;
+        if (!p->buf || configure_endpoint(d, p->dci, 7, p->mps, xhci_interval(d, p->interval), &p->r) < 0) {
+            klog("USB: %s: part %d could not be set up", d->name, p->iface);
+            p->dci = -1;
+        }
+    }
+    {
+        int mode = (int)prefs_get_int("system.device_check", 1);
+        if (mode == 0) d->trusted = 1;                                   /* check off */
+        else if (mode == 2) d->trusted = dev_known(d);                   /* strict: only remembered ones */
+        else {
+            d->trusted = !boot_done || time_ms() < trust_until || dev_known(d);   /* there at start = trusted */
+            if (d->trusted && boot_done) klog("USB: %s came late, still counts as there at start", d->name);
+        }
+    }
+    if (!d->trusted) trust_ask(d);
+    for (int k = 0; k < d->parts; k++)
+        if (d->part[k].dci > 0)
+            for (int j = 0; j < 4; j++) queue_part(d, &d->part[k], d->part[k].buf + j * 1024);   /* 4 messages can wait */
+}
+
+/* enumerate, step 5 for a hub: tell the chip, power its ports, listen for changes, look behind it. -1 failed */
+static int hub_start(UsbDev *d) {
+    Xhci *x = d->x;
+    u8 hd[16];
+    int r;
+    d->hub_usb3 = d->speed >= 4;
+    if (control(d, 0xA0, 6, d->hub_usb3 ? 0x2A00 : 0x2900, 0, sizeof(hd), hd) < 0) return -1;
+    d->hub_ports = hd[2];
+    /* tell the chip it is a hub. Real chips take this ONLY with
+       "configure endpoint" (QEMU also took "evaluate context") --
+       without it slow devices behind the hub (keyboards, mice) fail. */
+    memset(d->in_ctx, 0, PAGE_SIZE);
+    memcpy(in_slot(d), d->out_ctx, x->csz);
+    in_slot(d)[0] |= 1u << 26;
+    in_slot(d)[1] = (in_slot(d)[1] & 0x00FFFFFF) | ((u32)d->hub_ports << 24);
+    if (!d->hub_usb3 && d->speed == 3) in_slot(d)[2] = (in_slot(d)[2] & ~(3u << 16)) | ((u32)((hd[3] >> 5) & 3) << 16);   /* TT think time */
+    in_slot(d)[3] = 0;
+    in_ctrl(d)[1] = 1;
+    if ((r = command(x, (u64)d->in_ctx, 0, (TRB_CONFIGURE << 10) | ((u32)d->slot << 24), 0)) < 0) klog("USB: hub setup refused (%d)", r);
+    if (d->hub_usb3) control(d, 0x20, 12, (u16)d->depth, 0, 0, 0);   /* SET_HUB_DEPTH */
+    for (int i = 1; i <= d->hub_ports; i++) control(d, 0x23, 3, 8, (u16)i, 0, 0);   /* port power */
+    delay_ms(hd[5] * 2 + 50);
+    if (d->int_dci) {
+        d->ibuf = dma_page();
+        if (d->int_mps > 8) d->int_mps = 8;
+        if (configure_endpoint(d, d->int_dci, 7, d->int_mps, xhci_interval(d, d->int_interval), &d->intr) == 0)
+            queue_interrupt(d);
+    }
+    hub_scan((int)(d - devs));
+    return 0;
+}
+
+static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_port) {
+    UsbDev *d = 0;
+    u8 cfg[1024];
+    int slot, i, total;
+    for (i = 0; i < MAX_DEV; i++) if (!devs[i].used) { d = &devs[i]; break; }
+    if (!d) return -1;
+    if (command(x, 0, 0, TRB_ENABLE_SLOT << 10, &slot) < 0 || slot <= 0) { klog("USB: no free slot"); return -1; }
+    if (dev_address(d, x, slot, root_port, speed, parent, parent_port) < 0) goto fail;
+    if ((total = dev_read_config(d, root_port, speed, parent, cfg, (int)sizeof(cfg))) < 0) goto fail;
+    dev_parse_config(d, cfg, total);
     /* switch it on (every system does this, also for devices it does not use:
        some -- like the Surface Type Cover -- start over again and again otherwise) */
     if (d->config && control(d, 0x00, 9, (u16)d->config, 0, 0, 0) < 0 && (d->kind || d->parts)) goto fail;
 
-    if (d->parts) {                                   /* keyboard / mouse / touchpad: what can each part do? */
-        int kb = 0, ms = 0, n = 0;
-        u8 *rd = dma_page();
-        for (int k = 0; k < d->parts; k++) {
-            HidPart *p = &d->part[k];
-            if (p->boot == 2 && rd) {
-                /* a mouse: the simple language has no wheel on many mice (3 bytes).
-                   If its full description has a wheel, use the full language. */
-                int len = p->rlen > 0 && p->rlen <= 4096 ? p->rlen : 1024;
-                memset(rd, 0, PAGE_SIZE);
-                r = control(d, 0x81, 6, 0x2200, (u16)p->iface, (u16)len, rd);
-                if (r == 0 && hid_parse(rd, len, &p->map) && p->map.ms && p->map.w_pos >= 0 && !p->map.kb) {
-                    control(d, 0x21, 0x0B, 1, (u16)p->iface, 0, 0);   /* SET_PROTOCOL: the full language */
-                    p->boot = 0;
-                    p->ms = 1;
-                    klog("USB: %04x:%04x part %d: mouse with wheel -- full language (buttons bit %d, x bit %d, wheel bit %d)",
-                         d->vid, d->pid, p->iface, p->map.btn_pos, p->map.x_pos, p->map.w_pos);
-                }
-            }
-            if (p->boot) {
-                control(d, 0x21, 0x0B, 0, (u16)p->iface, 0, 0);   /* SET_PROTOCOL: the simple language */
-                p->kb = p->boot == 1; p->ms = p->boot == 2;
-            } else if (rd && !p->ms) {
-                int len = p->rlen > 0 && p->rlen <= 4096 ? p->rlen : 1024;
-                memset(rd, 0, PAGE_SIZE);
-                r = control(d, 0x81, 6, 0x2200, (u16)p->iface, (u16)len, rd);   /* its description */
-                if (r == 0 && hid_parse(rd, len, &p->map)) { p->kb = p->map.kb; p->ms = p->map.ms; p->cs = p->map.cs; }
-                if (r == 0 && (p->map.tp || p->map.ms)) {   /* pointers: the description to the log (what a real one can do) */
-                    char hex[100];
-                    for (int at = 0; at < len && at < 1024; at += 32) {
-                        int hn = 0;
-                        for (int q = at; q < len && q < at + 32; q++) hn += format(hex + hn, sizeof(hex) - hn, "%02x", rd[q]);
-                        klog("USB: %04x:%04x part %d description %d: %s", d->vid, d->pid, p->iface, at, hex);
-                    }
-                }
-                if (r == 0 && p->map.tp) {            /* a precision touchpad: ask it for the fingers */
-                    static u8 fb[64];
-                    int fl = hid_touch_switch(&p->map, 0, fb, 64);
-                    int ok = fl && control(d, 0x21, 0x09, (u16)(0x0300 | p->map.mode_id), (u16)p->iface, (u16)fl, fb) == 0;
-                    if (ok && (fl = hid_touch_switch(&p->map, 1, fb, 64)))
-                        control(d, 0x21, 0x09, (u16)(0x0300 | p->map.sel_id), (u16)p->iface, (u16)fl, fb);
-                    if (ok) {
-                        memset(&p->tp, 0, sizeof(p->tp));
-                        p->tp.xmax = p->map.tp_xmax;
-                        p->tp.ymax = p->map.tp_ymax;
-                        p->tp_on = 1;
-                    }
-                    klog("USB: %04x:%04x part %d: precision touchpad, %d fingers, %d x %d, message %d%s", d->vid, d->pid, p->iface,
-                         p->map.tp_n, p->map.tp_xmax, p->map.tp_ymax, p->map.tp_id, ok ? " -- switched to fingers" : " -- could not be switched (stays a mouse)");
-                }
-                if (p->kb || p->ms)
-                    klog("USB: part %d: numbers %d, keys in %d, pointer in %d (buttons bit %d x%d, x bit %d, y bit %d)", p->iface,
-                         p->map.ids, p->map.kb_id, p->map.ms_id, p->map.btn_pos, p->map.btn_n, p->map.x_pos, p->map.y_pos);
-                if (!flap_quiet(d)) klog("USB: %04x:%04x part %d: full language, %d byte description%s%s%s%s", d->vid, d->pid, p->iface, len,
-                     r < 0 ? " -- could not be read" : "", p->kb ? ", keyboard" : "", p->ms ? ", pointer" : "",
-                     p->cs ? ", special keys" : r == 0 && !p->kb && !p->ms ? ", nothing for us" : "");
-            }
-            control(d, 0x21, 0x0A, 0, (u16)p->iface, 0, 0);       /* SET_IDLE: report only changes */
-            kb |= p->kb; ms |= p->ms;
-            if (p->kb || p->ms || p->cs || p->tp_on) d->part[n++] = *p;    /* keep only useful parts */
-        }
-        for (int k = 0; k < n; k++) ms |= d->part[k].tp_on;
-        if (!kb && !ms) n = 0;                        /* only special keys (a headset ...): not a keyboard */
-        if (rd) pages_free((u64)rd, 1);
-        d->parts = n;
-        if (kb) d->kind = DEV_KEYBOARD;
-        else if (ms) d->kind = DEV_MOUSE;
-        format(d->name, sizeof(d->name), "%s %04x:%04x", kb && ms ? "keyboard+mouse" : kb ? "keyboard" : ms ? "mouse" : "device", d->vid, d->pid);
-    } else
+    if (d->parts) hid_setup_parts(d);                 /* keyboard / mouse / touchpad: what can each part do? */
+    else
         format(d->name, sizeof(d->name), "%s %04x:%04x",
                d->kind == DEV_DISK ? "USB stick" : d->kind == DEV_HUB ? "hub" : "device", d->vid, d->pid);
     if (flap_quiet(d)) ;
@@ -850,60 +939,14 @@ static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_p
     else klog("USB: port %d: %s (%s)", root_port, d->name, speed_name(speed));
     if (!d->kind) return 0;                           /* something we do not know: leave it */
 
-    if (d->kind == DEV_KEYBOARD || d->kind == DEV_MOUSE) {
-        for (int k = 0; k < d->parts; k++) {
-            HidPart *p = &d->part[k];
-            p->buf = dma_page();
-            if (p->mps > 1024) p->mps = 1024;
-            if (!p->buf || configure_endpoint(d, p->dci, 7, p->mps, xhci_interval(d, p->interval), &p->r) < 0) {
-                klog("USB: %s: part %d could not be set up", d->name, p->iface);
-                p->dci = -1;
-            }
-        }
-        {
-            int mode = (int)prefs_get_int("system.device_check", 1);
-            if (mode == 0) d->trusted = 1;                                   /* check off */
-            else if (mode == 2) d->trusted = dev_known(d);                   /* strict: only remembered ones */
-            else {
-                d->trusted = !boot_done || time_ms() < trust_until || dev_known(d);   /* there at start = trusted */
-                if (d->trusted && boot_done) klog("USB: %s came late, still counts as there at start", d->name);
-            }
-        }
-        if (!d->trusted) trust_ask(d);
-        for (int k = 0; k < d->parts; k++)
-            if (d->part[k].dci > 0)
-                for (int j = 0; j < 4; j++) queue_part(d, &d->part[k], d->part[k].buf + j * 1024);   /* 4 messages can wait */
-    } else if (d->kind == DEV_DISK) {
+    if (d->kind == DEV_KEYBOARD || d->kind == DEV_MOUSE) hid_start(d);
+    else if (d->kind == DEV_DISK) {
         if (!d->in_dci || !d->out_dci) goto fail;
         if (configure_endpoint(d, d->in_dci, 6, d->in_mps, 0, &d->bin) < 0) goto fail;
         if (configure_endpoint(d, d->out_dci, 2, d->out_mps, 0, &d->bout) < 0) goto fail;
         usb_sticks_seen++;
     } else if (d->kind == DEV_HUB) {
-        u8 hd[16];
-        d->hub_usb3 = speed >= 4;
-        if (control(d, 0xA0, 6, d->hub_usb3 ? 0x2A00 : 0x2900, 0, sizeof(hd), hd) < 0) goto fail;
-        d->hub_ports = hd[2];
-        /* tell the chip it is a hub. Real chips take this ONLY with
-           "configure endpoint" (QEMU also took "evaluate context") --
-           without it slow devices behind the hub (keyboards, mice) fail. */
-        memset(d->in_ctx, 0, PAGE_SIZE);
-        memcpy(in_slot(d), d->out_ctx, x->csz);
-        in_slot(d)[0] |= 1u << 26;
-        in_slot(d)[1] = (in_slot(d)[1] & 0x00FFFFFF) | ((u32)d->hub_ports << 24);
-        if (!d->hub_usb3 && speed == 3) in_slot(d)[2] = (in_slot(d)[2] & ~(3u << 16)) | ((u32)((hd[3] >> 5) & 3) << 16);   /* TT think time */
-        in_slot(d)[3] = 0;
-        in_ctrl(d)[1] = 1;
-        if ((r = command(x, (u64)d->in_ctx, 0, (TRB_CONFIGURE << 10) | ((u32)slot << 24), 0)) < 0) klog("USB: hub setup refused (%d)", r);
-        if (d->hub_usb3) control(d, 0x20, 12, (u16)d->depth, 0, 0, 0);   /* SET_HUB_DEPTH */
-        for (i = 1; i <= d->hub_ports; i++) control(d, 0x23, 3, 8, (u16)i, 0, 0);   /* port power */
-        delay_ms(hd[5] * 2 + 50);
-        if (d->int_dci) {
-            d->ibuf = dma_page();
-            if (d->int_mps > 8) d->int_mps = 8;
-            if (configure_endpoint(d, d->int_dci, 7, d->int_mps, xhci_interval(d, d->int_interval), &d->intr) == 0)
-                queue_interrupt(d);
-        }
-        hub_scan((int)(d - devs));
+        if (hub_start(d) < 0) goto fail;
     }
     return 0;
 fail:

@@ -208,19 +208,12 @@ static u64 parse_num(const char **s) {
 }
 static int hexval(char c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
 
-static void boot_entry_todo(EFI_SYSTEM_TABLE *st, EFI_FILE_PROTOCOL *root) {
-    EFI_RUNTIME_SERVICES *rt = st->RuntimeServices;
+/* the note on the stick: read it into text and delete it (once only, whatever happens next). 0 = there is none */
+static int boot_note_take(EFI_FILE_PROTOCOL *root, char *text, u64 max) {
     StickFile *todo = 0;
-    static u8 opt[512], old[1024];
-    static u16 order[128];
-    CHAR16 name[9];
-    char text[160], remove[32] = "";
-    u32 attr;
-    UINTN sz;
-    int n_order = 0, slot = -1, removed = 0;
     for (int i = 0; i < stick_count; i++)
         if (!stick_files[i].is_dir && !strcmp(stick_files[i].path, "/system/bootentry.todo")) todo = &stick_files[i];
-    if (!todo || !todo->size || todo->size >= sizeof(text)) return;
+    if (!todo || !todo->size || todo->size >= max) return 0;
     memcpy(text, todo->data, todo->size);
     text[todo->size] = 0;
     {   /* the note: once only, whatever happens next */
@@ -229,49 +222,57 @@ static void boot_entry_todo(EFI_SYSTEM_TABLE *st, EFI_FILE_PROTOCOL *root) {
         if (!EFI_ERROR(root->Open(root, &f, p, 3, 0))) f->Delete(f);
         todo->size = 0;
     }
-    const char *s = text;
-    u32 part = (u32)parse_num(&s);
-    u64 first = parse_num(&s), blocks = parse_num(&s);
-    u8 guid[16];
+    return 1;
+}
+
+/* the note's numbers, GPT id and the name of the entry to take out (remove: 32 chars). -1 = unreadable */
+static int boot_note_parse(const char *s, u32 *part, u64 *first, u64 *blocks, u8 *guid, char *remove) {
+    *part = (u32)parse_num(&s);
+    *first = parse_num(&s);
+    *blocks = parse_num(&s);
     while (*s == ' ') s++;
     for (int i = 0; i < 16; i++) {
         int hi = hexval(s[2 * i]), lo = hexval(s[2 * i + 1]);
-        if (hi < 0 || lo < 0) { format(boot_info.boot_note, sizeof(boot_info.boot_note), "boot entry note unreadable"); return; }
+        if (hi < 0 || lo < 0) { format(boot_info.boot_note, sizeof(boot_info.boot_note), "boot entry note unreadable"); return -1; }
         guid[i] = (u8)(hi << 4 | lo);
     }
     s += 32;
     while (*s == ' ') s++;
     for (int i = 0; i < 31 && s[i] >= ' '; i++) { remove[i] = s[i]; remove[i + 1] = 0; }   /* the rest of the line */
+    return 0;
+}
 
-    /* the entry: active, "Colibri", the part (by its GPT id) + \EFI\BOOT\BOOTX64.EFI */
-    {
-        static const char file[] = "\\EFI\\BOOT\\BOOTX64.EFI";
-        static const char desc[] = "Colibri";
-        u8 *o = opt;
-        int k = 6, fl = (int)sizeof(file), plen = 42 + 4 + 2 * fl + 4;
-        memset(opt, 0, sizeof(opt));
-        *(u32 *)o = 1;
-        *(u16 *)(o + 4) = (u16)plen;
-        for (int i = 0; desc[i]; i++, k += 2) *(u16 *)(o + k) = (u16)desc[i];
-        k += 2;
-        u8 *hd = o + k;
-        hd[0] = 4; hd[1] = 1; *(u16 *)(hd + 2) = 42;
-        *(u32 *)(hd + 4) = part; *(u64 *)(hd + 8) = first; *(u64 *)(hd + 16) = blocks;
-        memcpy(hd + 24, guid, 16); hd[40] = 2; hd[41] = 2;
-        u8 *fp = hd + 42;
-        fp[0] = 4; fp[1] = 4; *(u16 *)(fp + 2) = (u16)(4 + 2 * fl);
-        for (int i = 0; i < fl; i++) *(u16 *)(fp + 4 + 2 * i) = (u16)file[i];
-        u8 *end = fp + 4 + 2 * fl;
-        end[0] = 0x7F; end[1] = 0xFF; *(u16 *)(end + 2) = 4;
-        sz = (UINTN)(end + 4 - o);
-    }
-    UINTN opt_size = sz;
+/* the entry: active, "Colibri", the part (by its GPT id) + \EFI\BOOT\BOOTX64.EFI. -> its size */
+static UINTN boot_option_make(u8 *opt, int size, u32 part, u64 first, u64 blocks, const u8 *guid) {
+    static const char file[] = "\\EFI\\BOOT\\BOOTX64.EFI";
+    static const char desc[] = "Colibri";
+    u8 *o = opt;
+    int k = 6, fl = (int)sizeof(file), plen = 42 + 4 + 2 * fl + 4;
+    memset(opt, 0, size);
+    *(u32 *)o = 1;
+    *(u16 *)(o + 4) = (u16)plen;
+    for (int i = 0; desc[i]; i++, k += 2) *(u16 *)(o + k) = (u16)desc[i];
+    k += 2;
+    u8 *hd = o + k;
+    hd[0] = 4; hd[1] = 1; *(u16 *)(hd + 2) = 42;
+    *(u32 *)(hd + 4) = part; *(u64 *)(hd + 8) = first; *(u64 *)(hd + 16) = blocks;
+    memcpy(hd + 24, guid, 16); hd[40] = 2; hd[41] = 2;
+    u8 *fp = hd + 42;
+    fp[0] = 4; fp[1] = 4; *(u16 *)(fp + 2) = (u16)(4 + 2 * fl);
+    for (int i = 0; i < fl; i++) *(u16 *)(fp + 4 + 2 * i) = (u16)file[i];
+    u8 *end = fp + 4 + 2 * fl;
+    end[0] = 0x7F; end[1] = 0xFF; *(u16 *)(end + 2) = 4;
+    return (UINTN)(end + 4 - o);
+}
 
-    sz = sizeof(order);
-    CHAR16 bo[] = {'B','o','o','t','O','r','d','e','r',0};
-    if (!EFI_ERROR(rt->GetVariable(bo, &efi_global, &attr, &sz, order))) n_order = (int)(sz / 2);
-    /* an old "Colibri" entry is reused, the named old one goes */
-    for (int i = 0; i < n_order; i++) {
+/* the number for the entry: an old "Colibri" entry is reused, the named old one goes (out of order too);
+   else a free number. -1 = none */
+static int boot_slot_find(EFI_RUNTIME_SERVICES *rt, u16 *order, int *n_order, const char *remove) {
+    static u8 old[1024];
+    CHAR16 name[9];
+    u32 attr;
+    int slot = -1, removed = 0;
+    for (int i = 0; i < *n_order; i++) {
         UINTN osz = sizeof(old);
         boot_name(name, order[i]);
         if (EFI_ERROR(rt->GetVariable(name, &efi_global, &attr, &osz, old)) || osz < 8) continue;
@@ -279,8 +280,8 @@ static void boot_entry_todo(EFI_SYSTEM_TABLE *st, EFI_FILE_PROTOCOL *root) {
         if (same_desc(d, "Colibri")) slot = order[i];
         else if (remove[0] && same_desc(d, remove)) {
             rt->SetVariable(name, &efi_global, 0, 0, 0);
-            memmove(order + i, order + i + 1, (u64)(n_order - i - 1) * 2);
-            n_order--; i--; removed++;
+            memmove(order + i, order + i + 1, (u64)(*n_order - i - 1) * 2);
+            (*n_order)--; i--; removed++;
         }
     }
     for (int n = 0; slot < 0 && n < 0x100; n++) {               /* a free number */
@@ -288,6 +289,29 @@ static void boot_entry_todo(EFI_SYSTEM_TABLE *st, EFI_FILE_PROTOCOL *root) {
         boot_name(name, n);
         if (EFI_ERROR(rt->GetVariable(name, &efi_global, &attr, &osz, old)) && osz <= sizeof(old)) slot = n;
     }
+    (void)removed;
+    return slot;
+}
+
+static void boot_entry_todo(EFI_SYSTEM_TABLE *st, EFI_FILE_PROTOCOL *root) {
+    EFI_RUNTIME_SERVICES *rt = st->RuntimeServices;
+    static u8 opt[512];
+    static u16 order[128];
+    CHAR16 name[9];
+    char text[160], remove[32] = "";
+    u32 attr, part;
+    u64 first, blocks;
+    u8 guid[16];
+    UINTN sz, opt_size;
+    int n_order = 0, slot;
+    if (!boot_note_take(root, text, sizeof(text))) return;
+    if (boot_note_parse(text, &part, &first, &blocks, guid, remove) < 0) return;
+    opt_size = boot_option_make(opt, (int)sizeof(opt), part, first, blocks, guid);
+
+    sz = sizeof(order);
+    CHAR16 bo[] = {'B','o','o','t','O','r','d','e','r',0};
+    if (!EFI_ERROR(rt->GetVariable(bo, &efi_global, &attr, &sz, order))) n_order = (int)(sz / 2);
+    slot = boot_slot_find(rt, order, &n_order, remove);
     if (slot < 0) { format(boot_info.boot_note, sizeof(boot_info.boot_note), "no free boot entry number"); return; }
     boot_name(name, slot);
     if (EFI_ERROR(rt->SetVariable(name, &efi_global, 7, opt_size, opt))) {
@@ -310,7 +334,6 @@ static void boot_entry_todo(EFI_SYSTEM_TABLE *st, EFI_FILE_PROTOCOL *root) {
     }
     efi_say(st, "Colibri is now in the PC's boot menu. Starting it from the SSD ...\n");
     st->BootServices->Stall(2000000);
-    (void)removed;
     rt->ResetSystem(0, 0, 0, 0);                               /* straight into Colibri on the SSD */
 }
 

@@ -1,5 +1,6 @@
 {
   "name": "Java",
+  "group": "Runtimes",
   "version": "21.0.13",
   "author": "Eclipse Adoptium",
   "description": "Java 21 for programs written in Java. Official Temurin build for Linux (musl), running on Colibri's Linux layer.",

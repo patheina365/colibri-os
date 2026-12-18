@@ -1495,8 +1495,18 @@ int c_sidebar(CWindow *win, CUi *ui, const char *heading, const CSidebarItem *it
         c_text(win, 20, y, c_tr(heading), C_FONT_BOLD, c_theme.text_dim);
         y += 32;
     }
-    for (int i = 0; i < count; i++, y += 36) {
-        int hover = c_ui_hover(ui, 8, y, C_SIDEBAR_W - 16, 32), active = i == selected;
+    int grouped = 0, step;
+    for (int i = 0; i < count; i++) grouped |= !items[i].symbol && !items[i].color;
+    step = grouped ? 32 : 36;
+    for (int i = 0; i < count; i++, y += step) {
+        int hover, active = i == selected;
+        if (!items[i].symbol && !items[i].color) {      /* a heading: dim, like a group's in the content */
+            y += i ? 10 : 0;
+            c_text(win, 20, y + 4, c_tr(items[i].label), C_FONT_BOLD, c_theme.text_dim);
+            y += 24 - step;                             /* (the next row starts 24 below) */
+            continue;
+        }
+        hover = c_ui_hover(ui, 8, y, C_SIDEBAR_W - 16, 30);
         if (active) c_round_rect(win, 8, y, C_SIDEBAR_W - 16, 32, 8, (c_theme.accent & 0xFFFFFF) | 0x40000000u);
         else if (hover) c_round_rect(win, 8, y, C_SIDEBAR_W - 16, 32, 8, c_theme.surface);
         if (items[i].symbol) c_draw_symbol(win, 16, y + 5, 22, items[i].symbol, items[i].color);

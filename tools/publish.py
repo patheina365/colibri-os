@@ -3,6 +3,7 @@
 
     python3 tools/publish.py
     python3 tools/publish.py --stick      only the branch "stick" again
+    python3 tools/publish.py --packages   only the branches "package/<id>" again
 
 Run it after tools/release.py. The public repository shows what is saved
 (committed) here, as one commit per version, written under the GitHub
@@ -12,6 +13,12 @@ The branch "stick" there holds what goes onto a USB stick, ready to copy: the tw
 EFI and COLIBRI with the apps to install. It is one commit that every version replaces, so the
 repository does not grow by a whole system each time.
 
+Every app and runtime that is not part of the system (apps/*/package.json, runtimes/*/runtime.json,
+without "public": false) gets a branch "package/<id>" the same way: its signed .colibri file, a
+README and info.json (what a catalogue -- the Pi -- reads: version, size, checksum, where to load it).
+A file over 95 MB (Java) does not fit into a branch on GitHub: it is a download of the release, and
+the branch says where. The README of the main page lists them by their "group".
+
 Before anything is sent, every file of the source and of the downloads is searched
 for the private words of this computer (name and address from git, home folder).
 One hit stops it.
@@ -19,6 +26,8 @@ One hit stops it.
 import io, json, pathlib, re, shutil, subprocess, sys, tarfile, zipfile
 
 from release import EXTRA, release_notes
+import hashlib
+import signing
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPO = "colibri-os"
@@ -58,6 +67,115 @@ This is a hobby project: do not trust it with files you have no copy of. The sou
 """
 
 
+GROUPS = ["Bird Office", "Tools", "Runtimes", "Tests"]           # their order on the main page (others after them)
+IN_BRANCH = 95 << 20                                               # GitHub takes no file over 100 MB into a branch
+
+
+def package_list(v):
+    """The packages of this version that are shown: app or runtime, its description, its file."""
+    build = ROOT / f"releases.nosync/build-{v}"
+    found = []
+    for kind, files, folder, desc in (("app", "output/USB-Stick/COLIBRI/DESKTOP/*.COLIBRI", "apps", "package.json"),
+                                      ("runtime", "output/Runtimes/*.COLIBRI", "runtimes", "runtime.json")):
+        for f in sorted(build.glob(files)):
+            pid = f.stem.lower()
+            d = build / folder / pid / desc
+            if not d.exists():
+                continue
+            info = json.loads(d.read_text())
+            if info.get("public") is False:
+                continue
+            if signing.check(str(f)) != 0:
+                sys.exit(f"{f.name} is not signed with Colibri's key: nothing was published")
+            found.append({"id": pid, "kind": kind, "file": f, "info": info, "group": info.get("group", "Other")})
+    return found
+
+
+def package_url(repo, v, p):
+    if p["file"].stat().st_size > IN_BRANCH:
+        return f"https://github.com/{repo}/releases/download/v{v}/{p['file'].name}"
+    return f"https://github.com/{repo}/raw/package/{p['id']}/{p['file'].name}"
+
+
+def packages_table(repo, v, pkgs):
+    """The list on the main page: by group, each with its branch."""
+    lines = []
+    order = GROUPS + sorted({p["group"] for p in pkgs} - set(GROUPS))
+    for g in order:
+        mine = [p for p in pkgs if p["group"] == g]
+        if not mine:
+            continue
+        lines += [f"### {g}", "", "| Package | Version | What it is | Size |", "|---|---|---|---|"]
+        for p in mine:
+            i = p["info"]
+            what = i.get("description", "").split(". ")[0].rstrip(".")
+            mb = p["file"].stat().st_size / (1 << 20)
+            lines.append(f"| [{i['name']}](../../tree/package/{p['id']}) | {i['version']} | {what} | {mb:.1f} MB |")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def fill_readme(folder, repo, v, pkgs):
+    readme = folder / "README.md"
+    text = readme.read_text()
+    a, b = text.find("<!-- packages -->"), text.find("<!-- /packages -->")
+    if a >= 0 and b > a:
+        readme.write_text(text[:a] + "<!-- packages -->\n" + packages_table(repo, v, pkgs) + text[b:])
+
+
+PACKAGE_README = """# {name} {version}
+
+{description}
+
+- **Group:** {group}
+- **Kind:** {kind}
+- **Size:** {mb:.1f} MB
+- **SHA-256:** `{sha}`
+- **Signed** with Colibri's key: Colibri's installer checks it ("Checked by Colibri") and refuses it when
+  anything in it was changed.
+{needs}
+## Install it
+
+{how}
+
+Put the file into `COLIBRI/DESKTOP` on the stick, or download it in Colibri, and double-click it.
+The installer asks for your password. From Colibri {v}; back to the [main page](https://github.com/{repo}).
+"""
+
+
+def put_packages(v, repo, user, pkgs):
+    """A branch "package/<id>" for each: one commit that every version replaces."""
+    for p in pkgs:
+        i, f = p["info"], p["file"]
+        folder = ROOT / "releases.nosync/public-packages" / p["id"]
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        data = f.read_bytes()
+        url = package_url(repo, v, p)
+        in_branch = len(data) <= IN_BRANCH
+        if in_branch:
+            shutil.copy(f, folder)
+        needs = i.get("needs", [])
+        meta = {"id": p["id"], "name": i["name"], "version": i["version"], "group": p["group"], "kind": p["kind"],
+                "description": i.get("description", ""), "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                "signed": True, "needs": needs, "file": f.name, "url": url, "colibri": v}
+        (folder / "info.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
+        (folder / "README.md").write_text(PACKAGE_README.format(
+            name=i["name"], version=i["version"], description=i.get("description", ""), group=p["group"],
+            kind="runtime (for other programs)" if p["kind"] == "runtime" else "app", mb=len(data) / (1 << 20),
+            sha=meta["sha256"], v=v, repo=repo,
+            needs=f"- **Needs first:** {', '.join(needs)}\n" if needs else "",
+            how=f"The file is here: [{f.name}]({f.name})." if in_branch else
+                f"The file is too big for a branch: download it from the release, [{f.name}]({url})."))
+        out("git", "init", "-q", "-b", f"package/{p['id']}", cwd=folder)
+        as_public(folder, user)
+        out("git", "config", "core.autocrlf", "false", cwd=folder)
+        out("git", "add", "-A", "-f", ".", cwd=folder)
+        out("git", "commit", "-q", "-m", f"{i['name']} {i['version']} (Colibri {v})", cwd=folder)
+        out("git", "push", "-q", "--force", f"https://github.com/{repo}.git", f"package/{p['id']}", cwd=folder)
+        print(f"  package/{p['id']}: {i['name']} {i['version']}" + ("" if in_branch else " (the file: in the release)"))
+
+
 def as_public(cwd, user):
     """Commits there are written under the GitHub no-reply address."""
     out("git", "config", "user.name", user["login"], cwd=cwd)
@@ -91,6 +209,8 @@ def main():
     source = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=ROOT, check=True, capture_output=True).stdout
     desktop = ROOT / f"releases.nosync/build-{v}/output/USB-Stick/COLIBRI/DESKTOP"
     downloads = [ROOT / f"releases.nosync/Colibri-{v}.zip"] + [desktop / n for n in EXTRA]
+    pkgs = package_list(v)
+    runtimes = [p["file"] for p in pkgs if p["kind"] == "runtime"]   # (Java is too big for a branch: in the release)
 
     words = [out("git", "config", "user.email"), out("git", "config", "user.name"), str(pathlib.Path.home())]
     hits = []
@@ -100,14 +220,19 @@ def main():
                 hits += find_private(m.name, t.extractfile(m).read(), words)
     for d in downloads:
         hits += find_private(d.name, d.read_bytes(), words)
+    for d in runtimes:          # Java, Python ...: other people's unchanged builds. Their credits name other
+        hits += find_private(d.name, d.read_bytes(), words[:1] + words[2:])   # people with the same first name:
+                                # the address and the home folder are looked for, not the bare name
     if hits:
         sys.exit("Private words found, nothing was published:\n  " + "\n  ".join(hits))
-    print("no private words in the source and", len(downloads), "downloads")
+    print("no private words in the source and", len(downloads) + len(runtimes), "downloads")
 
     user = json.loads(out("gh", "api", "user"))
     repo = f"{user['login']}/{REPO}"
     if sys.argv[1:] == ["--stick"]:
         return put_stick(v, repo, user, downloads)
+    if sys.argv[1:] == ["--packages"]:
+        return put_packages(v, repo, user, pkgs)
     copy = ROOT / "releases.nosync/public"
     shutil.rmtree(copy, ignore_errors=True)
     new = subprocess.run(["gh", "repo", "view", repo], capture_output=True).returncode != 0
@@ -120,6 +245,7 @@ def main():
         out("git", "rm", "-rqf", "--ignore-unmatch", ".", cwd=copy)
     with tarfile.open(fileobj=io.BytesIO(source)) as t:
         t.extractall(copy)
+    fill_readme(copy, repo, v, pkgs)
     as_public(copy, user)
     out("git", "add", "-A", "-f", ".", cwd=copy)
     out("git", "commit", "-q", "-m", f"Colibri {v}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>", cwd=copy)
@@ -129,10 +255,11 @@ def main():
     if new:
         out("gh", "repo", "create", repo, "--public", "--description", ABOUT)
     out("git", "push", "-q", "-u", "origin", "main", tag, cwd=copy)
-    out("gh", "release", "create", tag, *map(str, downloads), "--repo", repo, "--title", f"Colibri {v}",
+    out("gh", "release", "create", tag, *map(str, downloads + runtimes), "--repo", repo, "--title", f"Colibri {v}",
         "--notes", release_notes(v))
     print(f"version {v} is public: https://github.com/{repo}")
     put_stick(v, repo, user, downloads)
+    put_packages(v, repo, user, pkgs)
 
 
 if __name__ == "__main__":

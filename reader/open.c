@@ -432,6 +432,106 @@ static void length_text(char *t, int max, double s) {
     else snprintf(t, (size_t)max, "%ld:%02ld", v / 60, v % 60);
 }
 
+/* the facts of each group (w2: room for why something could not be read) */
+static void info_image(File *f, Out *o, char *w2) {
+    int w, h, alpha = 0;
+    uint32_t *px = load(f, w2) == 0 ? picture_decode(f->data, f->n, &w, &h, &alpha) : 0;
+    if (!px) { fact(o, "note", w2[0] ? w2 : "Colibri cannot read this kind of picture yet, or the file is damaged."); return; }
+    free(px);
+    fact_n(o, "width", w); fact_n(o, "height", h); fact(o, "alpha", alpha ? "yes" : "no");
+}
+static void info_vector(File *f, Out *o, char *w2) {
+    CSvg *s = svg_of(f, w2);
+    float sw, sh;
+    if (!s) { fact(o, "note", w2); return; }
+    c_svg_size(s, &sw, &sh);
+    fact_n(o, "width", sw); fact_n(o, "height", sh); fact_n(o, "shapes", c_svg_count(s)); fact(o, "note", c_svg_note(s));
+}
+static void info_pdf(File *f, Out *o, char *w2) {
+    static const char *const keys[] = {"Title", "Author", "Subject", "Creator", "Producer"};
+    CPdf *p = pdf_of(f, w2);
+    char v[200], k[16];
+    float pw, ph;
+    if (!p) { fact(o, "note", w2); return; }
+    fact_n(o, "pages", c_pdf_pages(p));
+    c_pdf_size(p, 1, &pw, &ph);
+    fact_n(o, "width", pw); fact_n(o, "height", ph);
+    for (int i = 0; i < 5; i++)
+        if (c_pdf_about(p, keys[i], v, sizeof(v))) { snprintf(k, sizeof(k), "%s", keys[i]); k[0] = (char)(k[0] - 'A' + 'a'); fact(o, k, v); }
+}
+static void info_model(File *f, Out *o, char *w2) {
+    CModel *m = f->path[0] ? c_model_open(f->path, w2, 200) : 0;
+    CModelInfo i;
+    if (!m) { fact(o, "note", w2[0] ? w2 : "Ask about the file itself."); return; }
+    c_model_info(m, &i);
+    fact_n(o, "points", i.points); fact_n(o, "triangles", i.triangles); fact_n(o, "parts", i.parts); fact_n(o, "pictures", i.pictures);
+    fact_n(o, "x", i.size[0]); fact_n(o, "y", i.size[1]); fact_n(o, "z", i.size[2]);
+    fact(o, "format", i.format); fact(o, "units", i.units); fact(o, "note", i.note);
+    c_model_free(m);
+}
+static void info_archive(File *f, Out *o, char *w2) {
+    CArchive *a = archive_of(f, w2);
+    unsigned long long all = 0;
+    int files = 0, folders = 0, links = 0, locked = 0;
+    if (!a) { fact(o, "note", w2); return; }
+    for (int i = 0; i < c_archive_count(a); i++) {
+        CArchiveEntry e;
+        c_archive_entry(a, i, &e);
+        if (e.folder) folders++; else if (e.link) links++; else { files++; all += e.size; }
+        locked += e.locked;
+    }
+    fact(o, "archive", c_archive_kind(a));
+    fact_n(o, "files", files); fact_n(o, "folders", folders); fact_n(o, "links", links); fact_n(o, "locked", locked);
+    say(o, "unpacked\t%llu\n", all);
+}
+static void info_font(File *f, Out *o, char *w2) {
+    COutline *font = font_of(f, w2);
+    char v[160];
+    if (!font) { fact(o, "note", w2); return; }
+    if (c_outline_name(font, 1, v, sizeof(v))) fact(o, "family", v);
+    if (c_outline_name(font, 2, v, sizeof(v))) fact(o, "style", v);
+    if (c_outline_name(font, 4, v, sizeof(v))) fact(o, "fullname", v);
+    if (c_outline_name(font, 5, v, sizeof(v))) fact(o, "version", v);
+    fact_n(o, "letters", c_outline_count(font));
+    c_outline_free(font);
+}
+static void info_media(File *f, Out *o, char *w2) {
+    CMediaInfo m;
+    char len[32];
+    if (!f->path[0]) { fact(o, "note", "Ask about the file itself."); return; }
+    if (c_media_info(f->path, &m, w2, 200) < 0) { fact(o, "note", w2); return; }
+    fact(o, "media", m.kind); fact(o, "codec", m.codec); fact(o, "picturecodec", m.codec2);
+    if (m.seconds > 0) { fact_n(o, "seconds", m.seconds); length_text(len, sizeof(len), m.seconds); fact(o, "length", len); }
+    if (m.rate) fact_n(o, "rate", m.rate);
+    if (m.channels) fact_n(o, "channels", m.channels);
+    if (m.bits) fact_n(o, "bits", m.bits);
+    if (m.kbits) fact_n(o, "kbits", m.kbits);
+    if (m.width) { fact_n(o, "width", m.width); fact_n(o, "height", m.height); }
+    if (m.tracks) fact_n(o, "tracks", m.tracks);
+    fact(o, "title", m.title); fact(o, "artist", m.artist); fact(o, "album", m.album); fact(o, "year", m.year);
+}
+static void info_document(File *f, Out *o, char *w2) {
+    char kind[64];
+    size_t n;
+    char *t2 = f->path[0] ? c_document_text(f->path, &n, kind, sizeof(kind), w2, 200) : 0;
+    if (!t2) { fact(o, "note", w2[0] ? w2 : "Ask about the file itself."); return; }
+    fact(o, "document", kind);
+    fact(o, "note", w2);
+    free(t2);
+}
+static void info_text(File *f, Out *o, char *w2) {
+    int code = 0;
+    size_t n, lines = 1;
+    char *u;
+    if (load(f, w2) < 0) { fact(o, "note", w2); return; }
+    if ((u = c_text_decode(f->data, f->n, &n, &code))) {
+        for (size_t i = 0; i < n; i++) lines += u[i] == '\n';
+        fact(o, "encoding", c_text_code_name(code));
+        say(o, "lines\t%zu\n", lines);
+        free(u);
+    }
+}
+
 static int info(File *f, Out *o, char *why) {
     const CFileType *t = type_of(f);
     char w2[200] = "";
@@ -442,113 +542,15 @@ static int info(File *f, Out *o, char *why) {
     if (f->path[0] && stat(f->path, &st) == 0) say(o, "size\t%llu\n", (unsigned long long)st.st_size);
     else if (!f->path[0]) say(o, "size\t%llu\n", (unsigned long long)f->n);
     switch (t->group) {
-    case C_TYPE_IMAGE: {
-        int w, h, alpha = 0;
-        uint32_t *px = load(f, w2) == 0 ? picture_decode(f->data, f->n, &w, &h, &alpha) : 0;
-        if (!px) { fact(o, "note", w2[0] ? w2 : "Colibri cannot read this kind of picture yet, or the file is damaged."); break; }
-        free(px);
-        fact_n(o, "width", w); fact_n(o, "height", h); fact(o, "alpha", alpha ? "yes" : "no");
-        break;
-    }
-    case C_TYPE_VECTOR: {
-        CSvg *s = svg_of(f, w2);
-        float sw, sh;
-        if (!s) { fact(o, "note", w2); break; }
-        c_svg_size(s, &sw, &sh);
-        fact_n(o, "width", sw); fact_n(o, "height", sh); fact_n(o, "shapes", c_svg_count(s)); fact(o, "note", c_svg_note(s));
-        break;
-    }
-    case C_TYPE_PDF: {
-        static const char *const keys[] = {"Title", "Author", "Subject", "Creator", "Producer"};
-        CPdf *p = pdf_of(f, w2);
-        char v[200], k[16];
-        float pw, ph;
-        if (!p) { fact(o, "note", w2); break; }
-        fact_n(o, "pages", c_pdf_pages(p));
-        c_pdf_size(p, 1, &pw, &ph);
-        fact_n(o, "width", pw); fact_n(o, "height", ph);
-        for (int i = 0; i < 5; i++)
-            if (c_pdf_about(p, keys[i], v, sizeof(v))) { snprintf(k, sizeof(k), "%s", keys[i]); k[0] = (char)(k[0] - 'A' + 'a'); fact(o, k, v); }
-        break;
-    }
-    case C_TYPE_MODEL: {
-        CModel *m = f->path[0] ? c_model_open(f->path, w2, sizeof(w2)) : 0;
-        CModelInfo i;
-        if (!m) { fact(o, "note", w2[0] ? w2 : "Ask about the file itself."); break; }
-        c_model_info(m, &i);
-        fact_n(o, "points", i.points); fact_n(o, "triangles", i.triangles); fact_n(o, "parts", i.parts); fact_n(o, "pictures", i.pictures);
-        fact_n(o, "x", i.size[0]); fact_n(o, "y", i.size[1]); fact_n(o, "z", i.size[2]);
-        fact(o, "format", i.format); fact(o, "units", i.units); fact(o, "note", i.note);
-        c_model_free(m);
-        break;
-    }
-    case C_TYPE_ARCHIVE: {
-        CArchive *a = archive_of(f, w2);
-        unsigned long long all = 0;
-        int files = 0, folders = 0, links = 0, locked = 0;
-        if (!a) { fact(o, "note", w2); break; }
-        for (int i = 0; i < c_archive_count(a); i++) {
-            CArchiveEntry e;
-            c_archive_entry(a, i, &e);
-            if (e.folder) folders++; else if (e.link) links++; else { files++; all += e.size; }
-            locked += e.locked;
-        }
-        fact(o, "archive", c_archive_kind(a));
-        fact_n(o, "files", files); fact_n(o, "folders", folders); fact_n(o, "links", links); fact_n(o, "locked", locked);
-        say(o, "unpacked\t%llu\n", all);
-        break;
-    }
-    case C_TYPE_FONT: {
-        COutline *font = font_of(f, w2);
-        char v[160];
-        if (!font) { fact(o, "note", w2); break; }
-        if (c_outline_name(font, 1, v, sizeof(v))) fact(o, "family", v);
-        if (c_outline_name(font, 2, v, sizeof(v))) fact(o, "style", v);
-        if (c_outline_name(font, 4, v, sizeof(v))) fact(o, "fullname", v);
-        if (c_outline_name(font, 5, v, sizeof(v))) fact(o, "version", v);
-        fact_n(o, "letters", c_outline_count(font));
-        c_outline_free(font);
-        break;
-    }
-    case C_TYPE_SOUND: case C_TYPE_FILM: {
-        CMediaInfo m;
-        char len[32];
-        if (!f->path[0]) { fact(o, "note", "Ask about the file itself."); break; }
-        if (c_media_info(f->path, &m, w2, sizeof(w2)) < 0) { fact(o, "note", w2); break; }
-        fact(o, "media", m.kind); fact(o, "codec", m.codec); fact(o, "picturecodec", m.codec2);
-        if (m.seconds > 0) { fact_n(o, "seconds", m.seconds); length_text(len, sizeof(len), m.seconds); fact(o, "length", len); }
-        if (m.rate) fact_n(o, "rate", m.rate);
-        if (m.channels) fact_n(o, "channels", m.channels);
-        if (m.bits) fact_n(o, "bits", m.bits);
-        if (m.kbits) fact_n(o, "kbits", m.kbits);
-        if (m.width) { fact_n(o, "width", m.width); fact_n(o, "height", m.height); }
-        if (m.tracks) fact_n(o, "tracks", m.tracks);
-        fact(o, "title", m.title); fact(o, "artist", m.artist); fact(o, "album", m.album); fact(o, "year", m.year);
-        break;
-    }
-    case C_TYPE_OFFICE: case C_TYPE_COLIBRI: {
-        char kind[64];
-        size_t n;
-        char *t2 = f->path[0] ? c_document_text(f->path, &n, kind, sizeof(kind), w2, sizeof(w2)) : 0;
-        if (!t2) { fact(o, "note", w2[0] ? w2 : "Ask about the file itself."); break; }
-        fact(o, "document", kind);
-        fact(o, "note", w2);
-        free(t2);
-        break;
-    }
-    default:
-        if (t->group >= C_TYPE_MARKDOWN || t->group == C_TYPE_TABLE) {
-            int code = 0;
-            size_t n, lines = 1;
-            char *u;
-            if (load(f, w2) < 0) { fact(o, "note", w2); break; }
-            if ((u = c_text_decode(f->data, f->n, &n, &code))) {
-                for (size_t i = 0; i < n; i++) lines += u[i] == '\n';
-                fact(o, "encoding", c_text_code_name(code));
-                say(o, "lines\t%zu\n", lines);
-                free(u);
-            }
-        }
+    case C_TYPE_IMAGE: info_image(f, o, w2); break;
+    case C_TYPE_VECTOR: info_vector(f, o, w2); break;
+    case C_TYPE_PDF: info_pdf(f, o, w2); break;
+    case C_TYPE_MODEL: info_model(f, o, w2); break;
+    case C_TYPE_ARCHIVE: info_archive(f, o, w2); break;
+    case C_TYPE_FONT: info_font(f, o, w2); break;
+    case C_TYPE_SOUND: case C_TYPE_FILM: info_media(f, o, w2); break;
+    case C_TYPE_OFFICE: case C_TYPE_COLIBRI: info_document(f, o, w2); break;
+    default: if (t->group >= C_TYPE_MARKDOWN || t->group == C_TYPE_TABLE) info_text(f, o, w2);
     }
     (void)why;
     return 0;

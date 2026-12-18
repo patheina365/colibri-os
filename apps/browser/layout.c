@@ -788,17 +788,8 @@ static void line_edges(Lines *L, int h, int *l, int *r) {
     float_edges(L->c->fl, L->y, h, L->x0, L->x1, l, r);
 }
 
-/* put the frags of the current line on the page */
-static void finish_line(Lines *L, int force) {
-    Ctx *c = L->c;
-    if (!L->nf && !force) return;
-    const Style *cs = L->cs;
-    int cfont = style_font(cs);
-    int above, below;
-    text_metrics(cs, cfont, &above, &below);       /* the strut */
-    int strut_above = above;
-    if (!L->nf) { L->y += above + below; return; }
-    /* vertical sizes */
+/* the height of the line above and below its baseline: above/below come in as the strut */
+static void line_height_parts(Lines *L, int strut_above, int *above, int *below) {
     for (int i = 0; i < L->nf; i++) {
         Atom *a = &L->at->a[L->f[i].atom];
         int ab, be;
@@ -811,33 +802,32 @@ static void finish_line(Lines *L, int force) {
             else if (a->valign == VA_TOP || a->valign == VA_TEXT_TOP || a->valign == VA_BOTTOM || a->valign == VA_TEXT_BOTTOM) { ab = 0; be = 0; }
             else { ab = a->asc; be = a->h - a->asc; }
         } else continue;
-        if (ab > above) above = ab;
-        if (be > below) below = be;
+        if (ab > *above) *above = ab;
+        if (be > *below) *below = be;
     }
     for (int i = 0; i < L->nf; i++) {         /* top/bottom aligned boxes stretch the line last */
         Atom *a = &L->at->a[L->f[i].atom];
         if (a->kind != A_BOX) continue;
-        if ((a->valign == VA_TOP || a->valign == VA_TEXT_TOP) && a->h > above + below) below = a->h - above;
-        if ((a->valign == VA_BOTTOM || a->valign == VA_TEXT_BOTTOM) && a->h > above + below) above = a->h - below;
+        if ((a->valign == VA_TOP || a->valign == VA_TEXT_TOP) && a->h > *above + *below) *below = a->h - *above;
+        if ((a->valign == VA_BOTTOM || a->valign == VA_TEXT_BOTTOM) && a->h > *above + *below) *above = a->h - *below;
     }
-    int lh = above + below;
-    int baseline = L->y + above;
-    /* where the line may go (floats) */
-    int lx, rx;
-    line_edges(L, lh, &lx, &rx);
-    int indent = L->first_line ? cs->text_indent : 0;
-    /* runs: merge words of the same look into one piece of text */
-    typedef struct { int from, to; int w; const char *text; int lead; } Run;
-    Run runs[512];
+}
+
+/* a piece of a line: frags [from, to); text is set for merged words (else a box or a padding) */
+typedef struct { int from, to; int w; const char *text; int lead; } Run;
+
+/* runs: merge words of the same look into one piece of text. Returns how many; *total gets their width */
+static int line_runs(Lines *L, Run *runs, int max, int *total) {
+    Ctx *c = L->c;
     int nr = 0;
-    int total = 0;
-    for (int i = 0; i < L->nf && nr < 512;) {
+    *total = 0;
+    for (int i = 0; i < L->nf && nr < max;) {
         Atom *a = &L->at->a[L->f[i].atom];
         if (a->kind != A_TEXT) {
             int sp = L->f[i].spaces * a->spacew;
             if (i == 0) sp = 0;
             runs[nr++] = (Run){i, i + 1, sp + L->f[i].w, 0, 0};
-            total += sp + L->f[i].w;
+            *total += sp + L->f[i].w;
             i++;
             continue;
         }
@@ -860,9 +850,105 @@ static void finish_line(Lines *L, int force) {
         int w = c_text_width(text, a->font);
         if (a->s->letter_spacing) w += a->s->letter_spacing * (int)strlen(text);
         runs[nr++] = (Run){i, j, w, text, lead};
-        total += lead + w;
+        *total += lead + w;
         i = j;
     }
+    return nr;
+}
+
+/* a run that is no text at x: an inline box moves to its place, a padding gets its background */
+static void place_line_atom(Lines *L, const Run *ru, int x, int baseline, int lh, int strut_above) {
+    Ctx *c = L->c;
+    Atom *a = &L->at->a[L->f[ru->from].atom];
+    int sp = ru->w - L->f[ru->from].w;
+    int fx = x + sp;
+    if (a->kind == A_BOX) {
+        int top;
+        if (a->valign == VA_MIDDLE) top = baseline - (a->h / 2 + strut_above / 3);
+        else if (a->valign == VA_TOP || a->valign == VA_TEXT_TOP) top = L->y;
+        else if (a->valign == VA_BOTTOM || a->valign == VA_TEXT_BOTTOM) top = L->y + lh - a->h;
+        else top = baseline - a->asc;
+        translate(c, a->i0, a->i1, fx, top);
+        if (a->node) a->node->y = top;
+    } else if (a->kind == A_PAD && a->bgnode && (a->bgnode->style->bg >> 24) && !a->bgnode->style->visibility) {
+        const Style *bs = a->bgnode->style;
+        int f = style_font(bs);
+        int ab, be;
+        text_metrics(bs, f, &ab, &be);
+        int fh = c_font_height(f);
+        int asc = font_ascent_pt(bs->family, bs->font_size, f);
+        Item it = {0};
+        it.kind = IT_BOX;
+        it.x = fx; it.w = L->f[ru->from].w;
+        it.y = baseline - asc - resolve(bs->padding[0], -1, 0);
+        it.h = fh + resolve(bs->padding[0], -1, 0) + resolve(bs->padding[2], -1, 0);
+        it.bg = bs->bg;
+        it.link = a->link;
+        it.owner = a->owner;
+        add_item(c, &it);
+    }
+}
+
+/* a run of text at x: the background of its inline element, then the text */
+static void place_line_text(Lines *L, const Run *ru, int x, int baseline) {
+    Ctx *c = L->c;
+    Atom *a = &L->at->a[L->f[ru->from].atom];
+    const Style *s = a->s;
+    int asc = font_ascent_pt(s->family, s->font_size, a->font);
+    int shift = a->valign == VA_SUB ? s->font_size / 4 : a->valign == VA_SUPER ? -s->font_size * 2 / 5 : 0;
+    int lead = 0;
+    if (a->bgnode && (a->bgnode->style->bg >> 24) && !a->bgnode->style->visibility) {
+        const Style *bs = a->bgnode->style;
+        Item it = {0};
+        it.kind = IT_BOX;
+        it.x = x;
+        it.w = ru->w;
+        it.y = baseline + shift - asc - resolve(bs->padding[0], -1, 0);
+        it.h = c_font_height(a->font) + resolve(bs->padding[0], -1, 0) + resolve(bs->padding[2], -1, 0);
+        it.bg = bs->bg;
+        it.radius = bs->radius;
+        it.link = a->link;
+        it.owner = a->owner;
+        add_item(c, &it);
+    }
+    if (!s->visibility) {
+        Item it = {0};
+        it.kind = IT_TEXT;
+        it.x = x + lead;
+        it.y = baseline + shift - asc;
+        it.w = ru->w;
+        it.h = c_font_height(a->font);
+        it.base = (short)asc;
+        it.font = a->font;
+        it.color = s->color;
+        it.decoration = s->decoration;
+        it.text = ru->text;
+        it.link = a->link;
+        it.owner = a->owner;
+        add_item(c, &it);
+    }
+}
+
+/* put the frags of the current line on the page */
+static void finish_line(Lines *L, int force) {
+    Ctx *c = L->c;
+    if (!L->nf && !force) return;
+    const Style *cs = L->cs;
+    int cfont = style_font(cs);
+    int above, below;
+    text_metrics(cs, cfont, &above, &below);       /* the strut */
+    int strut_above = above;
+    if (!L->nf) { L->y += above + below; return; }
+    line_height_parts(L, strut_above, &above, &below);
+    int lh = above + below;
+    int baseline = L->y + above;
+    /* where the line may go (floats) */
+    int lx, rx;
+    line_edges(L, lh, &lx, &rx);
+    int indent = L->first_line ? cs->text_indent : 0;
+    Run runs[512];
+    int total;
+    int nr = line_runs(L, runs, 512, &total);
     /* trailing spaces do not count for alignment */
     int avail = rx - lx - indent;
     int off = 0;
@@ -873,73 +959,13 @@ static void finish_line(Lines *L, int force) {
     int x = lx + indent + off;
     for (int r = 0; r < nr; r++) {
         Run *ru = &runs[r];
-        Atom *a = &L->at->a[L->f[ru->from].atom];
         if (!ru->text) {
-            int sp = ru->w - L->f[ru->from].w;
-            int fx = x + sp;
-            if (a->kind == A_BOX) {
-                int top;
-                if (a->valign == VA_MIDDLE) top = baseline - (a->h / 2 + strut_above / 3);
-                else if (a->valign == VA_TOP || a->valign == VA_TEXT_TOP) top = L->y;
-                else if (a->valign == VA_BOTTOM || a->valign == VA_TEXT_BOTTOM) top = L->y + lh - a->h;
-                else top = baseline - a->asc;
-                translate(c, a->i0, a->i1, fx, top);
-                if (a->node) a->node->y = top;
-            } else if (a->kind == A_PAD && a->bgnode && (a->bgnode->style->bg >> 24) && !a->bgnode->style->visibility) {
-                const Style *bs = a->bgnode->style;
-                int f = style_font(bs);
-                int ab, be;
-                text_metrics(bs, f, &ab, &be);
-                int fh = c_font_height(f);
-                int asc = font_ascent_pt(bs->family, bs->font_size, f);
-                Item it = {0};
-                it.kind = IT_BOX;
-                it.x = fx; it.w = L->f[ru->from].w;
-                it.y = baseline - asc - resolve(bs->padding[0], -1, 0);
-                it.h = fh + resolve(bs->padding[0], -1, 0) + resolve(bs->padding[2], -1, 0);
-                it.bg = bs->bg;
-                it.link = a->link;
-                it.owner = a->owner;
-                add_item(c, &it);
-            }
+            place_line_atom(L, ru, x, baseline, lh, strut_above);
             x += ru->w;
             continue;
         }
-        const Style *s = a->s;
-        int asc = font_ascent_pt(s->family, s->font_size, a->font);
-        int shift = a->valign == VA_SUB ? s->font_size / 4 : a->valign == VA_SUPER ? -s->font_size * 2 / 5 : 0;
-        int lead = 0;
         x += ru->lead;
-        if (a->bgnode && (a->bgnode->style->bg >> 24) && !a->bgnode->style->visibility) {
-            const Style *bs = a->bgnode->style;
-            Item it = {0};
-            it.kind = IT_BOX;
-            it.x = x;
-            it.w = ru->w;
-            it.y = baseline + shift - asc - resolve(bs->padding[0], -1, 0);
-            it.h = c_font_height(a->font) + resolve(bs->padding[0], -1, 0) + resolve(bs->padding[2], -1, 0);
-            it.bg = bs->bg;
-            it.radius = bs->radius;
-            it.link = a->link;
-            it.owner = a->owner;
-            add_item(c, &it);
-        }
-        if (!s->visibility) {
-            Item it = {0};
-            it.kind = IT_TEXT;
-            it.x = x + lead;
-            it.y = baseline + shift - asc;
-            it.w = ru->w;
-            it.h = c_font_height(a->font);
-            it.base = (short)asc;
-            it.font = a->font;
-            it.color = s->color;
-            it.decoration = s->decoration;
-            it.text = ru->text;
-            it.link = a->link;
-            it.owner = a->owner;
-            add_item(c, &it);
-        }
+        place_line_text(L, ru, x, baseline);
         x += ru->w;
     }
     c->last_baseline = baseline;
@@ -950,6 +976,36 @@ static void finish_line(Lines *L, int force) {
     /* floats that waited for this line */
     for (int i = 0; i < L->npending; i++) place_float(c, L->at->a[L->pending_floats[i]].node, L->y, L->x0, L->x1);
     L->npending = 0;
+}
+
+/* a single word (atom i) wider than the line (long links): break it anywhere, avail wide on the first line */
+static void break_word(Lines *L, int i, const Atom *a, int strut, int avail) {
+    int lx, rx;
+    const char *t = a->text;
+    int len = a->len;
+    while (len > 0) {
+        int k = 0, fit = 0;
+        char tmp[1024];
+        while (k < len && k < 1000) {
+            const char *p = t + k;
+            c_utf8_decode(&p);
+            int nk = (int)(p - t);
+            memcpy(tmp, t, nk);
+            tmp[nk] = 0;
+            if (c_text_width(tmp, a->font) > avail && k > 0) break;
+            k = nk;
+            fit = c_text_width(tmp, a->font);
+        }
+        push_frag(L, i, t, k, fit, 0);
+        L->width += fit;
+        t += k;
+        len -= k;
+        if (len > 0) {
+            finish_line(L, 0);
+            line_edges(L, strut, &lx, &rx);
+            avail = rx - lx;
+        }
+    }
 }
 
 /* lay out the inline run [first, stop) of container n into the box (x, y, w). Returns the height */
@@ -1017,32 +1073,7 @@ static int layout_inline(Ctx *c, Node *n, Node *first, Node *stop, int x, int y,
             }
         }
         if (a->kind == A_TEXT && !nowrap && a->w > avail && avail > 20 && a->len > 1 && L.nf == 0) {
-            /* a single word wider than the line (long links): break it anywhere */
-            const char *t = a->text;
-            int len = a->len;
-            while (len > 0) {
-                int k = 0, fit = 0;
-                char tmp[1024];
-                while (k < len && k < 1000) {
-                    const char *p = t + k;
-                    c_utf8_decode(&p);
-                    int nk = (int)(p - t);
-                    memcpy(tmp, t, nk);
-                    tmp[nk] = 0;
-                    if (c_text_width(tmp, a->font) > avail && k > 0) break;
-                    k = nk;
-                    fit = c_text_width(tmp, a->font);
-                }
-                push_frag(&L, i, t, k, fit, 0);
-                L.width += fit;
-                t += k;
-                len -= k;
-                if (len > 0) {
-                    finish_line(&L, 0);
-                    line_edges(&L, strut, &lx, &rx);
-                    avail = rx - lx;
-                }
-            }
+            break_word(&L, i, a, strut, avail);
             any = 1;
             continue;
         }
@@ -1420,29 +1451,8 @@ static int cell_valign(Node *cell) {
     return VA_MIDDLE;
 }
 
-/* the table's content (inside its border/padding) at (x, y), width w (definite). Returns height */
-static int layout_table_content(Ctx *c, Node *n, int x, int y, int w) {
-    TableInfo *t = calloc(1, sizeof(TableInfo));
-    if (!t) return 0;
-    const Style *ts = n->style;
-    table_collect(t, n);
-    table_cells(t);
-    int sp = table_spacing(ts);
-    int cy = y;
-    for (int i = 0; i < t->ncaptions; i++) {
-        int mt = margin_px(t->captions[i]->style, 0, w);
-        cy += mt;
-        cy += layout_block(c, t->captions[i], x, cy, w, -1);
-        cy += margin_px(t->captions[i]->style, 2, w);
-    }
-    if (!t->ncols) { free(t->cells); free(t); return cy - y; }
-    int cmin[MAX_COLS], cmax[MAX_COLS], cfix[MAX_COLS], cpct[MAX_COLS], cw[MAX_COLS];
-    table_columns(c, t, cmin, cmax, cfix, cpct);
-    int inner = w - sp * (t->ncols + 1);
-    if (inner < 0) inner = 0;
-    int summin = 0, summax = 0;
-    for (int i = 0; i < t->ncols; i++) { summin += cmin[i]; summax += cmax[i]; }
-    /* percentage columns first */
+/* the column widths cw[] for the inner width (percentage columns first, then the rest by content) */
+static void table_widths(const TableInfo *t, const int *cmin, const int *cmax, const int *cfix, const int *cpct, int inner, int *cw) {
     int fixed_total = 0;
     for (int i = 0; i < t->ncols; i++) cw[i] = -1;
     for (int i = 0; i < t->ncols; i++)
@@ -1470,14 +1480,10 @@ static int layout_table_content(Ctx *c, Node *n, int x, int y, int w) {
                 if (cw[i] < 0) cw[i] = cmin[i] + (span ? (int)((long)extra * (cmax[i] - cmin[i]) / span) : 0);
         }
     }
-    (void)summin; (void)summax;
-    int colx[MAX_COLS + 1];
-    colx[0] = x + sp;
-    for (int i = 0; i < t->ncols; i++) colx[i + 1] = colx[i] + cw[i] + sp;
-    /* rows */
-    int *rowy = calloc(t->nrows + 1, sizeof(int)), *rowh = calloc(t->nrows + 1, sizeof(int));
-    if (!rowy || !rowh) { free(rowy); free(rowh); free(t->cells); free(t); return cy - y; }
-    cy += sp;
+}
+
+/* lay out the cells row by row from cy; rowy[]/rowh[] get each row's top and height. Returns the new cy */
+static int table_rows(Ctx *c, TableInfo *t, int x, int cy, int w, int sp, const int *colx, int *rowy, int *rowh) {
     int ci = 0;
     Floats *saved = c->fl;
     for (int r = 0; r < t->nrows; r++) {
@@ -1520,7 +1526,12 @@ static int layout_table_content(Ctx *c, Node *n, int x, int y, int w) {
         cy += h + sp;
     }
     c->fl = saved;
-    /* cells spanning rows: make the rows tall enough */
+    return cy;
+}
+
+/* cells spanning rows: make the rows tall enough. Returns how much taller the table got */
+static int table_rowspans(Ctx *c, TableInfo *t, int *rowy, int *rowh) {
+    int grown = 0;
     for (int i = 0; i < t->ncells; i++) {
         Cell *cl = &t->cells[i];
         if (cl->rowspan <= 1) continue;
@@ -1533,10 +1544,14 @@ static int layout_table_content(Ctx *c, Node *n, int x, int y, int w) {
             /* move the later rows' items */
             for (int k = 0; k < t->ncells; k++)
                 if (t->cells[k].row > last) { translate(c, t->cells[k].item0, t->cells[k].item1, 0, extra); t->cells[k].y += extra; }
-            cy += extra;
+            grown += extra;
         }
     }
-    /* final cell heights, vertical alignment, collapsed borders */
+    return grown;
+}
+
+/* final cell heights, vertical alignment, collapsed borders */
+static void table_cells_finish(Ctx *c, TableInfo *t, const Style *ts, const int *rowy, const int *rowh) {
     for (int i = 0; i < t->ncells; i++) {
         Cell *cl = &t->cells[i];
         int last = cl->row + cl->rowspan - 1;
@@ -1556,6 +1571,39 @@ static int layout_table_content(Ctx *c, Node *n, int x, int y, int w) {
             }
         }
     }
+}
+
+/* the table's content (inside its border/padding) at (x, y), width w (definite). Returns height */
+static int layout_table_content(Ctx *c, Node *n, int x, int y, int w) {
+    TableInfo *t = calloc(1, sizeof(TableInfo));
+    if (!t) return 0;
+    const Style *ts = n->style;
+    table_collect(t, n);
+    table_cells(t);
+    int sp = table_spacing(ts);
+    int cy = y;
+    for (int i = 0; i < t->ncaptions; i++) {
+        int mt = margin_px(t->captions[i]->style, 0, w);
+        cy += mt;
+        cy += layout_block(c, t->captions[i], x, cy, w, -1);
+        cy += margin_px(t->captions[i]->style, 2, w);
+    }
+    if (!t->ncols) { free(t->cells); free(t); return cy - y; }
+    int cmin[MAX_COLS], cmax[MAX_COLS], cfix[MAX_COLS], cpct[MAX_COLS], cw[MAX_COLS];
+    table_columns(c, t, cmin, cmax, cfix, cpct);
+    int inner = w - sp * (t->ncols + 1);
+    if (inner < 0) inner = 0;
+    table_widths(t, cmin, cmax, cfix, cpct, inner, cw);
+    int colx[MAX_COLS + 1];
+    colx[0] = x + sp;
+    for (int i = 0; i < t->ncols; i++) colx[i + 1] = colx[i] + cw[i] + sp;
+    /* rows */
+    int *rowy = calloc(t->nrows + 1, sizeof(int)), *rowh = calloc(t->nrows + 1, sizeof(int));
+    if (!rowy || !rowh) { free(rowy); free(rowh); free(t->cells); free(t); return cy - y; }
+    cy += sp;
+    cy = table_rows(c, t, x, cy, w, sp, colx, rowy, rowh);
+    cy += table_rowspans(c, t, rowy, rowh);
+    table_cells_finish(c, t, ts, rowy, rowh);
     free(rowy);
     free(rowh);
     free(t->cells);
@@ -1628,48 +1676,43 @@ static void abs_children(Ctx *c, Node *n, int x, int y) {
         if (k->type == N_ELEMENT && k->style && k->style->display != D_NONE && out_of_flow(k)) abs_add(c, k, x, y);
 }
 
-static int layout_flex(Ctx *c, Node *n, int x, int y, int w, int def_h) {
-    const Style *s = n->style;
-    abs_children(c, n, x, y);
-    FlexItem *items;
-    int cnt = collect_flex_items(n, &items);
-    if (!cnt) { free(items); return 0; }
-    int gap_c = s->gap_col, gap_r = s->gap_row;
-    if (!s->flex_row) {
-        /* column: one below the other */
-        int cy = y;
-        int start_items = c->l->n;
-        for (int i = 0; i < cnt; i++) {
-            FlexItem *f = &items[i];
-            int bw = w, ml = 0, mr = 0, mt = 0, mb = 0;
-            if (f->node->type == N_ELEMENT) {
-                const Style *is = f->node->style;
-                ml = margin_px(is, 3, w); mr = margin_px(is, 1, w);
-                mt = margin_px(is, 0, w); mb = margin_px(is, 2, w);
-                int al = is->align_self != 255 ? is->align_self : s->align_items;
-                int auto_lr = is->margin[3].u == U_AUTO || is->margin[1].u == U_AUTO;
-                if (is->width.u != U_AUTO || al != AI_STRETCH || auto_lr) bw = shrink_width(c, f->node, w);
-                else bw = w - ml - mr;
-                int fx = x + ml;
-                if (is->margin[3].u == U_AUTO && is->margin[1].u == U_AUTO) fx = x + (w - bw) / 2;
-                else if (is->margin[3].u == U_AUTO) fx = x + w - bw - mr;
-                else if (al == AI_CENTER) fx = x + (w - bw) / 2;
-                else if (al == AI_END) fx = x + w - bw - mr;
-                cy += mt;
-                f->h = flex_item_layout(c, f, fx, cy, bw, w);
-            } else f->h = flex_item_layout(c, f, x, cy, w, w);
-            cy += f->h + mb;
-            if (i + 1 < cnt) cy += gap_r;
-        }
-        int used = cy - y;
-        if (def_h > used && (s->justify == JC_CENTER || s->justify == JC_END)) {
-            int dy = s->justify == JC_CENTER ? (def_h - used) / 2 : def_h - used;
-            translate(c, start_items, c->l->n, 0, dy);
-        }
-        free(items);
-        return used;
+/* flex-direction: column: the items one below the other. Returns the height used */
+static int flex_column(Ctx *c, const Style *s, FlexItem *items, int cnt, int x, int y, int w, int def_h) {
+    int gap_r = s->gap_row;
+    int cy = y;
+    int start_items = c->l->n;
+    for (int i = 0; i < cnt; i++) {
+        FlexItem *f = &items[i];
+        int bw = w, ml = 0, mr = 0, mt = 0, mb = 0;
+        if (f->node->type == N_ELEMENT) {
+            const Style *is = f->node->style;
+            ml = margin_px(is, 3, w); mr = margin_px(is, 1, w);
+            mt = margin_px(is, 0, w); mb = margin_px(is, 2, w);
+            int al = is->align_self != 255 ? is->align_self : s->align_items;
+            int auto_lr = is->margin[3].u == U_AUTO || is->margin[1].u == U_AUTO;
+            if (is->width.u != U_AUTO || al != AI_STRETCH || auto_lr) bw = shrink_width(c, f->node, w);
+            else bw = w - ml - mr;
+            int fx = x + ml;
+            if (is->margin[3].u == U_AUTO && is->margin[1].u == U_AUTO) fx = x + (w - bw) / 2;
+            else if (is->margin[3].u == U_AUTO) fx = x + w - bw - mr;
+            else if (al == AI_CENTER) fx = x + (w - bw) / 2;
+            else if (al == AI_END) fx = x + w - bw - mr;
+            cy += mt;
+            f->h = flex_item_layout(c, f, fx, cy, bw, w);
+        } else f->h = flex_item_layout(c, f, x, cy, w, w);
+        cy += f->h + mb;
+        if (i + 1 < cnt) cy += gap_r;
     }
-    /* row: sizes first */
+    int used = cy - y;
+    if (def_h > used && (s->justify == JC_CENTER || s->justify == JC_END)) {
+        int dy = s->justify == JC_CENTER ? (def_h - used) / 2 : def_h - used;
+        translate(c, start_items, c->l->n, 0, dy);
+    }
+    return used;
+}
+
+/* row: each item's basis, min and max width and margins */
+static void flex_sizes(Ctx *c, FlexItem *items, int cnt, int w) {
     for (int i = 0; i < cnt; i++) {
         FlexItem *f = &items[i];
         if (f->node->type == N_TEXT) {
@@ -1708,105 +1751,155 @@ static int layout_flex(Ctx *c, Node *n, int x, int y, int w, int def_h) {
         if (f->basis > f->maxw_) f->basis = f->maxw_;
         if (f->basis < f->minw && is->basis.u == U_AUTO) f->basis = f->minw;
     }
+}
+
+/* the items [start, end) of one line: how many fit; *used gets their width */
+static int flex_line_end(const Style *s, FlexItem *items, int start, int cnt, int w, int gap_c, int *used_out) {
+    int end = start, used = 0;
+    while (end < cnt) {
+        FlexItem *f = &items[end];
+        int need = f->basis + f->ml + f->mr + (end > start ? gap_c : 0);
+        if (s->flex_wrap && end > start && used + need > w) break;
+        used += need;
+        end++;
+    }
+    *used_out = used;
+    return end;
+}
+
+/* grow / shrink the items of a line into the free space */
+static void flex_grow_shrink(FlexItem *items, int start, int end, int free_space) {
+    float tg = 0, ts = 0;
+    for (int i = start; i < end; i++) {
+        FlexItem *f = &items[i];
+        const Style *is = f->node->type == N_ELEMENT ? f->node->style : 0;
+        f->main = f->basis;
+        if (is) { tg += is->grow; ts += is->shrink * f->basis; }
+        else ts += f->basis;
+    }
+    if (free_space > 0 && tg > 0) {
+        float unit = free_space / (tg < 1 ? 1 : tg);
+        if (tg < 1) unit = (float)free_space;
+        for (int i = start; i < end; i++) {
+            FlexItem *f = &items[i];
+            if (f->node->type != N_ELEMENT) continue;
+            int add = (int)(f->node->style->grow * unit);
+            f->main += add;
+            if (f->main > f->maxw_) f->main = f->maxw_;
+        }
+    } else if (free_space < 0 && ts > 0) {
+        /* shrink, but never below min-content; repeat for the ones that hit it */
+        for (int round = 0; round < 3 && free_space < 0; round++) {
+            float tot = 0;
+            for (int i = start; i < end; i++) {
+                FlexItem *f = &items[i];
+                float sh = f->node->type == N_ELEMENT ? f->node->style->shrink : 1;
+                if (f->main > f->minw) tot += sh * f->basis;
+            }
+            if (tot <= 0) break;
+            int deficit = -free_space;
+            int taken = 0;
+            for (int i = start; i < end; i++) {
+                FlexItem *f = &items[i];
+                float sh = f->node->type == N_ELEMENT ? f->node->style->shrink : 1;
+                if (f->main <= f->minw) continue;
+                int cut = (int)(deficit * (sh * f->basis) / tot + 0.5f);
+                int nm = f->main - cut;
+                if (nm < f->minw) nm = f->minw;
+                taken += f->main - nm;
+                f->main = nm;
+            }
+            free_space += taken;
+            if (!taken) break;
+        }
+    }
+}
+
+/* the x of each item of a line: auto margins, then justify-content */
+static void flex_place_line(const Style *s, FlexItem *items, int start, int end, int x, int w, int gap_c) {
+    int total = 0;
+    for (int i = start; i < end; i++) total += items[i].main + items[i].ml + items[i].mr + (i > start ? gap_c : 0);
+    int leftover = w - total;
+    int nauto = 0;
+    for (int i = start; i < end; i++) nauto += items[i].auto_l + items[i].auto_r;
+    int off = 0, between = 0;
+    if (leftover > 0 && nauto) {
+        int share = leftover / nauto;
+        for (int i = start; i < end; i++) {
+            if (items[i].auto_l) items[i].ml += share;
+            if (items[i].auto_r) items[i].mr += share;
+        }
+    } else if (leftover > 0) {
+        int k = end - start;
+        switch (s->justify) {
+        case JC_CENTER: off = leftover / 2; break;
+        case JC_END: off = leftover; break;
+        case JC_BETWEEN: between = k > 1 ? leftover / (k - 1) : 0; break;
+        case JC_AROUND: between = leftover / k; off = between / 2; break;
+        case JC_EVENLY: between = leftover / (k + 1); off = between; break;
+        }
+    }
+    if (s->col_reverse) { /* row-reverse: from the right */
+        int xx = x + w - off;
+        for (int i = start; i < end; i++) {
+            FlexItem *f = &items[i];
+            xx -= f->mr + f->main;
+            f->x = xx;
+            xx -= f->ml + gap_c + between;
+        }
+    } else {
+        int xx = x + off;
+        for (int i = start; i < end; i++) {
+            FlexItem *f = &items[i];
+            xx += f->ml;
+            f->x = xx;
+            xx += f->main + f->mr + gap_c + between;
+        }
+    }
+}
+
+/* cross axis: align-items / align-self within the line's height */
+static void flex_cross_align(Ctx *c, const Style *s, FlexItem *items, int start, int end, int line_h) {
+    for (int i = start; i < end; i++) {
+        FlexItem *f = &items[i];
+        int al = s->align_items;
+        const Style *is = f->node->type == N_ELEMENT ? f->node->style : 0;
+        if (is && is->align_self != 255) al = is->align_self;
+        int space = line_h - (f->mt + f->h + f->mb);
+        if (is && is->margin[0].u == U_AUTO && is->margin[2].u == U_AUTO) { translate(c, f->i0, f->i1, 0, space / 2); continue; }
+        if (space <= 0) continue;
+        if (al == AI_CENTER) translate(c, f->i0, f->i1, 0, space / 2);
+        else if (al == AI_END) translate(c, f->i0, f->i1, 0, space);
+        else if (al == AI_STRETCH && is && is->height.u == U_AUTO && f->box >= f->i0 && f->box >= 0 && f->box < f->i1)
+            c->l->items[f->box].h += space;
+    }
+}
+
+static int layout_flex(Ctx *c, Node *n, int x, int y, int w, int def_h) {
+    const Style *s = n->style;
+    abs_children(c, n, x, y);
+    FlexItem *items;
+    int cnt = collect_flex_items(n, &items);
+    if (!cnt) { free(items); return 0; }
+    int gap_c = s->gap_col, gap_r = s->gap_row;
+    if (!s->flex_row) {
+        int used = flex_column(c, s, items, cnt, x, y, w, def_h);
+        free(items);
+        return used;
+    }
+    /* row: sizes first */
+    flex_sizes(c, items, cnt, w);
     /* lines */
     int cy = y;
     int start = 0;
     int lines_start_items = c->l->n;
     int first_line = 1;
     while (start < cnt) {
-        int end = start, used = 0;
-        while (end < cnt) {
-            FlexItem *f = &items[end];
-            int need = f->basis + f->ml + f->mr + (end > start ? gap_c : 0);
-            if (s->flex_wrap && end > start && used + need > w) break;
-            used += need;
-            end++;
-        }
+        int used;
+        int end = flex_line_end(s, items, start, cnt, w, gap_c, &used);
         /* grow / shrink */
-        int free_space = w - used;
-        float tg = 0, ts = 0;
-        for (int i = start; i < end; i++) {
-            FlexItem *f = &items[i];
-            const Style *is = f->node->type == N_ELEMENT ? f->node->style : 0;
-            f->main = f->basis;
-            if (is) { tg += is->grow; ts += is->shrink * f->basis; }
-            else ts += f->basis;
-        }
-        if (free_space > 0 && tg > 0) {
-            float unit = free_space / (tg < 1 ? 1 : tg);
-            if (tg < 1) unit = (float)free_space;
-            for (int i = start; i < end; i++) {
-                FlexItem *f = &items[i];
-                if (f->node->type != N_ELEMENT) continue;
-                int add = (int)(f->node->style->grow * unit);
-                f->main += add;
-                if (f->main > f->maxw_) f->main = f->maxw_;
-            }
-        } else if (free_space < 0 && ts > 0) {
-            /* shrink, but never below min-content; repeat for the ones that hit it */
-            for (int round = 0; round < 3 && free_space < 0; round++) {
-                float tot = 0;
-                for (int i = start; i < end; i++) {
-                    FlexItem *f = &items[i];
-                    float sh = f->node->type == N_ELEMENT ? f->node->style->shrink : 1;
-                    if (f->main > f->minw) tot += sh * f->basis;
-                }
-                if (tot <= 0) break;
-                int deficit = -free_space;
-                int taken = 0;
-                for (int i = start; i < end; i++) {
-                    FlexItem *f = &items[i];
-                    float sh = f->node->type == N_ELEMENT ? f->node->style->shrink : 1;
-                    if (f->main <= f->minw) continue;
-                    int cut = (int)(deficit * (sh * f->basis) / tot + 0.5f);
-                    int nm = f->main - cut;
-                    if (nm < f->minw) nm = f->minw;
-                    taken += f->main - nm;
-                    f->main = nm;
-                }
-                free_space += taken;
-                if (!taken) break;
-            }
-        }
-        int total = 0;
-        for (int i = start; i < end; i++) total += items[i].main + items[i].ml + items[i].mr + (i > start ? gap_c : 0);
-        int leftover = w - total;
-        int nauto = 0;
-        for (int i = start; i < end; i++) nauto += items[i].auto_l + items[i].auto_r;
-        int off = 0, between = 0;
-        if (leftover > 0 && nauto) {
-            int share = leftover / nauto;
-            for (int i = start; i < end; i++) {
-                if (items[i].auto_l) items[i].ml += share;
-                if (items[i].auto_r) items[i].mr += share;
-            }
-        } else if (leftover > 0) {
-            int k = end - start;
-            switch (s->justify) {
-            case JC_CENTER: off = leftover / 2; break;
-            case JC_END: off = leftover; break;
-            case JC_BETWEEN: between = k > 1 ? leftover / (k - 1) : 0; break;
-            case JC_AROUND: between = leftover / k; off = between / 2; break;
-            case JC_EVENLY: between = leftover / (k + 1); off = between; break;
-            }
-        }
-        if (s->col_reverse) { /* row-reverse: from the right */
-            int xx = x + w - off;
-            for (int i = start; i < end; i++) {
-                FlexItem *f = &items[i];
-                xx -= f->mr + f->main;
-                f->x = xx;
-                xx -= f->ml + gap_c + between;
-            }
-        } else {
-            int xx = x + off;
-            for (int i = start; i < end; i++) {
-                FlexItem *f = &items[i];
-                xx += f->ml;
-                f->x = xx;
-                xx += f->main + f->mr + gap_c + between;
-            }
-        }
+        flex_grow_shrink(items, start, end, w - used);
+        flex_place_line(s, items, start, end, x, w, gap_c);
         if (!first_line) cy += gap_r;
         first_line = 0;
         int line_h = 0;
@@ -1818,20 +1911,7 @@ static int layout_flex(Ctx *c, Node *n, int x, int y, int w, int def_h) {
             if (hh > line_h) line_h = hh;
         }
         if (def_h > line_h && start == 0 && end == cnt) line_h = def_h;
-        /* cross axis */
-        for (int i = start; i < end; i++) {
-            FlexItem *f = &items[i];
-            int al = s->align_items;
-            const Style *is = f->node->type == N_ELEMENT ? f->node->style : 0;
-            if (is && is->align_self != 255) al = is->align_self;
-            int space = line_h - (f->mt + f->h + f->mb);
-            if (is && is->margin[0].u == U_AUTO && is->margin[2].u == U_AUTO) { translate(c, f->i0, f->i1, 0, space / 2); continue; }
-            if (space <= 0) continue;
-            if (al == AI_CENTER) translate(c, f->i0, f->i1, 0, space / 2);
-            else if (al == AI_END) translate(c, f->i0, f->i1, 0, space);
-            else if (al == AI_STRETCH && is && is->height.u == U_AUTO && f->box >= f->i0 && f->box >= 0 && f->box < f->i1)
-                c->l->items[f->box].h += space;
-        }
+        flex_cross_align(c, s, items, start, end, line_h);
         cy += line_h;
         start = end;
     }
@@ -1931,12 +2011,9 @@ static void grid_axis(const Style *s, const char *areas, int axis, int ntracks, 
 
 typedef struct { int c0, cs, r0, rs; } GPlace;
 
-static int layout_grid(Ctx *c, Node *n, int x, int y, int w) {
-    const Style *s = n->style;
-    abs_children(c, n, x, y);
-    int acols = 0, arows = s->grid_areas ? areas_size(s->grid_areas, &acols) : 0;
+/* the column tracks: auto-fill makes as many as fit, the areas map may add some. Returns how many */
+static int grid_tracks(const Style *s, int w, int acols, Len *tracks) {
     int cols = s->grid_cols;
-    Len tracks[16];
     if (cols < 0) {
         int minw = -cols;
         cols = (w + s->gap_col) / (minw + s->gap_col);
@@ -1951,15 +2028,16 @@ static int layout_grid(Ctx *c, Node *n, int x, int y, int w) {
         for (int i = 0; i < cols; i++) tracks[i] = (Len){1, 0, U_FR};
     } else memcpy(tracks, s->grid_track, sizeof(Len) * cols);
     if (acols > cols) { for (int i = cols; i < acols; i++) tracks[i] = (Len){0, 0, U_AUTO}; cols = acols; }
-    FlexItem *items;
-    int cnt = collect_flex_items(n, &items);
-    if (!cnt) { free(items); return 0; }
-    GPlace *pl = calloc((size_t)cnt, sizeof(GPlace));
+    return cols;
+}
+
+/* where each item goes (pl[]): explicit places first, then the rest in reading order.
+   Returns the number of rows, -1 if out of memory */
+static int grid_place(const Style *s, FlexItem *items, int cnt, int cols, int arows, GPlace *pl) {
     int occ_rows = 64;
     unsigned short *occ = calloc((size_t)occ_rows, sizeof(unsigned short));   /* one bit per column */
     char *placed = calloc((size_t)cnt, 1);
-    if (!pl || !occ || !placed) { free(pl); free(occ); free(placed); free(items); return 0; }
-    /* where each item goes: explicit places first, then the rest in reading order */
+    if (!occ || !placed) { free(occ); free(placed); return -1; }
     for (int i = 0; i < cnt; i++) {
         Node *k = items[i].node;
         if (k->type != N_ELEMENT) { pl[i].c0 = pl[i].r0 = -1; pl[i].cs = pl[i].rs = 1; continue; }
@@ -2020,9 +2098,12 @@ static int layout_grid(Ctx *c, Node *n, int x, int y, int w) {
 #undef OCC_GROW
     free(occ);
     free(placed);
-    if (rows < 1) rows = 1;
-    /* column widths: fixed ones, auto ones (max-content, may shrink to min-content), fr share the rest */
-    int cw[16], cmin[16], cmax[16], fixed = s->gap_col * (cols - 1);
+    return rows;
+}
+
+/* column widths: fixed ones, auto ones (max-content, may shrink to min-content), fr share the rest */
+static void grid_columns(Ctx *c, const Style *s, FlexItem *items, const GPlace *pl, int cnt, int cols, const Len *tracks, int w, int *cw) {
+    int cmin[16], cmax[16], fixed = s->gap_col * (cols - 1);
     float fr = 0;
     for (int i = 0; i < cols; i++) { cmin[i] = cmax[i] = 0; cw[i] = -1; }
     for (int i = 0; i < cnt; i++) {
@@ -2056,14 +2137,10 @@ static int layout_grid(Ctx *c, Node *n, int x, int y, int w) {
     if (rest < 0) rest = 0;
     if (fr > 0 && fr < 1) fr = 1;                 /* fractions under 1 leave space free */
     for (int i = 0; i < cols; i++) if (cw[i] < 0) cw[i] = fr > 0 ? (int)(rest * tracks[i].v / fr) : 0;
-    int colx[17];
-    colx[0] = x;
-    for (int i = 0; i < cols; i++) colx[i + 1] = colx[i] + cw[i] + s->gap_col;
-    /* rows: one after the other; an item spanning rows makes its last row taller if needed */
-    int *rowy = calloc((size_t)rows + 1, sizeof(int)), *rh = calloc((size_t)rows + 1, sizeof(int));
-    if (!rowy || !rh) { free(rowy); free(rh); free(pl); free(items); return 0; }
-    for (int r = 0; r < rows; r++)
-        if (r < s->grid_rows && s->grid_row_track[r].u == U_PX) rh[r] = resolve(s->grid_row_track[r], -1, 0);
+}
+
+/* lay out the items row by row; rowy[]/rh[] get each row's top and height */
+static void grid_rows(Ctx *c, const Style *s, FlexItem *items, const GPlace *pl, int cnt, int rows, const int *colx, int y, int *rowy, int *rh) {
     for (int r = 0; r < rows; r++) {
         rowy[r] = r ? rowy[r - 1] + rh[r - 1] + s->gap_row : y;
         for (int i = 0; i < cnt; i++) {
@@ -2097,7 +2174,10 @@ static int layout_grid(Ctx *c, Node *n, int x, int y, int w) {
             if (items[i].h > have) rh[r] += items[i].h - have;
         }
     }
-    /* each item fills its area (stretch) or sits in it (align-self) */
+}
+
+/* each item fills its area (stretch) or sits in it (align-self) */
+static void grid_align(Ctx *c, const Style *s, FlexItem *items, const GPlace *pl, int cnt, const int *rowy, const int *rh) {
     for (int i = 0; i < cnt; i++) {
         FlexItem *f = &items[i];
         if (f->node->type != N_ELEMENT) continue;
@@ -2112,6 +2192,33 @@ static int layout_grid(Ctx *c, Node *n, int x, int y, int w) {
         else if (al == AI_CENTER) translate(c, f->i0, f->i1, 0, space / 2);
         else if (al == AI_END) translate(c, f->i0, f->i1, 0, space);
     }
+}
+
+static int layout_grid(Ctx *c, Node *n, int x, int y, int w) {
+    const Style *s = n->style;
+    abs_children(c, n, x, y);
+    int acols = 0, arows = s->grid_areas ? areas_size(s->grid_areas, &acols) : 0;
+    Len tracks[16];
+    int cols = grid_tracks(s, w, acols, tracks);
+    FlexItem *items;
+    int cnt = collect_flex_items(n, &items);
+    if (!cnt) { free(items); return 0; }
+    GPlace *pl = calloc((size_t)cnt, sizeof(GPlace));
+    int rows = pl ? grid_place(s, items, cnt, cols, arows, pl) : -1;
+    if (rows < 0) { free(pl); free(items); return 0; }
+    if (rows < 1) rows = 1;
+    int cw[16];
+    grid_columns(c, s, items, pl, cnt, cols, tracks, w, cw);
+    int colx[17];
+    colx[0] = x;
+    for (int i = 0; i < cols; i++) colx[i + 1] = colx[i] + cw[i] + s->gap_col;
+    /* rows: one after the other; an item spanning rows makes its last row taller if needed */
+    int *rowy = calloc((size_t)rows + 1, sizeof(int)), *rh = calloc((size_t)rows + 1, sizeof(int));
+    if (!rowy || !rh) { free(rowy); free(rh); free(pl); free(items); return 0; }
+    for (int r = 0; r < rows; r++)
+        if (r < s->grid_rows && s->grid_row_track[r].u == U_PX) rh[r] = resolve(s->grid_row_track[r], -1, 0);
+    grid_rows(c, s, items, pl, cnt, rows, colx, y, rowy, rh);
+    grid_align(c, s, items, pl, cnt, rowy, rh);
     int total = rowy[rows - 1] + rh[rows - 1] - y;
     free(rowy); free(rh); free(pl); free(items);
     return total;
@@ -2279,26 +2386,18 @@ static void layout_abs(Ctx *c, AbsList *l, int cbx, int cby, int cbw, int cbh) {
     l->n = l->cap = 0;
 }
 
-static int layout_block(Ctx *c, Node *n, int x, int y, int cw, int force_w) {
+/* the border-box width of a block (ml, mr: its margins; edges: borders and paddings left and right) */
+static int block_width(Ctx *c, Node *n, int cw, int force_w, int replaced, int is_table, int ml, int mr, int edges) {
     const Style *s = n->style;
-    int force_h = c->force_h;
-    c->force_h = -1;
-    if (++c->depth > 300) { c->depth--; c->last_box = -1; return 0; }
-    int ml = margin_px(s, 3, cw), mr = margin_px(s, 1, cw);
-    int bl = s->border_w[3], br = s->border_w[1], bt = s->border_w[0], bb = s->border_w[2];
-    int pl = resolve(s->padding[3], cw, 0), pr = resolve(s->padding[1], cw, 0);
-    int pt = resolve(s->padding[0], cw, 0), pb = resolve(s->padding[2], cw, 0);
     int bw;
-    int is_table = s->display == D_TABLE || s->display == D_INLINE_TABLE;
-    int replaced = is_replaced(n);
     if (force_w >= 0) bw = force_w;
     else if (replaced) {
         int w, h;
         replaced_box(c, n, cw, &w, &h);
-        bw = w + bl + br + pl + pr;
+        bw = w + edges;
     } else if (s->width.u == U_PX || (s->width.u == U_PCT && cw >= 0)) {
         bw = resolve(s->width, cw, 0);
-        if (!s->border_box) bw += bl + br + pl + pr;
+        if (!s->border_box) bw += edges;
         if (is_table) {
             int mn, mx;
             intrinsic(c, n, &mn, &mx);
@@ -2315,12 +2414,17 @@ static int layout_block(Ctx *c, Node *n, int x, int y, int cw, int force_w) {
     } else bw = cw - ml - mr;
     if (force_w < 0 && !replaced) {
         int maxw = s->max_w.u == U_NONE ? -1 : resolve(s->max_w, cw, -1);
-        if (maxw >= 0) { if (!s->border_box) maxw += bl + br + pl + pr; if (bw > maxw) bw = maxw; }
+        if (maxw >= 0) { if (!s->border_box) maxw += edges; if (bw > maxw) bw = maxw; }
         int minw = resolve(s->min_w, cw, 0);
-        if (minw > 0) { if (!s->border_box) minw += bl + br + pl + pr; if (bw < minw) bw = minw; }
+        if (minw > 0) { if (!s->border_box) minw += edges; if (bw < minw) bw = minw; }
     }
-    if (bw < bl + br + pl + pr) bw = bl + br + pl + pr;
-    /* auto margins centre a box that is narrower than its space */
+    if (bw < edges) bw = edges;
+    return bw;
+}
+
+/* the left edge of a block: auto margins, <center> and align=center centre a box narrower than its space */
+static int block_x(Node *n, int x, int cw, int bw, int ml, int mr, int force_w, int is_table) {
+    const Style *s = n->style;
     int bx = x + ml;
     if (force_w < 0 && cw >= 0) {
         int space = cw - bw - ml - mr;
@@ -2335,8 +2439,13 @@ static int layout_block(Ctx *c, Node *n, int x, int y, int cw, int force_w) {
             (node_attr(n->parent, "align") && str_ieq(node_attr(n->parent, "align"), "center"))) && (is_table || s->width.u != U_AUTO))
             bx = x + (cw - bw) / 2;
     }
-    n->y = y;
-    int start = c->l->n;
+    return bx;
+}
+
+/* the background and border of a block (the height comes later). Returns the item, -1 = none */
+static int block_box_item(Ctx *c, Node *n, int bx, int y, int bw) {
+    const Style *s = n->style;
+    int bt = s->border_w[0], br = s->border_w[1], bb = s->border_w[2], bl = s->border_w[3];
     int box = -1;
     int show_box = box_visible(s);
     if (show_box && n == c->bg_owner) {
@@ -2357,118 +2466,114 @@ static int layout_block(Ctx *c, Node *n, int x, int y, int cw, int force_w) {
         it.owner = n;
         box = add_item(c, &it);
     }
-    Node *saved_link = c->link, *saved_owner = c->owner;
-    if ((n->tag == T_A && node_attr(n, "href")) || n->tag == T_BUTTON) c->link = n;   /* clicks go to it */
-    c->owner = n;
-    int cx = bx + bl + pl, cy = y + bt + pt, cwid = bw - bl - br - pl - pr;
+    return box;
+}
+
+/* the content height a block must have: >= 0 exactly that, < -1 at least -2 - it, -1 = by its content.
+   cwid: content width; vedges: borders and paddings at the top and bottom */
+static int block_def_h(Node *n, int force_h, int bw, int cwid, int vedges, int replaced) {
+    const Style *s = n->style;
     int def_h = -1;
     if (s->height.u == U_PX) {
         def_h = resolve(s->height, -1, 0);
-        if (s->border_box) def_h -= bt + bb + pt + pb;
+        if (s->border_box) def_h -= vedges;
         if (def_h < 0) def_h = 0;
     } else if (s->height.u == U_PCT && n->parent && n->parent->style && n->parent->style->height.u == U_PX) {
         def_h = (int)(n->parent->style->height.v * s->height.v / 100);
     }
-    if (force_h >= 0 && def_h < 0) { def_h = force_h - bt - bb - pt - pb; if (def_h < 0) def_h = 0; }
+    if (force_h >= 0 && def_h < 0) { def_h = force_h - vedges; if (def_h < 0) def_h = 0; }
     if (s->aspect > 0 && def_h < 0 && !replaced) {
         /* aspect-ratio: the height follows the width (content may still make it taller) */
-        int ah = (int)((s->border_box ? bw : cwid) / s->aspect + 0.5f) - (s->border_box ? bt + bb + pt + pb : 0);
+        int ah = (int)((s->border_box ? bw : cwid) / s->aspect + 0.5f) - (s->border_box ? vedges : 0);
         if (ah > 0) def_h = -2 - ah;
     }
-    if (s->min_h.u == U_PX && def_h < 0) { int m = resolve(s->min_h, -1, 0); if (s->border_box) m -= bt + bb + pt + pb; if (m > 0) def_h = -2 - m; }
-    /* a positioned box is the containing block of the absolutely positioned boxes inside */
-    AbsList own_abs = {0}, *saved_abs = c->abs;
-    int is_cb = s->position != POS_STATIC || n->tag == T_HTML || s->has_transform;
-    if (is_cb) c->abs = &own_abs;
-    /* a new block formatting context keeps its floats inside */
-    int new_bfc = s->overflow_hidden || s->floating || s->display == D_INLINE_BLOCK || s->display == D_TABLE_CELL ||
-                  s->display == D_FLEX || s->display == D_GRID || is_table || n->tag == T_HTML || n->tag == T_BODY;
-    Floats *saved_fl = c->fl;
-    Floats *own = 0;
-    if (new_bfc) {
-        own = calloc(1, sizeof(Floats));
-        if (own) c->fl = own;
-    }
-    int ch = 0;
-    if (replaced) {
-        int w, h;
-        replaced_box(c, n, cw, &w, &h);
-        if (force_w >= 0) {
-            int nw = cwid;
-            if (w > 0 && s->height.u == U_AUTO) h = h * nw / w;
-            w = nw;
+    if (s->min_h.u == U_PX && def_h < 0) { int m = resolve(s->min_h, -1, 0); if (s->border_box) m -= vedges; if (m > 0) def_h = -2 - m; }
+    return def_h;
+}
+
+/* the picture of an <img> (or its alt text) or a form field, w x h at (cx, cy) */
+static void replaced_items(Ctx *c, Node *n, int cx, int cy, int w, int h) {
+    const Style *s = n->style;
+    if (n->tag == T_IMG || (n->tag == T_INPUT && text_input_kind(n) == 8)) {
+        if (n->img && !s->visibility) {
+            Item it = {0};
+            it.kind = IT_IMAGE;
+            it.x = cx; it.y = cy; it.w = w; it.h = h;
+            it.img = n->img;
+            it.link = c->link;
+            it.owner = c->owner;
+            add_item(c, &it);
         }
-        if (n->tag == T_IMG || (n->tag == T_INPUT && text_input_kind(n) == 8)) {
-            if (n->img && !s->visibility) {
+        if ((!n->img || n->img->state == IMG_FAILED) && w > 0 && h > 0) {
+            const char *alt = node_attr(n, "alt");
+            if (alt && alt[0] && h >= 14) {
                 Item it = {0};
-                it.kind = IT_IMAGE;
-                it.x = cx; it.y = cy; it.w = w; it.h = h;
-                it.img = n->img;
-                it.link = c->link;
-                it.owner = c->owner;
-                add_item(c, &it);
-            }
-            if ((!n->img || n->img->state == IMG_FAILED) && w > 0 && h > 0) {
-                const char *alt = node_attr(n, "alt");
-                if (alt && alt[0] && h >= 14) {
-                    Item it = {0};
-                    it.kind = IT_TEXT;
-                    it.font = (short)font_for(FAM_SANS, 0, 12);
-                    it.text = arena_strdup(&c->l->text, alt);
-                    it.x = cx + 2; it.y = cy + 2; it.w = w - 4; it.h = c_font_height(it.font);
-                    it.base = (short)font_ascent_pt(FAM_SANS, 12, it.font);
-                    it.color = C_RGB(110, 110, 110);
-                    it.clipped = 1;
-                    it.clip[0] = cx; it.clip[1] = cy; it.clip[2] = cx + w; it.clip[3] = cy + h;
-                    add_item(c, &it);
-                }
-            }
-        } else if (n->tag == T_INPUT || n->tag == T_SELECT || n->tag == T_TEXTAREA) {
-            if (!s->visibility) {
-                Item it = {0};
-                it.kind = IT_FIELD;
-                it.x = cx; it.y = cy; it.w = w; it.h = h;
-                it.node = n;
-                it.font = (short)style_font(s);
-                it.color = s->color;
-                it.bg = s->bg;
-                it.sub = (unsigned char)(n->tag == T_SELECT ? 4 : n->tag == T_TEXTAREA ? 5 : text_input_kind(n));
-                it.base = (short)font_ascent_pt(s->family, s->font_size, it.font);
-                it.radius = s->radius;
-                it.link = c->link;
-                it.owner = c->owner;
-                /* frame and background come from the style (the browser's sheet gives Chrome's look) */
+                it.kind = IT_TEXT;
+                it.font = (short)font_for(FAM_SANS, 0, 12);
+                it.text = arena_strdup(&c->l->text, alt);
+                it.x = cx + 2; it.y = cy + 2; it.w = w - 4; it.h = c_font_height(it.font);
+                it.base = (short)font_ascent_pt(FAM_SANS, 12, it.font);
+                it.color = C_RGB(110, 110, 110);
+                it.clipped = 1;
+                it.clip[0] = cx; it.clip[1] = cy; it.clip[2] = cx + w; it.clip[3] = cy + h;
                 add_item(c, &it);
             }
         }
-        ch = h;
-        if (n->tag == T_INPUT || n->tag == T_SELECT || n->tag == T_TEXTAREA) ch = h;
-    } else {
-        int d = s->display;
-        if (is_table && real_table(n)) ch = layout_table_content(c, n, cx, cy, cwid);
-        else if (d == D_FLEX || d == D_INLINE_FLEX) ch = layout_flex(c, n, cx, cy, cwid, def_h >= 0 ? def_h : def_h < -1 ? -2 - def_h : -1);
-        else if (d == D_GRID) ch = layout_grid(c, n, cx, cy, cwid);
-        else {
-            if (d == D_LIST_ITEM) list_marker(c, n, cx, cy);
-            ch = layout_flow(c, n, cx, cy, cwid);
-        }
-        if (own) {
-            int fb = float_clear(own, 3);
-            if (fb != INT_MIN && fb - cy > ch) ch = fb - cy;
+    } else if (n->tag == T_INPUT || n->tag == T_SELECT || n->tag == T_TEXTAREA) {
+        if (!s->visibility) {
+            Item it = {0};
+            it.kind = IT_FIELD;
+            it.x = cx; it.y = cy; it.w = w; it.h = h;
+            it.node = n;
+            it.font = (short)style_font(s);
+            it.color = s->color;
+            it.bg = s->bg;
+            it.sub = (unsigned char)(n->tag == T_SELECT ? 4 : n->tag == T_TEXTAREA ? 5 : text_input_kind(n));
+            it.base = (short)font_ascent_pt(s->family, s->font_size, it.font);
+            it.radius = s->radius;
+            it.link = c->link;
+            it.owner = c->owner;
+            /* frame and background come from the style (the browser's sheet gives Chrome's look) */
+            add_item(c, &it);
         }
     }
-    if (own) { c->fl = saved_fl; free(own); }
-    if (def_h >= 0) ch = def_h;
-    else if (def_h < -1 && ch < -2 - def_h) ch = -2 - def_h;
-    if (s->max_h.u == U_PX) { int m = resolve(s->max_h, -1, 0); if (ch > m) ch = m; }
-    int bh = bt + pt + ch + pb + bb;
-    if (box >= 0) c->l->items[box].h = bh;
-    if (is_cb) {
-        c->abs = saved_abs;
-        if (own_abs.n && n->tag == T_HTML) layout_abs(c, &own_abs, 0, 0, c->view_w, c->view_h);   /* the first screen */
-        else if (own_abs.n) layout_abs(c, &own_abs, bx + bl, y + bt, bw - bl - br, bh - bt - bb);
+}
+
+/* a replaced element (picture, form field ...). Returns its content height */
+static int layout_replaced(Ctx *c, Node *n, int cw, int force_w, int cwid, int cx, int cy) {
+    const Style *s = n->style;
+    int w, h;
+    replaced_box(c, n, cw, &w, &h);
+    if (force_w >= 0) {
+        int nw = cwid;
+        if (w > 0 && s->height.u == U_AUTO) h = h * nw / w;
+        w = nw;
     }
-    /* overflow: hidden with a fixed height cuts off what sticks out */
+    replaced_items(c, n, cx, cy, w, h);
+    return h;
+}
+
+/* the content of a block that is not replaced: table, flex, grid or a flow. Returns its height */
+static int block_content(Ctx *c, Node *n, int cx, int cy, int cwid, int def_h, int is_table, Floats *own) {
+    const Style *s = n->style;
+    int ch;
+    int d = s->display;
+    if (is_table && real_table(n)) ch = layout_table_content(c, n, cx, cy, cwid);
+    else if (d == D_FLEX || d == D_INLINE_FLEX) ch = layout_flex(c, n, cx, cy, cwid, def_h >= 0 ? def_h : def_h < -1 ? -2 - def_h : -1);
+    else if (d == D_GRID) ch = layout_grid(c, n, cx, cy, cwid);
+    else {
+        if (d == D_LIST_ITEM) list_marker(c, n, cx, cy);
+        ch = layout_flow(c, n, cx, cy, cwid);
+    }
+    if (own) {
+        int fb = float_clear(own, 3);
+        if (fb != INT_MIN && fb - cy > ch) ch = fb - cy;
+    }
+    return ch;
+}
+
+/* overflow: hidden with a fixed height cuts off what sticks out (the items from start, not the box itself) */
+static void block_clip(Ctx *c, const Style *s, int start, int box, int bx, int y, int bw, int bh, int def_h) {
     if (s->overflow_hidden && (s->clip_x || def_h >= 0 || s->max_h.u == U_PX)) {
         /* sideways always (carousels: a row of slides with only one shown); downwards when the height is set */
         int yclip = s->clip_y && (def_h >= 0 || s->max_h.u == U_PX);
@@ -2485,6 +2590,10 @@ static int layout_block(Ctx *c, Node *n, int x, int y, int cw, int force_w) {
             } else { it->clipped = 1; it->clip[0] = x0; it->clip[1] = y0; it->clip[2] = x1; it->clip[3] = y1; }
         }
     }
+}
+
+/* position: relative / sticky and transform: translate() move the box's items; a z-index lifts them */
+static void block_shift(Ctx *c, const Style *s, int start, int cw, int bw, int bh) {
     if (s->position == POS_RELATIVE || s->position == POS_STICKY) {
         int dx = 0, dy = 0;
         if (s->inset[3].u != U_AUTO) dx = resolve(s->inset[3], cw, 0);
@@ -2500,6 +2609,56 @@ static int layout_block(Ctx *c, Node *n, int x, int y, int cw, int force_w) {
         if (dx || dy) translate(c, start, c->l->n, dx, dy);
     }
     if ((s->position == POS_RELATIVE || s->position == POS_STICKY) && !s->z_auto) lift_items(c, start, c->l->n, z_layer(s));
+}
+
+static int layout_block(Ctx *c, Node *n, int x, int y, int cw, int force_w) {
+    const Style *s = n->style;
+    int force_h = c->force_h;
+    c->force_h = -1;
+    if (++c->depth > 300) { c->depth--; c->last_box = -1; return 0; }
+    int ml = margin_px(s, 3, cw), mr = margin_px(s, 1, cw);
+    int bl = s->border_w[3], br = s->border_w[1], bt = s->border_w[0], bb = s->border_w[2];
+    int pl = resolve(s->padding[3], cw, 0), pr = resolve(s->padding[1], cw, 0);
+    int pt = resolve(s->padding[0], cw, 0), pb = resolve(s->padding[2], cw, 0);
+    int is_table = s->display == D_TABLE || s->display == D_INLINE_TABLE;
+    int replaced = is_replaced(n);
+    int bw = block_width(c, n, cw, force_w, replaced, is_table, ml, mr, bl + br + pl + pr);
+    int bx = block_x(n, x, cw, bw, ml, mr, force_w, is_table);
+    n->y = y;
+    int start = c->l->n;
+    int box = block_box_item(c, n, bx, y, bw);
+    Node *saved_link = c->link, *saved_owner = c->owner;
+    if ((n->tag == T_A && node_attr(n, "href")) || n->tag == T_BUTTON) c->link = n;   /* clicks go to it */
+    c->owner = n;
+    int cx = bx + bl + pl, cy = y + bt + pt, cwid = bw - bl - br - pl - pr;
+    int def_h = block_def_h(n, force_h, bw, cwid, bt + bb + pt + pb, replaced);
+    /* a positioned box is the containing block of the absolutely positioned boxes inside */
+    AbsList own_abs = {0}, *saved_abs = c->abs;
+    int is_cb = s->position != POS_STATIC || n->tag == T_HTML || s->has_transform;
+    if (is_cb) c->abs = &own_abs;
+    /* a new block formatting context keeps its floats inside */
+    int new_bfc = s->overflow_hidden || s->floating || s->display == D_INLINE_BLOCK || s->display == D_TABLE_CELL ||
+                  s->display == D_FLEX || s->display == D_GRID || is_table || n->tag == T_HTML || n->tag == T_BODY;
+    Floats *saved_fl = c->fl;
+    Floats *own = 0;
+    if (new_bfc) {
+        own = calloc(1, sizeof(Floats));
+        if (own) c->fl = own;
+    }
+    int ch = replaced ? layout_replaced(c, n, cw, force_w, cwid, cx, cy) : block_content(c, n, cx, cy, cwid, def_h, is_table, own);
+    if (own) { c->fl = saved_fl; free(own); }
+    if (def_h >= 0) ch = def_h;
+    else if (def_h < -1 && ch < -2 - def_h) ch = -2 - def_h;
+    if (s->max_h.u == U_PX) { int m = resolve(s->max_h, -1, 0); if (ch > m) ch = m; }
+    int bh = bt + pt + ch + pb + bb;
+    if (box >= 0) c->l->items[box].h = bh;
+    if (is_cb) {
+        c->abs = saved_abs;
+        if (own_abs.n && n->tag == T_HTML) layout_abs(c, &own_abs, 0, 0, c->view_w, c->view_h);   /* the first screen */
+        else if (own_abs.n) layout_abs(c, &own_abs, bx + bl, y + bt, bw - bl - br, bh - bt - bb);
+    }
+    block_clip(c, s, start, box, bx, y, bw, bh, def_h);
+    block_shift(c, s, start, cw, bw, bh);
     if (s->transparent || (s->sr_only && !out_of_flow(n))) {
         /* opacity: 0 and the like: keeps its place, shows nothing */
         c->l->n = start;

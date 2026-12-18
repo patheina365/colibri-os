@@ -1736,53 +1736,87 @@ static int palette_pick(int x, int y, int *chosen, CColor *out) {
     return c_office_palette(&office, x, y, "Design colours", row, shown, 6, chosen, out);
 }
 
+/* the File menu: new, open (with the last presentations), save, show, quit */
+static void file_menu(int fresh) {
+    int h = 34, i = 0, rows = 7 + nrecent;
+    if (fresh) load_recent();
+    rows = 7 + nrecent;
+    popup_frame(nrecent ? 300 : 230, rows * h + 12);
+    if (menu_item(i++, h, "New", "Ctrl+N", 0)) { popup = 0; maybe_then(2); }
+    if (menu_item(i++, h, "Open...", "Ctrl+O", 0)) { popup = 0; maybe_then(3); }
+    for (int r = 0; r < nrecent; r++) {          /* the last presentations, one click away */
+        char label[80], folder[160];
+        const char *b = c_path_name(recent[r]);
+        snprintf(label, sizeof(label), "%s", b);
+        snprintf(folder, sizeof(folder), "%.*s", (int)(b - recent[r] > 1 ? b - recent[r] - 1 : 1), recent[r]);
+        if (menu_item(i++, h, label, folder, 0)) {
+            popup = 0;
+            snprintf(recent_file, sizeof(recent_file), "%s", recent[r]);
+            maybe_then(5);
+        }
+    }
+    if (nrecent) c_office_menu_line(&office, i, h);
+    if (menu_item(i++, h, "Save", "Ctrl+S", 0)) { popup = 0; do_save(); }
+    if (menu_item(i++, h, "Save As...", "Ctrl+Shift+S", 0)) { popup = 0; save_as_dialog(); }
+    if (menu_item(i++, h, "Sample Presentation", "", 0)) { popup = 0; maybe_then(4); }
+    if (menu_item(i++, h, "Start Slide Show", "F5", 0)) { popup = 0; start_show(0); }
+    if (menu_item(i++, h, "Quit", "", 0)) { popup = 0; maybe_then(1); }
+}
+
+/* the layouts as small pictures: for a new slide or to change this one */
+static void layout_popup(void) {
+    int cols = 3, tw = 104, th = 58, w = cols * (tw + 12) + 12, h = 2 * (th + 30) + 40;
+    popup_frame(w, h);
+    c_text(&win, popup_x + 14, popup_y + 10, popup == P_NEWSLIDE ? "New slide with layout" : "Change the layout", C_FONT_BOLD, c_theme.text);
+    for (int l = 0; l < L_COUNT; l++) {
+        int x = popup_x + 12 + (l % cols) * (tw + 12), y = popup_y + 38 + (l / cols) * (th + 30);
+        int hov = hovering(x - 4, y - 4, tw + 8, th + 26), on = popup == P_LAYOUT && S()->layout == l;
+        if (hov || on) c_round_rect(&win, x - 4, y - 4, tw + 8, th + 26, 6, on ? tint(60) : hover_bg());
+        layout_picture(x, y, tw, th, l, c_theme.text);
+        c_text(&win, x, y + th + 3, layout_name(l), font_small, c_theme.text);
+        if (clicked(x - 4, y - 4, tw + 8, th + 26)) {
+            int kind = popup;
+            popup = 0;
+            if (kind == P_NEWSLIDE) new_slide(l); else apply_layout(l);
+        }
+    }
+}
+
+/* colours for text, fill, outline (with its weight) or the background */
+static void color_popup(void) {
+    int x, y, chosen = 0, h = popup == P_LINE ? 330 : 296;
+    CColor c = 0;
+    const char *first = popup == P_FILL ? "No Fill" : popup == P_LINE ? "No Outline" : 0;
+    popup_frame(258, h);
+    x = popup_x + 14; y = popup_y + 10;
+    if (rbtn(x - 6, y, first ? 110 : 236, 26, "Automatic", 0, 0)) { c = C_AUTO; chosen = 1; }
+    if (first && rbtn(x + 110, y, 126, 26, first, 0, 0)) { c = C_NONE; chosen = 1; }
+    y = palette_pick(x, y + 34, &chosen, &c);
+    if (popup == P_LINE) {
+        static const int widths[6] = {1, 2, 3, 5, 8, 12};
+        c_text(&win, x, y, "Weight", font_tiny, c_theme.text_dim);
+        for (int i = 0; i < 6; i++) {
+            int bx = x + i * 38, by = y + 16;
+            Obj *t = first_target();
+            if (rbtn(bx, by, 34, 24, 0, 0, t && t->line_w == widths[i])) { popup = 0; set_all(SET_LINE_W, widths[i]); }
+            c_fill(&win, bx + 6, by + 12 - widths[i] / 4, 22, widths[i] / 2 + 1, c_theme.text);
+        }
+    }
+    if (chosen) {
+        int kind = popup;
+        popup = 0;
+        if (kind == P_TEXTCOLOR) set_all(SET_COLOR, c);
+        else if (kind == P_FILL) set_all(SET_FILL, c);
+        else if (kind == P_LINE) set_all(SET_LINE, c);
+        else { undo_push(); S()->bg = c == C_NONE ? C_AUTO : c; touch(); }
+    }
+}
+
 static void draw_popup(void) {
     int fresh = office.popup_fresh;
     switch (c_office_popup(&office, &ui)) {
-    case P_FILE: {
-        int h = 34, i = 0, rows = 7 + nrecent;
-        if (fresh) load_recent();
-        rows = 7 + nrecent;
-        popup_frame(nrecent ? 300 : 230, rows * h + 12);
-        if (menu_item(i++, h, "New", "Ctrl+N", 0)) { popup = 0; maybe_then(2); }
-        if (menu_item(i++, h, "Open...", "Ctrl+O", 0)) { popup = 0; maybe_then(3); }
-        for (int r = 0; r < nrecent; r++) {          /* the last presentations, one click away */
-            char label[80], folder[160];
-            const char *b = c_path_name(recent[r]);
-            snprintf(label, sizeof(label), "%s", b);
-            snprintf(folder, sizeof(folder), "%.*s", (int)(b - recent[r] > 1 ? b - recent[r] - 1 : 1), recent[r]);
-            if (menu_item(i++, h, label, folder, 0)) {
-                popup = 0;
-                snprintf(recent_file, sizeof(recent_file), "%s", recent[r]);
-                maybe_then(5);
-            }
-        }
-        if (nrecent) c_office_menu_line(&office, i, h);
-        if (menu_item(i++, h, "Save", "Ctrl+S", 0)) { popup = 0; do_save(); }
-        if (menu_item(i++, h, "Save As...", "Ctrl+Shift+S", 0)) { popup = 0; save_as_dialog(); }
-        if (menu_item(i++, h, "Sample Presentation", "", 0)) { popup = 0; maybe_then(4); }
-        if (menu_item(i++, h, "Start Slide Show", "F5", 0)) { popup = 0; start_show(0); }
-        if (menu_item(i++, h, "Quit", "", 0)) { popup = 0; maybe_then(1); }
-        break;
-    }
-    case P_NEWSLIDE: case P_LAYOUT: {
-        int cols = 3, tw = 104, th = 58, w = cols * (tw + 12) + 12, h = 2 * (th + 30) + 40;
-        popup_frame(w, h);
-        c_text(&win, popup_x + 14, popup_y + 10, popup == P_NEWSLIDE ? "New slide with layout" : "Change the layout", C_FONT_BOLD, c_theme.text);
-        for (int l = 0; l < L_COUNT; l++) {
-            int x = popup_x + 12 + (l % cols) * (tw + 12), y = popup_y + 38 + (l / cols) * (th + 30);
-            int hov = hovering(x - 4, y - 4, tw + 8, th + 26), on = popup == P_LAYOUT && S()->layout == l;
-            if (hov || on) c_round_rect(&win, x - 4, y - 4, tw + 8, th + 26, 6, on ? tint(60) : hover_bg());
-            layout_picture(x, y, tw, th, l, c_theme.text);
-            c_text(&win, x, y + th + 3, layout_name(l), font_small, c_theme.text);
-            if (clicked(x - 4, y - 4, tw + 8, th + 26)) {
-                int kind = popup;
-                popup = 0;
-                if (kind == P_NEWSLIDE) new_slide(l); else apply_layout(l);
-            }
-        }
-        break;
-    }
+    case P_FILE: file_menu(fresh); break;
+    case P_NEWSLIDE: case P_LAYOUT: layout_popup(); break;
     case P_FONT: {
         int h = 30;
         popup_frame(230, family_count * h + 12);
@@ -1822,35 +1856,7 @@ static void draw_popup(void) {
             if (menu_item(i, h, names[i], i == 0 && sel_count() == 1 ? "to slide" : 0, 0)) { popup = 0; align(i); }
         break;
     }
-    case P_TEXTCOLOR: case P_FILL: case P_LINE: case P_BG: {
-        int x, y, chosen = 0, h = popup == P_LINE ? 330 : 296;
-        CColor c = 0;
-        const char *first = popup == P_FILL ? "No Fill" : popup == P_LINE ? "No Outline" : 0;
-        popup_frame(258, h);
-        x = popup_x + 14; y = popup_y + 10;
-        if (rbtn(x - 6, y, first ? 110 : 236, 26, "Automatic", 0, 0)) { c = C_AUTO; chosen = 1; }
-        if (first && rbtn(x + 110, y, 126, 26, first, 0, 0)) { c = C_NONE; chosen = 1; }
-        y = palette_pick(x, y + 34, &chosen, &c);
-        if (popup == P_LINE) {
-            static const int widths[6] = {1, 2, 3, 5, 8, 12};
-            c_text(&win, x, y, "Weight", font_tiny, c_theme.text_dim);
-            for (int i = 0; i < 6; i++) {
-                int bx = x + i * 38, by = y + 16;
-                Obj *t = first_target();
-                if (rbtn(bx, by, 34, 24, 0, 0, t && t->line_w == widths[i])) { popup = 0; set_all(SET_LINE_W, widths[i]); }
-                c_fill(&win, bx + 6, by + 12 - widths[i] / 4, 22, widths[i] / 2 + 1, c_theme.text);
-            }
-        }
-        if (chosen) {
-            int kind = popup;
-            popup = 0;
-            if (kind == P_TEXTCOLOR) set_all(SET_COLOR, c);
-            else if (kind == P_FILL) set_all(SET_FILL, c);
-            else if (kind == P_LINE) set_all(SET_LINE, c);
-            else { undo_push(); S()->bg = c == C_NONE ? C_AUTO : c; touch(); }
-        }
-        break;
-    }
+    case P_TEXTCOLOR: case P_FILL: case P_LINE: case P_BG: color_popup(); break;
     }
     c_office_popup_end(&office, &ui);      /* a click outside closes it */
 }

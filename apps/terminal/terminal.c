@@ -697,21 +697,19 @@ static void job_key(int t, int mods) {
     key(t, mods);
 }
 
-/* Run n programs connected by pipes; out_file >= 0: the last one writes there.
-   Comes back when all have ended. */
-static void job_run(char ***avs, int *acs, int n, int out_file) {
+/* job_run, step 1: find the n programs, make their pipes and start them. 0 = they run, -1 = they could not */
+static int job_start(char ***avs, int *acs, int n, int out_file) {
     int in_p[2], out_p[2] = {-1, -1}, err_p[2], mid[6][2], tty_out = !capturing && out_file < 0;
     char paths[6][300];
-    CEvent e;
     job_n = 0;
     job_keyboard = !have_pipe;
     for (int i = 0; i < n; i++)
-        if (!find_command(avs[i][0], paths[i], sizeof(paths[i]))) { add_line(COL_ERROR, "a command is missing"); last_status = 127; return; }
-    if (pipe(in_p) < 0 || pipe(err_p) < 0 || (out_file < 0 && pipe(out_p) < 0)) { add_line(COL_ERROR, "no pipe left -- close some programs"); return; }
+        if (!find_command(avs[i][0], paths[i], sizeof(paths[i]))) { add_line(COL_ERROR, "a command is missing"); last_status = 127; return -1; }
+    if (pipe(in_p) < 0 || pipe(err_p) < 0 || (out_file < 0 && pipe(out_p) < 0)) { add_line(COL_ERROR, "no pipe left -- close some programs"); return -1; }
     if (job_keyboard) ioctl(in_p[1], TIOC_COLIBRI_TTY, 0);
     ioctl(err_p[0], TIOC_COLIBRI_TTY, 0);
     if (tty_out) ioctl(out_p[0], TIOC_COLIBRI_TTY, 0);
-    for (int i = 0; i < n - 1; i++) if (pipe(mid[i]) < 0) { add_line(COL_ERROR, "no pipe left"); return; }
+    for (int i = 0; i < n - 1; i++) if (pipe(mid[i]) < 0) { add_line(COL_ERROR, "no pipe left"); return -1; }
     job_in = in_p[1];
     job_out = out_p[0];
     job_err = err_p[0];
@@ -745,57 +743,95 @@ static void job_run(char ***avs, int *acs, int n, int out_file) {
         job_feed_len = job_feed_pos = 0;
         for (int i = 0; i < pipe_n && job_feed; i++) job_feed_len += sprintf(job_feed + job_feed_len, "%s\n", pipe_in[i]);
     }
+    return 0;
+}
+
+/* what they wrote (output, then errors). 1 = there was something */
+static int job_read(void) {
+    char buf[4096];
+    int busy = 0, n2;
+    for (int k = 0; k < 2; k++) {
+        int *fd = k ? &job_err : &job_out;
+        if (*fd < 0) continue;
+        n2 = (int)read(*fd, buf, sizeof(buf));
+        if (n2 > 0 && job_keyboard && job_in >= 0) job_screen(c_term_raw(job_in));      /* (asked after reading: it switched before it wrote) */
+        if (n2 > 0) { if (screen) c_term_feed(screen, buf, n2); else job_bytes(buf, n2, k); busy = 1; }
+        else if (n2 == 0) { close(*fd); *fd = -1; }
+    }
+    return busy;
+}
+
+/* hand over the lines from before (the built-in command's output). 1 = some went */
+static int job_feed_step(void) {
+    int n2, busy = 0;
+    if (!job_feed || job_in < 0) return 0;
+    if (job_feed_pos < job_feed_len) {
+        n2 = (int)write(job_in, job_feed + job_feed_pos, job_feed_len - job_feed_pos);
+        if (n2 > 0) { job_feed_pos += n2; busy = 1; }
+        else if (errno != EAGAIN) job_feed_pos = job_feed_len;
+    }
+    if (job_feed_pos >= job_feed_len) { free(job_feed); job_feed = 0; close(job_in); job_in = -1; }
+    return busy;
+}
+
+/* who has ended (the last one's status is the line's). -> how many still run */
+static int job_reap(void) {
+    int alive = 0;
+    for (int i = 0; i < job_n; i++) {
+        int st;
+        if (job_pids[i] <= 0) continue;
+        if (waitpid(job_pids[i], &st, WNOHANG) == job_pids[i]) {
+            if (i == job_n - 1) last_status = WEXITSTATUS(st);
+            job_pids[i] = 0;
+        } else alive++;
+    }
+    return alive;
+}
+
+/* typing goes to it: does it show what is typed, does it want a whole screen? 1 = keys went to it */
+static int job_term_step(void) {
+    char buf[4096];
+    struct termios t;
+    int n2;
+    job_echo = tcgetattr(job_in, &t) < 0 || (t.c_lflag & ECHO);
+    job_screen(c_term_raw(job_in));
+    if (screen && (n2 = c_term_take(screen, buf, sizeof(buf))) > 0) { write(job_in, buf, n2); return 1; }
+    return 0;
+}
+
+/* the window's events while it runs (busy: do not wait for them) */
+static void job_events(int busy) {
+    CEvent e;
+    while (c_event(&e, busy ? 0 : 15)) {
+        if (e.type == EV_CLOSE) { job_stop(); exit(0); }
+        if (e.type == EV_RESIZE) { c_window_resize(&win, e.x, e.y); job_winsize(); }
+        busy = 1;
+        if (screen) { c_term_event(screen, &e, MARGIN, MARGIN); continue; }
+        if (e.type == EV_KEY) job_key(e.key, e.mods);
+        if (e.type == EV_WHEEL) scroll += e.wheel * 3;
+    }
+}
+
+/* Run n programs connected by pipes; out_file >= 0: the last one writes there.
+   Comes back when all have ended. */
+static void job_run(char ***avs, int *acs, int n, int out_file) {
+    if (job_start(avs, acs, n, out_file) < 0) return;
     job_running = 1;
     job_plen[0] = job_plen[1] = 0;
     job_skip_nl[0] = job_skip_nl[1] = 0;
     job_part[0][0] = job_part[1][0] = 0;
     for (;;) {
-        char buf[4096];
-        int busy = 0, alive = 0, n2;
-        for (int k = 0; k < 2; k++) {                   /* what they wrote */
-            int *fd = k ? &job_err : &job_out;
-            if (*fd < 0) continue;
-            n2 = (int)read(*fd, buf, sizeof(buf));
-            if (n2 > 0 && job_keyboard && job_in >= 0) job_screen(c_term_raw(job_in));      /* (asked after reading: it switched before it wrote) */
-            if (n2 > 0) { if (screen) c_term_feed(screen, buf, n2); else job_bytes(buf, n2, k); busy = 1; }
-            else if (n2 == 0) { close(*fd); *fd = -1; }
-        }
-        if (job_feed && job_in >= 0) {                  /* hand over the lines from before */
-            if (job_feed_pos < job_feed_len) {
-                n2 = (int)write(job_in, job_feed + job_feed_pos, job_feed_len - job_feed_pos);
-                if (n2 > 0) { job_feed_pos += n2; busy = 1; }
-                else if (errno != EAGAIN) job_feed_pos = job_feed_len;
-            }
-            if (job_feed_pos >= job_feed_len) { free(job_feed); job_feed = 0; close(job_in); job_in = -1; }
-        }
-        for (int i = 0; i < job_n; i++) {               /* who has ended */
-            int st;
-            if (job_pids[i] <= 0) continue;
-            if (waitpid(job_pids[i], &st, WNOHANG) == job_pids[i]) {
-                if (i == job_n - 1) last_status = WEXITSTATUS(st);
-                job_pids[i] = 0;
-            } else alive++;
-        }
+        int busy = job_read(), alive;
+        if (job_feed_step()) busy = 1;
+        alive = job_reap();
         if (!alive && job_out < 0 && job_err < 0) break;
         if (!alive && !busy) {                          /* all ended: take what is left, then stop */
             if (job_out >= 0) { close(job_out); job_out = -1; }
             if (job_err >= 0) { close(job_err); job_err = -1; }
             break;
         }
-        if (job_in >= 0 && job_keyboard) {
-            struct termios t;
-            job_echo = tcgetattr(job_in, &t) < 0 || (t.c_lflag & ECHO);
-            job_screen(c_term_raw(job_in));
-            if (screen && (n2 = c_term_take(screen, buf, sizeof(buf))) > 0) { write(job_in, buf, n2); busy = 1; }
-        }
-        while (c_event(&e, busy ? 0 : 15)) {
-            if (e.type == EV_CLOSE) { job_stop(); exit(0); }
-            if (e.type == EV_RESIZE) { c_window_resize(&win, e.x, e.y); job_winsize(); }
-            busy = 1;
-            if (screen) { c_term_event(screen, &e, MARGIN, MARGIN); continue; }
-            if (e.type == EV_KEY) job_key(e.key, e.mods);
-            if (e.type == EV_WHEEL) scroll += e.wheel * 3;
-        }
+        if (job_in >= 0 && job_keyboard && job_term_step()) busy = 1;
+        job_events(busy);
         draw();
         c_present(&win);
     }
@@ -914,51 +950,30 @@ static void run_line(char *line) {
     run_one(part);
 }
 
-static void run_one(char *line) {
-    char buf[1024], *stages[6], *redir = 0, *p;
-    int ns = 0, append = 0, k = 0, quote = 0;
-    /* $NAME and ${NAME} */
-    for (p = line; *p && k < (int)sizeof(buf) - 1; p++) {
-        if (*p == '$' && (isalpha((unsigned char)p[1]) || p[1] == '_' || p[1] == '{')) {
+/* $NAME and ${NAME}: line with the variables filled in, into buf */
+static void expand_vars(const char *line, char *buf, int max) {
+    const char *p;
+    int k = 0;
+    for (p = line; *p && k < max - 1; p++) {
+        int brace = p[1] == '{';
+        if (*p == '$' && (isalpha((unsigned char)p[1]) || p[1] == '_' || brace)) {
             char name[32];
-            int n = 0, brace = p[1] == '{';
+            int n = 0;
             const char *q = p + 1 + brace, *v;
             while ((isalnum((unsigned char)*q) || *q == '_') && n < 31) name[n++] = *q++;
             name[n] = 0;
             if (brace && *q == '}') q++;
             v = var_get(name);
-            if (v) for (; *v && k < (int)sizeof(buf) - 1; v++) buf[k++] = *v;
-            p = (char *)q - 1;
+            if (v) for (; *v && k < max - 1; v++) buf[k++] = *v;
+            p = q - 1;
         } else buf[k++] = *p;
     }
     buf[k] = 0;
-    p = buf;
-    while (*p == ' ') p++;
-    last_status = 0;
-    if (!*p) return;
-    if (!strncmp(p, "sudo", 4) && (p[4] == ' ' || !p[4]) && !sudo_program(p)) { run(p); return; }   /* built-in sudo runs the rest itself */
-    /* split at | (not inside "quotes"), find > in the last part */
-    stages[ns++] = p;
-    for (char *c = p; *c; c++) {
-        if (*c == '"') quote = !quote;
-        else if (!quote && *c == '|' && ns < 6) { *c = 0; stages[ns++] = c + 1; }
-    }
-    quote = 0;
-    for (char *c = stages[ns - 1]; *c; c++) {
-        if (*c == '"') quote = !quote;
-        else if (!quote && *c == '>') {
-            append = c[1] == '>';
-            *c = 0;
-            redir = c + 1 + append;
-            while (*redir == ' ') redir++;
-            for (char *e = redir + strlen(redir); e > redir && e[-1] == ' '; ) *--e = 0;
-            if (*redir == '"') { redir++; if (strchr(redir, '"')) *strchr(redir, '"') = 0; }
-            break;
-        }
-    }
-    if (redir && !*redir) { out(COL_ERROR, "> where to? e.g. ls > list.txt"); return; }
-    if (all_programs(stages, ns)) { job_line_of(stages, ns, redir, append); return; }
-    if (ns == 1 && !redir) { run(stages[0]); return; }
+}
+
+/* a line with built-in commands in it: each stage runs on its own, what it wrote goes to the next
+   one (and, with redir, into that file) */
+static void run_captured(char **stages, int ns, const char *redir, int append) {
     for (int i = 0; i < ns; i++) {
         int catch_it = i < ns - 1 || redir;
         if (catch_it) { capturing = 1; cap_n = 0; }
@@ -988,6 +1003,40 @@ static void run_one(char *line) {
     free_list(cap, cap_n);
     cap = 0;
     cap_n = cap_max = 0;
+}
+
+static void run_one(char *line) {
+    char buf[1024], *stages[6], *redir = 0, *p;
+    int ns = 0, append = 0, quote = 0;
+    expand_vars(line, buf, (int)sizeof(buf));
+    p = buf;
+    while (*p == ' ') p++;
+    last_status = 0;
+    if (!*p) return;
+    if (!strncmp(p, "sudo", 4) && (p[4] == ' ' || !p[4]) && !sudo_program(p)) { run(p); return; }   /* built-in sudo runs the rest itself */
+    /* split at | (not inside "quotes"), find > in the last part */
+    stages[ns++] = p;
+    for (char *c = p; *c; c++) {
+        if (*c == '"') quote = !quote;
+        else if (!quote && *c == '|' && ns < 6) { *c = 0; stages[ns++] = c + 1; }
+    }
+    quote = 0;
+    for (char *c = stages[ns - 1]; *c; c++) {
+        if (*c == '"') quote = !quote;
+        else if (!quote && *c == '>') {
+            append = c[1] == '>';
+            *c = 0;
+            redir = c + 1 + append;
+            while (*redir == ' ') redir++;
+            for (char *e = redir + strlen(redir); e > redir && e[-1] == ' '; ) *--e = 0;
+            if (*redir == '"') { redir++; if (strchr(redir, '"')) *strchr(redir, '"') = 0; }
+            break;
+        }
+    }
+    if (redir && !*redir) { out(COL_ERROR, "> where to? e.g. ls > list.txt"); return; }
+    if (all_programs(stages, ns)) { job_line_of(stages, ns, redir, append); return; }
+    if (ns == 1 && !redir) { run(stages[0]); return; }
+    run_captured(stages, ns, redir, append);
 }
 
 /* !! = the last command, !7 = number 7 (history); 1 = it was one */

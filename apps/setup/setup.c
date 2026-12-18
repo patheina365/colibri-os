@@ -510,11 +510,102 @@ static void net_join(void) {
     memset(net_pw, 0, sizeof(net_pw));
 }
 
+/* Internet, step 2: the Wi-Fi password */
+static void net_password(int x, int w, int y, int bx, int by) {
+    char line[96];
+    int enter;
+    snprintf(line, sizeof(line), c_tr("Password for \"%s\""), net_name);
+    center_text(y + 10, line, C_FONT_BOLD, c_theme.text);
+    center_text(y + 36, "Colibri remembers it and joins by itself next time.", C_FONT_NORMAL, c_theme.text_dim);
+    enter = c_password_field(&win, &ui, 7, x + 80, y + 76, w - 160, net_pw, sizeof(net_pw), "Wi-Fi password");
+    if (net_msg[0]) center_text(y + 130, net_msg, C_FONT_BOLD, C_COLOR_BAD);
+    if (c_button(&win, &ui, bx - 120, by, 120, 36, "Join", 1) || enter) {
+        if (strlen(net_pw) < 8) { snprintf(net_msg, sizeof(net_msg), "%s", c_tr("A Wi-Fi password has at least 8 characters.")); again = 1; }
+        else { net_msg[0] = 0; net_join(); again = 1; }
+    }
+    if (c_button(&win, &ui, bx - 120 - 12 - 190, by, 190, 36, "Continue Offline", 0)) { next_step(S_PLACE); return; }
+    if (c_button(&win, &ui, card_x + PAD, by, 100, 36, "Back", 0) || ui.key == K_ESC) {
+        ui.key = 0; net_phase = 0; net_msg[0] = 0; memset(net_pw, 0, sizeof(net_pw)); ui.focus = 0; again = 1;
+    }
+}
+
+/* Internet, step 1: the list of Wi-Fi networks; 1 = done here (no Back button) */
+static int net_list(const CWifiStatus *ws, int x, int w, int y, int bx, int by) {
+    int i, gy;
+    if (!net_scanned) {                             /* the first time here: switch the card on and look */
+        char t[256];
+        net_scanned = 1;
+        center_text(y + 20, "Looking for Wi-Fi networks ...", C_FONT_NORMAL, c_theme.text_dim);
+        c_present_rect(&win, card_x, card_y, CARD_W, CARD_H);
+        c_wifi(1, t, sizeof(t));
+    }
+    net_count = c_wifi_networks(nets, 6);
+    c_text(&win, x + 4, y, c_tr("Choose your Wi-Fi network:"), C_FONT_NORMAL, c_theme.text_dim);
+    y += 26;
+    if (!net_count) center_text(y + 20, ws->state == 2 ? "Looking ..." : "No networks found yet.", C_FONT_NORMAL, c_theme.text_dim);
+    else {
+        int rows = net_count > 5 ? 5 : net_count;
+        gy = c_group(&win, x, y, w, 0, rows);
+        for (i = 0; i < rows; i++) {
+            int ry = gy + i * C_ROW_H, hover = c_ui_hover(&ui, x, ry, w, C_ROW_H), picked = net_pick >= 0 && !strcmp(net_name, nets[i].ssid);
+            CColor fg = picked ? C_RGB(255, 255, 255) : c_theme.text;
+            if (picked) c_round_rect(&win, x + 4, ry + 3, w - 8, C_ROW_H - 6, 9, c_theme.accent);
+            else if (hover) c_round_rect(&win, x + 4, ry + 3, w - 8, C_ROW_H - 6, 9, c_theme.surface2);
+            if (i > 0 && !picked) c_fill(&win, x + 16, ry, w - 32, 1, c_theme.line);
+            c_draw_wifi(&win, x + 16, ry + 12, 20, nets[i].signal >= 66 ? 3 : nets[i].signal >= 40 ? 2 : 1, fg,
+                        picked ? C_RGBA(255, 255, 255, 100) : c_theme.line);
+            c_text(&win, x + 48, ry + 12, nets[i].ssid, C_FONT_NORMAL, fg);
+            if (nets[i].secure) c_text(&win, x + w - 16 - c_text_width(c_tr("password"), C_FONT_NORMAL), ry + 12, c_tr("password"), C_FONT_NORMAL,
+                                       picked ? fg : c_theme.text_dim);
+            if (hover && ui.clicked) {
+                net_pick = i;
+                snprintf(net_name, sizeof(net_name), "%s", nets[i].ssid);
+                net_msg[0] = 0;
+                again = 1;
+            }
+        }
+    }
+    if (net_pick >= 0 && net_name[0] && (c_button(&win, &ui, bx - 140, by, 140, 36, "Continue", 1) || ui.key == K_ENTER)) {
+        int secure = 1;
+        ui.key = 0;
+        for (i = 0; i < net_count; i++) if (!strcmp(nets[i].ssid, net_name)) secure = nets[i].secure;
+        if (secure == 2) snprintf(net_msg, sizeof(net_msg), c_tr("\"%s\" uses WPA3 only -- not possible yet."), net_name);
+        else if (secure) { net_phase = 1; memset(net_pw, 0, sizeof(net_pw)); ui.focus = 7; again = 1; }
+        else { net_pw[0] = 0; net_join(); again = 1; }
+        return 1;
+    }
+    if (net_msg[0]) center_text(by - 30, net_msg, C_FONT_BOLD, C_COLOR_BAD);
+    if (c_button(&win, &ui, bx - (net_pick >= 0 ? 140 + 12 : 0) - 190, by, 190, 36, "Continue Offline", net_pick < 0)
+        || (ui.key == K_ENTER && net_pick < 0)) { ui.key = 0; next_step(S_PLACE); return 1; }
+    return 0;
+}
+
+/* Internet without Wi-Fi: the network cards, go on with a cable or without internet; 1 = done here */
+static int net_cable(const CNetCard *cards, int n, int x, int w, int y, int bx, int by) {
+    char line[96];
+    int i, gy;
+    y += c_text_wrap(&win, x + 20, y, w - 40,
+                     c_tr(n ? "Plug in a network cable, or go on without internet -- you can join a Wi-Fi network later "
+                         "in the menu at the top right." : "No network card found. You can go on without internet."),
+                     C_FONT_NORMAL, c_theme.text_dim) + 20;
+    if (n) {
+        gy = c_group(&win, x, y, w, 0, n > 3 ? 3 : n);
+        for (i = 0; i < n && i < 3; i++) {
+            char id[32];
+            snprintf(line, sizeof(line), "%s %s", card_maker(&cards[i]), c_tr(cards[i].wireless ? "Wi-Fi" : "Ethernet (cable)"));
+            snprintf(id, sizeof(id), "%04x:%04x", cards[i].vendor, cards[i].device);
+            c_group_row(&win, x, gy + i * C_ROW_H, w, i, line, id);
+        }
+    }
+    if (c_button(&win, &ui, bx - 190, by, 190, 36, "Continue Offline", 1) || ui.key == K_ENTER) { ui.key = 0; next_step(S_PLACE); return 1; }
+    return 0;
+}
+
 static void draw_net(void) {
     CNetCard cards[8];
     CNetInfo ni;
     CWifiStatus ws;
-    int n = c_net_cards(cards, 8), i, x = card_x + PAD, w = CARD_W - 2 * PAD, y = card_y + 40, gy, online, any_wifi = 0;
+    int n = c_net_cards(cards, 8), i, x = card_x + PAD, w = CARD_W - 2 * PAD, y = card_y + 40, online, any_wifi = 0;
     int bx = card_x + CARD_W - PAD, by = card_y + CARD_H - 80;
     char line[96];
     c_net_info(&ni);
@@ -547,82 +638,12 @@ static void draw_net(void) {
         center_text(y + 90, ws.state == 4 ? "Joined -- getting an address ..." : "This takes a few seconds.", C_FONT_NORMAL, c_theme.text_dim);
         if (c_button(&win, &ui, bx - 190, by, 190, 36, "Continue Offline", 0)) { net_join_at = 0; next_step(S_PLACE); return; }
     } else if (net_phase == 1) {                        /* step 2: the password */
-        int enter;
-        snprintf(line, sizeof(line), c_tr("Password for \"%s\""), net_name);
-        center_text(y + 10, line, C_FONT_BOLD, c_theme.text);
-        center_text(y + 36, "Colibri remembers it and joins by itself next time.", C_FONT_NORMAL, c_theme.text_dim);
-        enter = c_password_field(&win, &ui, 7, x + 80, y + 76, w - 160, net_pw, sizeof(net_pw), "Wi-Fi password");
-        if (net_msg[0]) center_text(y + 130, net_msg, C_FONT_BOLD, C_COLOR_BAD);
-        if (c_button(&win, &ui, bx - 120, by, 120, 36, "Join", 1) || enter) {
-            if (strlen(net_pw) < 8) { snprintf(net_msg, sizeof(net_msg), "%s", c_tr("A Wi-Fi password has at least 8 characters.")); again = 1; }
-            else { net_msg[0] = 0; net_join(); again = 1; }
-        }
-        if (c_button(&win, &ui, bx - 120 - 12 - 190, by, 190, 36, "Continue Offline", 0)) { next_step(S_PLACE); return; }
-        if (c_button(&win, &ui, card_x + PAD, by, 100, 36, "Back", 0) || ui.key == K_ESC) {
-            ui.key = 0; net_phase = 0; net_msg[0] = 0; memset(net_pw, 0, sizeof(net_pw)); ui.focus = 0; again = 1;
-        }
+        net_password(x, w, y, bx, by);
         return;
     } else if (ws.card == 2 || (ws.card == 1 && any_wifi)) {      /* step 1: the list */
-        if (!net_scanned) {                             /* the first time here: switch the card on and look */
-            char t[256];
-            net_scanned = 1;
-            center_text(y + 20, "Looking for Wi-Fi networks ...", C_FONT_NORMAL, c_theme.text_dim);
-            c_present_rect(&win, card_x, card_y, CARD_W, CARD_H);
-            c_wifi(1, t, sizeof(t));
-        }
-        net_count = c_wifi_networks(nets, 6);
-        c_text(&win, x + 4, y, c_tr("Choose your Wi-Fi network:"), C_FONT_NORMAL, c_theme.text_dim);
-        y += 26;
-        if (!net_count) center_text(y + 20, ws.state == 2 ? "Looking ..." : "No networks found yet.", C_FONT_NORMAL, c_theme.text_dim);
-        else {
-            int rows = net_count > 5 ? 5 : net_count;
-            gy = c_group(&win, x, y, w, 0, rows);
-            for (i = 0; i < rows; i++) {
-                int ry = gy + i * C_ROW_H, hover = c_ui_hover(&ui, x, ry, w, C_ROW_H), picked = net_pick >= 0 && !strcmp(net_name, nets[i].ssid);
-                CColor fg = picked ? C_RGB(255, 255, 255) : c_theme.text;
-                if (picked) c_round_rect(&win, x + 4, ry + 3, w - 8, C_ROW_H - 6, 9, c_theme.accent);
-                else if (hover) c_round_rect(&win, x + 4, ry + 3, w - 8, C_ROW_H - 6, 9, c_theme.surface2);
-                if (i > 0 && !picked) c_fill(&win, x + 16, ry, w - 32, 1, c_theme.line);
-                c_draw_wifi(&win, x + 16, ry + 12, 20, nets[i].signal >= 66 ? 3 : nets[i].signal >= 40 ? 2 : 1, fg,
-                            picked ? C_RGBA(255, 255, 255, 100) : c_theme.line);
-                c_text(&win, x + 48, ry + 12, nets[i].ssid, C_FONT_NORMAL, fg);
-                if (nets[i].secure) c_text(&win, x + w - 16 - c_text_width(c_tr("password"), C_FONT_NORMAL), ry + 12, c_tr("password"), C_FONT_NORMAL,
-                                           picked ? fg : c_theme.text_dim);
-                if (hover && ui.clicked) {
-                    net_pick = i;
-                    snprintf(net_name, sizeof(net_name), "%s", nets[i].ssid);
-                    net_msg[0] = 0;
-                    again = 1;
-                }
-            }
-        }
-        if (net_pick >= 0 && net_name[0] && (c_button(&win, &ui, bx - 140, by, 140, 36, "Continue", 1) || ui.key == K_ENTER)) {
-            int secure = 1;
-            ui.key = 0;
-            for (i = 0; i < net_count; i++) if (!strcmp(nets[i].ssid, net_name)) secure = nets[i].secure;
-            if (secure == 2) snprintf(net_msg, sizeof(net_msg), c_tr("\"%s\" uses WPA3 only -- not possible yet."), net_name);
-            else if (secure) { net_phase = 1; memset(net_pw, 0, sizeof(net_pw)); ui.focus = 7; again = 1; }
-            else { net_pw[0] = 0; net_join(); again = 1; }
-            return;
-        }
-        if (net_msg[0]) center_text(by - 30, net_msg, C_FONT_BOLD, C_COLOR_BAD);
-        if (c_button(&win, &ui, bx - (net_pick >= 0 ? 140 + 12 : 0) - 190, by, 190, 36, "Continue Offline", net_pick < 0)
-            || (ui.key == K_ENTER && net_pick < 0)) { ui.key = 0; next_step(S_PLACE); return; }
+        if (net_list(&ws, x, w, y, bx, by)) return;
     } else {                                            /* no Wi-Fi: a cable, or later */
-        y += c_text_wrap(&win, x + 20, y, w - 40,
-                         c_tr(n ? "Plug in a network cable, or go on without internet -- you can join a Wi-Fi network later "
-                             "in the menu at the top right." : "No network card found. You can go on without internet."),
-                         C_FONT_NORMAL, c_theme.text_dim) + 20;
-        if (n) {
-            gy = c_group(&win, x, y, w, 0, n > 3 ? 3 : n);
-            for (i = 0; i < n && i < 3; i++) {
-                char id[32];
-                snprintf(line, sizeof(line), "%s %s", card_maker(&cards[i]), c_tr(cards[i].wireless ? "Wi-Fi" : "Ethernet (cable)"));
-                snprintf(id, sizeof(id), "%04x:%04x", cards[i].vendor, cards[i].device);
-                c_group_row(&win, x, gy + i * C_ROW_H, w, i, line, id);
-            }
-        }
-        if (c_button(&win, &ui, bx - 190, by, 190, 36, "Continue Offline", 1) || ui.key == K_ENTER) { ui.key = 0; next_step(S_PLACE); return; }
+        if (net_cable(cards, n, x, w, y, bx, by)) return;
     }
     if (c_button(&win, &ui, card_x + PAD, by, 100, 36, "Back", 0) || ui.key == K_ESC) { ui.key = 0; next_step(S_LOOK); }
 }

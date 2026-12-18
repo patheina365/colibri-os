@@ -41,10 +41,14 @@ int c_city_find(const char *name) {
     return -1;
 }
 
-long long c_days(int y, int m, int d) {                     /* days since 1970-01-01 */
-    struct tm t = {0};
-    t.tm_year = y - 1900; t.tm_mon = m - 1; t.tm_mday = d;
-    return mktime(&t) / 86400;
+long long c_days(int y, int m, int d) {                     /* days since 1970-01-01: counted, not mktime (that one */
+    long long era, yoe, doy, doe;                           /* would use the local time of wherever it runs) */
+    y -= m <= 2;
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = y - era * 400;
+    doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
 }
 static int last_sunday(int y, int m) {                      /* the last Sunday of March or October */
     int days = m == 3 || m == 10 ? 31 : 30;

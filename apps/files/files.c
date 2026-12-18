@@ -318,19 +318,9 @@ static int pull_event(const CEvent *e) {
     return 0;
 }
 
-static void draw(void) {
-    int i, y, lx = SIDEBAR_W, lw = win.w - SIDEBAR_W, active = -1, right = win.w;
-    char t[300];
-
-    c_menu_hide_input(&ui, &menu);
-    c_fill(&win, 0, 0, win.w, win.h, c_theme.background);
-
-    /* Sidebar (shared SDK building block) */
-    for (i = 0; i < PLACES; i++) if (!strcmp(cwd, places[i].path)) active = i;
-    i = c_sidebar(&win, &ui, "PLACES", place_items, PLACES, active);
-    if (i >= 0 && !dialog) { mkdir(places[i].path, 0755); go_to(places[i].path, 1); }
-
-    /* Toolbar: back, up, folder name -- actions on the right */
+/* Toolbar: back, up, folder name -- actions on the right */
+static void draw_toolbar(int lx) {
+    int i, right = win.w;
     c_toolbar(&win, lx, 0);
     if (c_button(&win, &ui, lx + 12, (TOOLBAR - C_BUTTON_H) / 2, 34, C_BUTTON_H, "←", 0) && !dialog && back_n) {
         back_n--;
@@ -350,15 +340,38 @@ static void draw(void) {
         c_text(&win, lx + 96, (TOOLBAR - c_font_height(C_FONT_LARGE)) / 2, name, C_FONT_LARGE, c_theme.text);
         c_clip(&win, 0, 0, 0, 0);
     }
+}
 
-    /* Column headers */
-    y = TOOLBAR;
+/* One row of the list: icon, name, kind and size */
+static void draw_row(Entry *e, int i, int lx, int lw, int ry) {
+    char t[300];
+    CColor tc = i == selected ? C_RGB(255, 255, 255) : c_theme.text;
+    CColor dc = i == selected ? C_RGBA(255, 255, 255, 210) : c_theme.text_dim;
+    int sx = lx + 20, sy = ry + (ROW - 2 - ICON) / 2;
+    if (e->program || e->shortcut) icon_app(e, sx, sy, ICON);
+    else if (e->folder) icon_folder(sx, sy, ICON);
+    else icon_file(sx, sy, ICON, e->name);
+    c_clip(&win, lx, TOOLBAR + HEADER, (lw > 460 ? win.w - 240 : win.w - 110) - lx, list_h());
+    c_shown_name(e->name, t, sizeof(t));
+    c_text(&win, lx + 52, ry + 8, t, C_FONT_NORMAL, tc);
+    c_clip(&win, lx, TOOLBAR + HEADER, lw, list_h());
+    if (lw > 460) {                                 /* (a long kind stops before the size) */
+        c_clip(&win, win.w - 230, TOOLBAR + HEADER, 122, list_h());
+        c_text(&win, win.w - 230, ry + 8, kind_of(e), C_FONT_NORMAL, dc);
+        c_clip(&win, lx, TOOLBAR + HEADER, lw, list_h());
+    }
+    if (e->folder) strcpy(t, "–"); else c_size_text(t, sizeof(t), (unsigned long long)e->size);
+    c_text(&win, win.w - 100, ry + 8, t, C_FONT_NORMAL, dc);
+}
+
+/* Column headers and the list of files; 1 = an entry was opened (stop drawing) */
+static int draw_list(int lx, int lw) {
+    int i, y = TOOLBAR;
     c_fill(&win, lx, y + HEADER - 1, lw, 1, c_theme.line);
     c_text(&win, lx + 52, y + 6, c_tr("Name"), C_FONT_NORMAL, c_theme.text_dim);
     if (lw > 460) c_text(&win, win.w - 230, y + 6, c_tr("Kind"), C_FONT_NORMAL, c_theme.text_dim);
     c_text(&win, win.w - 100, y + 6, c_tr("Size"), C_FONT_NORMAL, c_theme.text_dim);
 
-    /* List */
     {
         int max_scroll = count * ROW - list_h() + 8;
         if (scroll > max_scroll) scroll = max_scroll;
@@ -373,32 +386,14 @@ static void draw(void) {
         hover = c_ui_hover(&ui, lx + 8, ry, lw - 16, ROW - 2) && ui.my >= TOOLBAR + HEADER;
         if (i == selected || i == pull.target) c_round_rect(&win, lx + 8, ry, lw - 16, ROW - 2, 8, c_theme.accent);
         else if (hover && !dialog) c_round_rect(&win, lx + 8, ry, lw - 16, ROW - 2, 8, c_theme.surface);
-        {
-            CColor tc = i == selected ? C_RGB(255, 255, 255) : c_theme.text;
-            CColor dc = i == selected ? C_RGBA(255, 255, 255, 210) : c_theme.text_dim;
-            int sx = lx + 20, sy = ry + (ROW - 2 - ICON) / 2;
-            if (e->program || e->shortcut) icon_app(e, sx, sy, ICON);
-            else if (e->folder) icon_folder(sx, sy, ICON);
-            else icon_file(sx, sy, ICON, e->name);
-            c_clip(&win, lx, TOOLBAR + HEADER, (lw > 460 ? win.w - 240 : win.w - 110) - lx, list_h());
-            c_shown_name(e->name, t, sizeof(t));
-            c_text(&win, lx + 52, ry + 8, t, C_FONT_NORMAL, tc);
-            c_clip(&win, lx, TOOLBAR + HEADER, lw, list_h());
-            if (lw > 460) {                                 /* (a long kind stops before the size) */
-                c_clip(&win, win.w - 230, TOOLBAR + HEADER, 122, list_h());
-                c_text(&win, win.w - 230, ry + 8, kind_of(e), C_FONT_NORMAL, dc);
-                c_clip(&win, lx, TOOLBAR + HEADER, lw, list_h());
-            }
-            if (e->folder) strcpy(t, "–"); else c_size_text(t, sizeof(t), (unsigned long long)e->size);
-            c_text(&win, win.w - 100, ry + 8, t, C_FONT_NORMAL, dc);
-        }
+        draw_row(e, i, lx, lw, ry);
         if (ui.right_clicked && hover && !dialog) {
             selected = menu_on = i;
             c_menu_open(&menu, &ui);
         }
         if (ui.clicked && hover && !dialog) {
             unsigned long long now = c_millis();
-            if (last_click == i && now - last_click_time < C_DOUBLE_CLICK) { open_entry(i); last_click = -1; c_clip(&win, 0, 0, 0, 0); return; }
+            if (last_click == i && now - last_click_time < C_DOUBLE_CLICK) { open_entry(i); last_click = -1; c_clip(&win, 0, 0, 0, 0); return 1; }
             selected = i;
             last_click = i;
             last_click_time = now;
@@ -416,67 +411,69 @@ static void draw(void) {
         selected = menu_on = -1;
         c_menu_open(&menu, &ui);
     }
+    return 0;
+}
 
-    /* Dialogs (the SDK's question card) */
-    if (dialog == 3 && selected < 0) dialog = 0;
-    if (dialog == 5 && selected < 0) dialog = 0;
-    if (dialog == 3 || dialog == 5) {                   /* delete it? (5: with the sudo password, c_ask_sudo) */
-        char del_path[300];
-        int sys, a, go = 0;
-        join(del_path, sizeof(del_path), cwd, list[selected].name);
-        sys = c_is_system_path(del_path);
-        snprintf(t, sizeof(t), c_tr("Delete \xE2\x80\x9C%s\xE2\x80\x9D?"), list[selected].name);
-        if (dialog == 3) {
-            a = c_ask(&win, &ui, t, sys ? (!strncmp(del_path, "/apps/", 6) ? "This is a Colibri app -- are you really sure?"
-                                                                         : "This is part of Colibri -- are you really sure?")
-                                        : list[selected].folder ? "Deletes the folder and everything in it." : "This cannot be undone.", "Delete", 0);
-            if (a == 3) dialog = 0;
-            if (a == 1) { if (sys) dialog = 5; else go = 1; }
-        } else {
-            a = c_ask_sudo(&win, &ui, t, "Deleting it needs the sudo password.");
-            if (a == 3) dialog = 0;
-            if (a == 1) go = 2;
-        }
-        if (go) {
-            if (delete_recursive(del_path) < 0) {
-                if (go == 1 && (errno == EBUSY || errno == EPERM || errno == EACCES)) {   /* ask for the password */
-                    show_message(errno == EBUSY ? "It is open -- close it, or type the password to close and delete it" : "Not allowed -- the password is needed");
-                    dialog = 5;
-                } else { show_message("Could not delete"); dialog = 0; }
-            } else {
-                show_message("Deleted");
-                dialog = 0;
-            }
-            if (!dialog) { selected = -1; read_folder(); }
-        }
-    } else if (dialog == 4) {
-        if (c_ask_open_with(&win, &ui, with)) dialog = 0;
-    } else if (dialog) {
-        int rx, ry, rw, a, ok;
-        a = c_ask_room(&win, &ui, dialog == 1 ? "New Folder" : "New Text File", 0, "Create", 0, 44, &rx, &ry, &rw);
-        ok = c_textfield(&win, &ui, 1, rx, ry, rw, dialog_text, sizeof(dialog_text), "Name") || a == 1;
+/* The card "Delete ...?" (5: with the sudo password, c_ask_sudo) */
+static void draw_delete_dialog(void) {
+    char t[300], del_path[300];
+    int sys, a, go = 0;
+    join(del_path, sizeof(del_path), cwd, list[selected].name);
+    sys = c_is_system_path(del_path);
+    snprintf(t, sizeof(t), c_tr("Delete \xE2\x80\x9C%s\xE2\x80\x9D?"), list[selected].name);
+    if (dialog == 3) {
+        a = c_ask(&win, &ui, t, sys ? (!strncmp(del_path, "/apps/", 6) ? "This is a Colibri app -- are you really sure?"
+                                                                     : "This is part of Colibri -- are you really sure?")
+                                    : list[selected].folder ? "Deletes the folder and everything in it." : "This cannot be undone.", "Delete", 0);
         if (a == 3) dialog = 0;
-        else if (ok && dialog_text[0]) {
-            char p[300];
-            join(p, sizeof(p), cwd, dialog_text);
-            if (strchr(dialog_text, '/')) show_message("No / in the name, please");
-            else if (dialog == 1) {
-                if (mkdir(p, 0755) < 0) show_message("Already exists or not allowed here");
-                dialog = 0;
-            } else {
-                struct stat s;
-                FILE *d;
-                if (stat(p, &s) == 0) show_message("Already exists");
-                else if ((d = fopen(p, "w"))) { fclose(d); c_open_path(p); }
-                else show_message("Not allowed here");
-                dialog = 0;
-            }
-            read_folder();
-            for (i = 0; i < count; i++) if (!strcmp(list[i].name, dialog_text)) selected = i;
-        }
+        if (a == 1) { if (sys) dialog = 5; else go = 1; }
+    } else {
+        a = c_ask_sudo(&win, &ui, t, "Deleting it needs the sudo password.");
+        if (a == 3) dialog = 0;
+        if (a == 1) go = 2;
     }
+    if (go) {
+        if (delete_recursive(del_path) < 0) {
+            if (go == 1 && (errno == EBUSY || errno == EPERM || errno == EACCES)) {   /* ask for the password */
+                show_message(errno == EBUSY ? "It is open -- close it, or type the password to close and delete it" : "Not allowed -- the password is needed");
+                dialog = 5;
+            } else { show_message("Could not delete"); dialog = 0; }
+        } else {
+            show_message("Deleted");
+            dialog = 0;
+        }
+        if (!dialog) { selected = -1; read_folder(); }
+    }
+}
 
-    /* Right-click menu */
+/* The card that asks for the name of a new folder (1) or text file (2) */
+static void draw_name_dialog(void) {
+    int i, rx, ry, rw, a, ok;
+    a = c_ask_room(&win, &ui, dialog == 1 ? "New Folder" : "New Text File", 0, "Create", 0, 44, &rx, &ry, &rw);
+    ok = c_textfield(&win, &ui, 1, rx, ry, rw, dialog_text, sizeof(dialog_text), "Name") || a == 1;
+    if (a == 3) dialog = 0;
+    else if (ok && dialog_text[0]) {
+        char p[300];
+        join(p, sizeof(p), cwd, dialog_text);
+        if (strchr(dialog_text, '/')) show_message("No / in the name, please");
+        else if (dialog == 1) {
+            if (mkdir(p, 0755) < 0) show_message("Already exists or not allowed here");
+            dialog = 0;
+        } else {
+            struct stat s;
+            FILE *d;
+            if (stat(p, &s) == 0) show_message("Already exists");
+            else if ((d = fopen(p, "w"))) { fclose(d); c_open_path(p); }
+            else show_message("Not allowed here");
+            dialog = 0;
+        }
+        read_folder();
+        for (i = 0; i < count; i++) if (!strcmp(list[i].name, dialog_text)) selected = i;
+    }
+}
+
+/* Right-click menu: on an entry or on empty space */
+static void draw_menu(void) {
     if (menu_on >= count) { menu.open = 0; menu_on = -1; }
     if (!menu.open) ;
     else if (menu_on >= 0) {
@@ -496,6 +493,31 @@ static void draw(void) {
         case 1: dialog = 2; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("Note.txt")); ui.focus = 1; break;
         }
     }
+}
+
+static void draw(void) {
+    int i, lx = SIDEBAR_W, lw = win.w - SIDEBAR_W, active = -1;
+
+    c_menu_hide_input(&ui, &menu);
+    c_fill(&win, 0, 0, win.w, win.h, c_theme.background);
+
+    /* Sidebar (shared SDK building block) */
+    for (i = 0; i < PLACES; i++) if (!strcmp(cwd, places[i].path)) active = i;
+    i = c_sidebar(&win, &ui, "PLACES", place_items, PLACES, active);
+    if (i >= 0 && !dialog) { mkdir(places[i].path, 0755); go_to(places[i].path, 1); }
+
+    draw_toolbar(lx);
+    if (draw_list(lx, lw)) return;
+
+    /* Dialogs (the SDK's question card) */
+    if (dialog == 3 && selected < 0) dialog = 0;
+    if (dialog == 5 && selected < 0) dialog = 0;
+    if (dialog == 3 || dialog == 5) draw_delete_dialog();
+    else if (dialog == 4) {
+        if (c_ask_open_with(&win, &ui, with)) dialog = 0;
+    } else if (dialog) draw_name_dialog();
+
+    draw_menu();
 }
 
 static void key(int t) {

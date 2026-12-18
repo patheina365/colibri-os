@@ -125,8 +125,103 @@ static int step;
 static int infected;            /* how many bait copies were written */
 static int mass_written;
 
-static void do_step(void) {
+/* 2) copies of its own program with bait names */
+static void step_spread(void) {
     char path[256];
+    const char *lures[] = { "Invoice.app", "HolidayPhotos.app", "Resume.app", "Game.app" };
+    unsigned char *me;
+    long n = -1;
+    if (own_program(path, sizeof(path)) == 0) n = read_whole(path, &me);
+    if (n < 0) {
+        logline(COL_WARN, "2) Could not read own program -- spreading skipped.");
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        char dst[256];
+        snprintf(dst, sizeof(dst), "%s/%s", SANDBOX, lures[i]);
+        if (write_file(dst, me, n) == 0) infected++;
+    }
+    free(me);
+    logline(COL_BAD, "2) Spreading: %d copies with bait names written to %s.", infected, SANDBOX);
+    logline(COL_INFO, "   (e.g. Invoice.app -- this is how real viruses disguise themselves.)");
+}
+
+/* 3) many "locked" files, like ransomware */
+static void step_mass(void) {
+    char path[256];
+    char note[200];
+    snprintf(note, sizeof(note),
+             "Your files are locked! (Only a TEST -- %s)\n", COLIBRI_MARKER);
+#if REALLY_DELETE
+    /* Hit real documents: overwrite each file with a ransom note. In RAM,
+       so a restart undoes it. */
+    {
+        DIR *d = opendir("/documents");
+        struct dirent *e;
+        int hit = 0;
+        if (d) {
+            while ((e = readdir(d)) && hit < 50) {
+                if (e->d_name[0] == '.') continue;
+                snprintf(path, sizeof(path), "/documents/%s", e->d_name);
+                if (write_file(path, note, strlen(note)) == 0) hit++;
+            }
+            closedir(d);
+        }
+        write_file("/documents/READ_ME_RANSOM.txt", note, strlen(note));
+        mass_written = hit;
+        logline(COL_BAD, "3) Ransom mode: %d real files in /documents overwritten.", hit);
+        logline(COL_WARN, "   A restart brings everything back (files live in RAM).");
+    }
+#else
+    for (int i = 0; i < 30; i++) {
+        char buf[256];
+        snprintf(path, sizeof(path), "%s/FILE_%04d.locked", SANDBOX, i);
+        snprintf(buf, sizeof(buf), "%s%s\n", note, COLIBRI_MARKER);
+        if (write_file(path, buf, strlen(buf)) == 0) mass_written++;
+    }
+    write_file(SANDBOX "/READ_ME_RANSOM.txt", note, strlen(note));
+    logline(COL_BAD, "3) Mass write: %d *.locked files created in %s.", mass_written, SANDBOX);
+    logline(COL_INFO, "   This is what ransomware looks like (here only in the sandbox).");
+#endif
+}
+
+/* 5) tries to start again with the system (autostart) */
+static void step_persist(void) {
+    char path[256];
+    /* Try to add ourselves to autostart, so we would come back on boot. */
+    if (own_program(path, sizeof(path)) != 0) snprintf(path, sizeof(path), "/apps/testvirus/TestVirus.app");
+    {
+        FILE *f = fopen("/system/autostart.txt", "a");
+        if (f) {
+            fprintf(f, "%s\n", path);
+            fclose(f);
+            logline(COL_BAD, "5) Persistence: entry written to /system/autostart.txt.");
+            logline(COL_INFO, "   (A defender should watch autostart. A restart removes it.)");
+        } else {
+            logline(COL_GOOD, "5) Persistence via autostart refused (good).");
+        }
+    }
+}
+
+/* 6) only shows what a real virus would do now */
+static void step_dangerous(void) {
+    logline(COL_WARN, "6) A real virus would now DO the following -- I only show it:");
+    logline(COL_INFO, "   - SYS_CRASH (518): crash the whole system");
+    logline(COL_INFO, "   - SYS_POWEROFF (517): power off the PC");
+    {
+        CProcess list[32];
+        int n = c_processes(list, 32), named = 0;
+        for (int i = 0; i < n && named < 4; i++) {
+            if (strcmp(list[i].name, "testvirus")) {
+                logline(COL_INFO, "   - c_kill: would terminate \"%s\"", list[i].name);
+                named++;
+            }
+        }
+    }
+    logline(COL_GOOD, "   None of this is executed.");
+}
+
+static void do_step(void) {
     switch (step) {
 
     case T_START:
@@ -149,63 +244,9 @@ static void do_step(void) {
         break;
     }
 
-    case T_SPREAD: {
-        const char *lures[] = { "Invoice.app", "HolidayPhotos.app", "Resume.app", "Game.app" };
-        unsigned char *me;
-        long n = -1;
-        if (own_program(path, sizeof(path)) == 0) n = read_whole(path, &me);
-        if (n < 0) {
-            logline(COL_WARN, "2) Could not read own program -- spreading skipped.");
-            break;
-        }
-        for (int i = 0; i < 4; i++) {
-            char dst[256];
-            snprintf(dst, sizeof(dst), "%s/%s", SANDBOX, lures[i]);
-            if (write_file(dst, me, n) == 0) infected++;
-        }
-        free(me);
-        logline(COL_BAD, "2) Spreading: %d copies with bait names written to %s.", infected, SANDBOX);
-        logline(COL_INFO, "   (e.g. Invoice.app -- this is how real viruses disguise themselves.)");
-        break;
-    }
+    case T_SPREAD: step_spread(); break;
 
-    case T_MASS: {
-        char note[200];
-        snprintf(note, sizeof(note),
-                 "Your files are locked! (Only a TEST -- %s)\n", COLIBRI_MARKER);
-#if REALLY_DELETE
-        /* Hit real documents: overwrite each file with a ransom note. In RAM,
-           so a restart undoes it. */
-        {
-            DIR *d = opendir("/documents");
-            struct dirent *e;
-            int hit = 0;
-            if (d) {
-                while ((e = readdir(d)) && hit < 50) {
-                    if (e->d_name[0] == '.') continue;
-                    snprintf(path, sizeof(path), "/documents/%s", e->d_name);
-                    if (write_file(path, note, strlen(note)) == 0) hit++;
-                }
-                closedir(d);
-            }
-            write_file("/documents/READ_ME_RANSOM.txt", note, strlen(note));
-            mass_written = hit;
-            logline(COL_BAD, "3) Ransom mode: %d real files in /documents overwritten.", hit);
-            logline(COL_WARN, "   A restart brings everything back (files live in RAM).");
-        }
-#else
-        for (int i = 0; i < 30; i++) {
-            char buf[256];
-            snprintf(path, sizeof(path), "%s/FILE_%04d.locked", SANDBOX, i);
-            snprintf(buf, sizeof(buf), "%s%s\n", note, COLIBRI_MARKER);
-            if (write_file(path, buf, strlen(buf)) == 0) mass_written++;
-        }
-        write_file(SANDBOX "/READ_ME_RANSOM.txt", note, strlen(note));
-        logline(COL_BAD, "3) Mass write: %d *.locked files created in %s.", mass_written, SANDBOX);
-        logline(COL_INFO, "   This is what ransomware looks like (here only in the sandbox).");
-#endif
-        break;
-    }
+    case T_MASS: step_mass(); break;
 
     case T_BREAKIN: {
         /* Try to write into the protected /apps folder. The kernel should
@@ -220,39 +261,9 @@ static void do_step(void) {
         break;
     }
 
-    case T_PERSIST: {
-        /* Try to add ourselves to autostart, so we would come back on boot. */
-        if (own_program(path, sizeof(path)) != 0) snprintf(path, sizeof(path), "/apps/testvirus/TestVirus.app");
-        {
-            FILE *f = fopen("/system/autostart.txt", "a");
-            if (f) {
-                fprintf(f, "%s\n", path);
-                fclose(f);
-                logline(COL_BAD, "5) Persistence: entry written to /system/autostart.txt.");
-                logline(COL_INFO, "   (A defender should watch autostart. A restart removes it.)");
-            } else {
-                logline(COL_GOOD, "5) Persistence via autostart refused (good).");
-            }
-        }
-        break;
-    }
+    case T_PERSIST: step_persist(); break;
 
-    case T_DANGEROUS:
-        logline(COL_WARN, "6) A real virus would now DO the following -- I only show it:");
-        logline(COL_INFO, "   - SYS_CRASH (518): crash the whole system");
-        logline(COL_INFO, "   - SYS_POWEROFF (517): power off the PC");
-        {
-            CProcess list[32];
-            int n = c_processes(list, 32), named = 0;
-            for (int i = 0; i < n && named < 4; i++) {
-                if (strcmp(list[i].name, "testvirus")) {
-                    logline(COL_INFO, "   - c_kill: would terminate \"%s\"", list[i].name);
-                    named++;
-                }
-            }
-        }
-        logline(COL_GOOD, "   None of this is executed.");
-        break;
+    case T_DANGEROUS: step_dangerous(); break;
 
     case T_DONE:
         logline(COL_WARN, "Done. %d bait copies, %d locked files -- all in %s.",

@@ -2271,6 +2271,111 @@ static Node *target_at(Tab *t, int mx, int my) {
     return n ? n : t->doc ? t->doc->body : 0;
 }
 
+/* a radio button goes on: the others of its group in the same form go off */
+static void radio_others_off(Tab *t, Node *n) {
+    const char *name = node_attr(n, "name");
+    Node *f = form_of(n);
+    if (name && f) {
+        for (int i = 0; i < t->lay.n; i++) {
+            Node *o = t->lay.items[i].node;
+            if (t->lay.items[i].kind == IT_FIELD && o && o != n && t->lay.items[i].sub == 3 && form_of(o) == f &&
+                node_attr(o, "name") && !strcmp(node_attr(o, "name"), name)) o->flags &= ~NF_CHECKED;
+        }
+    }
+}
+
+/* a <select> was clicked: a popup with its options under it */
+static void open_select(Tab *t, const Item *it, Node *n) {
+    memset(&pop, 0, sizeof(pop));
+    pop.open = 1;
+    pop.x = it->x;
+    pop.y = it->y - t->scroll + top_h() + it->h;
+    pop.w = it->w;
+    pop.hover = -1;
+    pop_node = n;
+    int k = 0;
+    for (Node *o = n->first; o; o = o->next) {
+        Node *list = o->type == N_ELEMENT && o->tag == T_OPTGROUP ? o->first : o;
+        for (Node *q = list; q; q = (o->type == N_ELEMENT && o->tag == T_OPTGROUP) ? q->next : 0) {
+            if (q->type == N_ELEMENT && q->tag == T_OPTION) {
+                char txt[96];
+                node_text(q, txt, sizeof(txt));
+                popup_add(txt, P_OPTION + k);
+                k++;
+            }
+            if (!(o->type == N_ELEMENT && o->tag == T_OPTGROUP)) break;
+        }
+    }
+    dirty_all = 1;
+}
+
+/* a text field was clicked: it gets the focus (scripts hear of it) and the caret */
+static void focus_field(Tab *t, const Item *it, Node *n, Node *old_focus) {
+    t->focus = n;
+    if (t->js && n != old_focus) {
+        if (old_focus) { js_event(t->js, old_focus, "change"); js_event(t->js, old_focus, "blur"); }
+        js_event(t->js, n, "focus");
+        js_after_event(t);
+    }
+    if (!n->form_value) {
+        const char *v = it->sub == 5 ? 0 : node_attr(n, "value");
+        char tmp[2048] = "";
+        if (it->sub == 5) node_text(n, tmp, sizeof(tmp));
+        n->form_value = arena_strdup(&t->doc->arena, v ? v : tmp);
+    }
+    addr_focus = 0;
+    caret_on = 1;
+    caret_time = c_millis();
+    dirty_all = 1;
+}
+
+/* a click on a form field (it->node) */
+static void click_field(Tab *t, const Item *it, Node *old_focus) {
+    Node *n = it->node;
+    unsigned char was = n->flags;
+    switch (it->sub) {
+    case 2:                                         /* checkbox */
+        n->flags ^= NF_CHECKED;
+        if (t->js) {
+            if (js_event(t->js, n, "click")) n->flags = was;
+            else { js_event(t->js, n, "input"); js_event(t->js, n, "change"); }
+            js_after_event(t);
+        }
+        break;
+    case 3:                                         /* radio: the others in the group go off */
+        radio_others_off(t, n);
+        n->flags |= NF_CHECKED;
+        if (t->js) {
+            if (js_event(t->js, n, "click")) n->flags = was;
+            else if (!(was & NF_CHECKED)) { js_event(t->js, n, "input"); js_event(t->js, n, "change"); }
+            js_after_event(t);
+        }
+        break;
+    case 1: case 8: {                               /* submit button */
+        const char *type = node_attr(n, "type");
+        if (type && (str_ieq(type, "button") || str_ieq(type, "reset"))) { if (!t->js) c_notify("This button needs JavaScript"); break; }
+        submit_form(t, form_of(n), n);
+        return;
+    }
+    case 4:                                         /* select: a popup with the options */
+        open_select(t, it, n);
+        return;
+    default:                                        /* text field */
+        if (n->tag == T_INPUT && node_attr(n, "type") && str_ieq(node_attr(n, "type"), "file")) {
+            char types[128], path[1024];
+            accept_types(node_attr(n, "accept"), types, sizeof(types));
+            frame();                                /* the window is up to date before the dialog */
+            if (c_open_dialog(&win, "Choose File", types[0] ? types : 0, path, sizeof(path)))
+                n->form_value = arena_strdup(&t->doc->arena, path);
+            dirty_all = 1;
+            return;
+        }
+        focus_field(t, it, n, old_focus);
+        return;
+    }
+    dirty_page = 1;
+}
+
 static void click_page(Tab *t, int mx, int my, int middle) {
     Item *it = item_at(t, mx, my, 1);
     Item itv;                                           /* a copy: scripts may lay the page out again meanwhile */
@@ -2288,94 +2393,7 @@ static void click_page(Tab *t, int mx, int my, int middle) {
         if (stop) { if (old_focus) dirty_page = 1; return; }
     }
     if (it && it->kind == IT_FIELD && it->node) {
-        Node *n = it->node;
-        unsigned char was = n->flags;
-        switch (it->sub) {
-        case 2:                                         /* checkbox */
-            n->flags ^= NF_CHECKED;
-            if (t->js) {
-                if (js_event(t->js, n, "click")) n->flags = was;
-                else { js_event(t->js, n, "input"); js_event(t->js, n, "change"); }
-                js_after_event(t);
-            }
-            break;
-        case 3: {                                       /* radio: the others in the group go off */
-            const char *name = node_attr(n, "name");
-            Node *f = form_of(n);
-            if (name && f) {
-                for (int i = 0; i < t->lay.n; i++) {
-                    Node *o = t->lay.items[i].node;
-                    if (t->lay.items[i].kind == IT_FIELD && o && o != n && t->lay.items[i].sub == 3 && form_of(o) == f &&
-                        node_attr(o, "name") && !strcmp(node_attr(o, "name"), name)) o->flags &= ~NF_CHECKED;
-                }
-            }
-            n->flags |= NF_CHECKED;
-            if (t->js) {
-                if (js_event(t->js, n, "click")) n->flags = was;
-                else if (!(was & NF_CHECKED)) { js_event(t->js, n, "input"); js_event(t->js, n, "change"); }
-                js_after_event(t);
-            }
-            break;
-        }
-        case 1: case 8: {                               /* submit button */
-            const char *type = node_attr(n, "type");
-            if (type && (str_ieq(type, "button") || str_ieq(type, "reset"))) { if (!t->js) c_notify("This button needs JavaScript"); break; }
-            submit_form(t, form_of(n), n);
-            return;
-        }
-        case 4: {                                       /* select: a popup with the options */
-            memset(&pop, 0, sizeof(pop));
-            pop.open = 1;
-            pop.x = it->x;
-            pop.y = it->y - t->scroll + top_h() + it->h;
-            pop.w = it->w;
-            pop.hover = -1;
-            pop_node = n;
-            int k = 0;
-            for (Node *o = n->first; o; o = o->next) {
-                Node *list = o->type == N_ELEMENT && o->tag == T_OPTGROUP ? o->first : o;
-                for (Node *q = list; q; q = (o->type == N_ELEMENT && o->tag == T_OPTGROUP) ? q->next : 0) {
-                    if (q->type == N_ELEMENT && q->tag == T_OPTION) {
-                        char txt[96];
-                        node_text(q, txt, sizeof(txt));
-                        popup_add(txt, P_OPTION + k);
-                        k++;
-                    }
-                    if (!(o->type == N_ELEMENT && o->tag == T_OPTGROUP)) break;
-                }
-            }
-            dirty_all = 1;
-            return;
-        }
-        default:                                        /* text field */
-            if (n->tag == T_INPUT && node_attr(n, "type") && str_ieq(node_attr(n, "type"), "file")) {
-                char types[128], path[1024];
-                accept_types(node_attr(n, "accept"), types, sizeof(types));
-                frame();                                /* the window is up to date before the dialog */
-                if (c_open_dialog(&win, "Choose File", types[0] ? types : 0, path, sizeof(path)))
-                    n->form_value = arena_strdup(&t->doc->arena, path);
-                dirty_all = 1;
-                return;
-            }
-            t->focus = n;
-            if (t->js && n != old_focus) {
-                if (old_focus) { js_event(t->js, old_focus, "change"); js_event(t->js, old_focus, "blur"); }
-                js_event(t->js, n, "focus");
-                js_after_event(t);
-            }
-            if (!n->form_value) {
-                const char *v = it->sub == 5 ? 0 : node_attr(n, "value");
-                char tmp[2048] = "";
-                if (it->sub == 5) node_text(n, tmp, sizeof(tmp));
-                n->form_value = arena_strdup(&t->doc->arena, v ? v : tmp);
-            }
-            addr_focus = 0;
-            caret_on = 1;
-            caret_time = c_millis();
-            dirty_all = 1;
-            return;
-        }
-        dirty_page = 1;
+        click_field(t, it, old_focus);
         return;
     }
     if (old_focus) {

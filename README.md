@@ -43,8 +43,46 @@ You need a PC with UEFI and an Intel or AMD 64-bit processor, and an **empty** U
 2. Format the stick as FAT32 and copy the two folders `EFI` and `COLIBRI` from the ZIP onto it, at the top.
 3. Switch off "Secure Boot" in the PC's firmware settings, then pick the stick in its boot menu.
 
-The other apps lie on Colibri's desktop then: a double click installs them. Single versions and single
-apps are in the [releases](../../releases); an app's `.COLIBRI` file goes into `COLIBRI/DESKTOP` on the stick.
+The other apps lie on Colibri's desktop then: a double click installs them. Single versions are in the
+[releases](../../releases); an app's `.COLIBRI` file goes into `COLIBRI/DESKTOP` on the stick.
+
+## Packages
+
+Every app and runtime that is not part of Colibri itself has a branch of its own here, with the newest
+version of it: the `.colibri` file, what it is, and its checksum. Every package is **signed** with
+Colibri's key: the installer shows "Checked by Colibri" and refuses one that was changed since.
+
+<!-- packages -->
+### Bird Office
+
+| Package | Version | What it is | Size |
+|---|---|---|---|
+| [CountBird](../../tree/package/countbird) | 2.4 | Spreadsheets made simple: formulas with SUM, AVERAGE, IF and more, formats, sorting, undo and redo - saves as .count or .csv | 0.4 MB |
+| [PageBird](../../tree/package/pagebird) | 2.7 | Write letters, homework and reports on real A4 pages: bold, italic, underline, fonts, sizes, colours, headings, lists, alignment, undo and redo | 0.3 MB |
+| [PowerBird](../../tree/package/powerbird) | 2.8 | Make presentations like the real thing: slides, text, shapes and pictures, 7 designs, 14 transitions, animations and a Designer - and show them full screen | 0.4 MB |
+
+### Tools
+
+| Package | Version | What it is | Size |
+|---|---|---|---|
+| [SSH](../../tree/package/ssh) | 1.0 | Work on other computers: save them by name, sign in with one click, several at once, and copy files in both directions | 0.2 MB |
+| [Streamer](../../tree/package/streamer) | 1.0 | Shows this PC's screen on your Mac, live and encrypted | 0.2 MB |
+
+### Runtimes
+
+| Package | Version | What it is | Size |
+|---|---|---|---|
+| [Java](../../tree/package/java) | 21.0.13 | Java 21 for programs written in Java | 158.2 MB |
+| [Linux Base](../../tree/package/linux) | 1.1 | What Linux programs need to start: musl 1.2.5 (Java uses it) and glibc 2.41 from Debian (most Linux programs and graphics drivers use it) | 4.7 MB |
+| [Python](../../tree/package/python) | 3.13.18-2 | Python 3.13 for scripts and programs written in Python: python3 and python in the Terminal | 47.4 MB |
+
+### Tests
+
+| Package | Version | What it is | Size |
+|---|---|---|---|
+| [Crash Test](../../tree/package/crashtest) | 1.2 | Crashes Colibri on purpose -- to check the crash screen (kernel panic via sudo) and program isolation | 0.1 MB |
+| [Test Virus](../../tree/package/testvirus) | 1.2 | A HARMLESS test specimen (EICAR-style) to try out a defender -- signatures, spreading, mass writing, break-in and persistence attempts | 0.1 MB |
+<!-- /packages -->
 
 If a PC restarts again and again while Colibri starts, put an empty file
 `COLIBRI/SYSTEM/onecore.txt` on the stick: Colibri then uses one processor core only. The log

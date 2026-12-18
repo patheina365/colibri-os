@@ -229,14 +229,19 @@ static int wf_status_text(char *out, int max) {
     n = text_add(out, max, n, "  card %s, MAC %02x:%02x:%02x:%02x:%02x:%02x\n", s.card, s.mac[0], s.mac[1], s.mac[2], s.mac[3], s.mac[4], s.mac[5]);
     return n;
 }
+/* strongest first */
+static void wf_sort(WfNetwork *list, int k) {
+    int i, j;
+    for (i = 1; i < k; i++)
+        for (j = i; j > 0 && list[j].signal > list[j - 1].signal; j--) { WfNetwork t = list[j]; list[j] = list[j - 1]; list[j - 1] = t; }
+}
 static int wf_list_text(char *out, int max) {
     static WfNetwork list[48];
-    int k, n = 0, i, j;
+    int k, n = 0, i;
     if (!wf_ready) return text_add(out, max, 0, "The WiFi is off. \"wifi scan\" switches it on.\n");
     k = wf_do(3, 0, list, 48);
     if (k <= 0) return 0;
-    for (i = 1; i < k; i++)                                  /* strongest first */
-        for (j = i; j > 0 && list[j].signal > list[j - 1].signal; j--) { WfNetwork t = list[j]; list[j] = list[j - 1]; list[j - 1] = t; }
+    wf_sort(list, k);
     for (i = 0; i < k; i++)
         n = text_add(out, max, n, "%3d%%  %-32s  %s  channel %d\n", list[i].signal, list[i].ssid,
                      list[i].secure == 0 ? "open    " : list[i].secure == 1 ? "password" : "WPA3/other", list[i].channel);
@@ -244,6 +249,130 @@ static int wf_list_text(char *out, int max) {
 }
 
 static void wf_crash_test(void) { (void)*(volatile u32 *)0x14; }      /* reads address 0x14, like the real crash */
+
+/* SYS_WIFI 1: switch the card on and look for networks (or join the saved one). -> text length */
+static int wf_scan_text(char *text, int size) {
+    int n = 0, was_off = wf_user_off;
+    wf_user_off = 0;
+    if (!wf_start(text, size, &n)) {
+        char name[33], pw[64];
+        WfStatus st;
+        wf_do(6, 0, &st, 0);
+        if (st.state < 3 && !net_cable_up() && wf_saved(name, pw) && (was_off || !wf_connected)) {
+            /* switched on again: join the known network by itself (the search happens on the way) */
+            klog("WiFi: switched on -- joining the saved network \"%s\"", name);
+            if (!wf_do(4, name, pw, 0)) n = text_add(text, size, n, "Joining \"%s\" ...\n", name);
+            else if (wf_do(2, 0, 0, 0)) n = text_add(text, size, n, "The card did not start looking.\n");
+        } else if (wf_do(2, 0, 0, 0)) n = text_add(text, size, n, "The card did not start looking.\n%s%s",
+                                                    wf_said[0] ? "The driver said:\n" : "", wf_said);
+        memset(pw, 0, sizeof(pw));
+    }
+    return n;
+}
+
+/* SYS_WIFI 3: connect (ubuf: "name\npassword"). -> text length, -C_EINVAL without a name */
+static int wf_connect_text(const char *ubuf, int max, char *text, int size) {
+    char in[200], *pw;
+    int n = 0, k = max < (int)sizeof(in) - 1 ? max : (int)sizeof(in) - 1;
+    memcpy(in, ubuf, k);
+    in[k] = 0;
+    for (pw = in; *pw && *pw != '\n'; pw++) {}
+    if (*pw) *pw++ = 0;
+    if (!in[0]) return -C_EINVAL;
+    if (!wf_start(text, size, &n)) {
+        int r = wf_do(4, in, pw, 0);
+        if (!r) {
+            int i;
+            for (i = 0; in[i] && i < 32; i++) wf_pend_name[i] = in[i];
+            wf_pend_name[i] = 0;
+            for (i = 0; pw[i] && i < 63; i++) wf_pend_pw[i] = pw[i];
+            wf_pend_pw[i] = 0;
+            wf_user_off = 0;
+        }
+        n = text_add(text, size, n, r == -2 ? "A WiFi password has 8 to 63 characters.\n" :
+                     r ? "Could not start connecting.\n" : "Connecting to \"%s\" ...\n", in);
+        if (r && r != -2 && wf_said[0]) n = text_add(text, size, n, "The driver said:\n%s", wf_said);
+    }
+    memset(in, 0, sizeof(in));
+    return n;
+}
+
+/* SYS_WIFI 5: test without a card: load the driver, ask it about a made-up card. -> text length */
+static int wf_driver_test(char *text, int size) {
+    static char report[1024];
+    WfCard fake;
+    void *entry;
+    const char *err = 0;
+    int n = 0;
+    if (!wf_mod) {
+        err = module_load("/drivers/wifi/wifi.mod", "WiFi", &entry);
+        if (!err && !(wf_stack = (u8 *)pages_alloc(WF_STACK_PAGES))) err = "not enough memory";
+        if (!err && !(wf_mod = ((WfModEntry)entry)(&wf_colibri))) err = "wrong version";
+    }
+    if (err) n = text_add(text, size, n, "WiFi driver test: %s.\n", err);
+    else if (wf_ready) n = text_add(text, size, n, "WiFi driver test: the real card is in use.\n");
+    else {
+        memset(&fake, 0, sizeof(fake));
+        fake.vendor = PCI_VENDOR_INTEL; fake.device = 0xFFFF;
+        report[0] = 0;
+        int r = wf_do(0, &fake, report, sizeof(report));
+        n = text_add(text, size, n, "WiFi driver test: module loaded and answering (%d):\n%s", r, report);
+    }
+    return n;
+}
+
+/* SYS_WIFI 7: status for menus (CWifiStatus) */
+static int wf_menu_status(char *ubuf, int max) {
+    CWifiStatus st;
+    char pw[64];
+    if (max < (int)sizeof(st)) return -C_EINVAL;
+    memset(&st, 0, sizeof(st));
+    wf_find();
+    st.card = wf_found != 1 ? 0 : wf_failed ? 3 : wf_ready ? 2 : 1;
+    if (wf_failed && wf_why) for (int i = 0; wf_why[i] && i < 95; i++) st.why[i] = wf_why[i];
+    if (wf_ready) {
+        WfStatus s;
+        wf_do(6, 0, &s, 0);
+        st.state = s.state; st.signal = s.signal;
+        memcpy(st.ssid, s.ssid, 33);
+    }
+    st.off = wf_user_off;
+    wf_saved(st.saved, pw);
+    memset(pw, 0, sizeof(pw));
+    memcpy(ubuf, &st, sizeof(st));
+    return sizeof(st);
+}
+
+/* SYS_WIFI 8: networks for menus (CWifiNet[]), strongest first */
+static int wf_menu_networks(char *ubuf, int max) {
+    static WfNetwork list[48];
+    int k, i, cap = max / (int)sizeof(CWifiNet);
+    if (!wf_ready) return 0;
+    k = wf_do(3, 0, list, 48);
+    if (k <= 0) return 0;
+    wf_sort(list, k);
+    if (k > cap) k = cap;
+    for (i = 0; i < k; i++) {
+        CWifiNet c;
+        memset(&c, 0, sizeof(c));
+        memcpy(c.ssid, list[i].ssid, 33);
+        c.secure = (unsigned char)list[i].secure;
+        c.signal = (unsigned char)(list[i].signal < 0 ? 0 : list[i].signal > 100 ? 100 : list[i].signal);
+        c.channel = list[i].channel;
+        memcpy(ubuf + i * sizeof(CWifiNet), &c, sizeof(c));
+    }
+    return k;
+}
+
+/* SYS_WIFI 6: test the safety net, a crash on the driver's stack. -> text length */
+static int wf_safety_test(char *text, int size) {
+    static u8 *test_stack;
+    static ModuleRun test;
+    if (!test_stack) test_stack = (u8 *)pages_alloc(4);
+    if (test_stack && module_run(&test, wf_crash_test, test_stack, 4) < 0)
+        return text_add(text, size, 0, "Safety net works: caught \"%s\", Colibri keeps running.\n", test.fault);
+    return text_add(text, size, 0, "Safety net test: nothing was caught.\n");
+}
 
 /* (what, buf, max): 0 status, 1 scan (switches the card on), 2 list of networks,
    3 connect (buf in: "name\npassword"), 4 disconnect. Text back in buf. */
@@ -253,108 +382,19 @@ int wifi_syscall(int what, char *ubuf, int max) {
     text[0] = 0;
     wf_said_n = 0; wf_said[0] = 0;
     if (what == 0) n = wf_status_text(text, sizeof(text));
-    else if (what == 1) {
-        int was_off = wf_user_off;
-        wf_user_off = 0;
-        if (!wf_start(text, sizeof(text), &n)) {
-            char name[33], pw[64];
-            WfStatus st;
-            wf_do(6, 0, &st, 0);
-            if (st.state < 3 && !net_cable_up() && wf_saved(name, pw) && (was_off || !wf_connected)) {
-                /* switched on again: join the known network by itself (the search happens on the way) */
-                klog("WiFi: switched on -- joining the saved network \"%s\"", name);
-                if (!wf_do(4, name, pw, 0)) n = text_add(text, sizeof(text), n, "Joining \"%s\" ...\n", name);
-                else if (wf_do(2, 0, 0, 0)) n = text_add(text, sizeof(text), n, "The card did not start looking.\n");
-            } else if (wf_do(2, 0, 0, 0)) n = text_add(text, sizeof(text), n, "The card did not start looking.\n%s%s",
-                                                        wf_said[0] ? "The driver said:\n" : "", wf_said);
-            memset(pw, 0, sizeof(pw));
-        }
-    } else if (what == 2) n = wf_list_text(text, sizeof(text));
+    else if (what == 1) n = wf_scan_text(text, sizeof(text));
+    else if (what == 2) n = wf_list_text(text, sizeof(text));
     else if (what == 3) {
-        char in[200], *pw;
-        int k = max < (int)sizeof(in) - 1 ? max : (int)sizeof(in) - 1;
-        memcpy(in, ubuf, k);
-        in[k] = 0;
-        for (pw = in; *pw && *pw != '\n'; pw++) {}
-        if (*pw) *pw++ = 0;
-        if (!in[0]) return -C_EINVAL;
-        if (!wf_start(text, sizeof(text), &n)) {
-            int r = wf_do(4, in, pw, 0);
-            if (!r) {
-                int i;
-                for (i = 0; in[i] && i < 32; i++) wf_pend_name[i] = in[i];
-                wf_pend_name[i] = 0;
-                for (i = 0; pw[i] && i < 63; i++) wf_pend_pw[i] = pw[i];
-                wf_pend_pw[i] = 0;
-                wf_user_off = 0;
-            }
-            n = text_add(text, sizeof(text), n, r == -2 ? "A WiFi password has 8 to 63 characters.\n" :
-                         r ? "Could not start connecting.\n" : "Connecting to \"%s\" ...\n", in);
-            if (r && r != -2 && wf_said[0]) n = text_add(text, sizeof(text), n, "The driver said:\n%s", wf_said);
-        }
-        memset(in, 0, sizeof(in));
+        n = wf_connect_text(ubuf, max, text, sizeof(text));
+        if (n < 0) return n;
     } else if (what == 4) {
         if (wf_ready) wf_do(5, 0, 0, 0);
         wf_user_off = 1;
         n = text_add(text, sizeof(text), n, "WiFi: disconnected.\n");
-    } else if (what == 5) {                                  /* test without a card: load the driver, ask it about a made-up card */
-        static char report[1024];
-        WfCard fake;
-        void *entry;
-        const char *err = 0;
-        if (!wf_mod) {
-            err = module_load("/drivers/wifi/wifi.mod", "WiFi", &entry);
-            if (!err && !(wf_stack = (u8 *)pages_alloc(WF_STACK_PAGES))) err = "not enough memory";
-            if (!err && !(wf_mod = ((WfModEntry)entry)(&wf_colibri))) err = "wrong version";
-        }
-        if (err) n = text_add(text, sizeof(text), n, "WiFi driver test: %s.\n", err);
-        else if (wf_ready) n = text_add(text, sizeof(text), n, "WiFi driver test: the real card is in use.\n");
-        else {
-            memset(&fake, 0, sizeof(fake));
-            fake.vendor = PCI_VENDOR_INTEL; fake.device = 0xFFFF;
-            report[0] = 0;
-            int r = wf_do(0, &fake, report, sizeof(report));
-            n = text_add(text, sizeof(text), n, "WiFi driver test: module loaded and answering (%d):\n%s", r, report);
-        }
-    } else if (what == 7) {                                  /* status for menus (CWifiStatus) */
-        CWifiStatus st;
-        char pw[64];
-        if (max < (int)sizeof(st)) return -C_EINVAL;
-        memset(&st, 0, sizeof(st));
-        wf_find();
-        st.card = wf_found != 1 ? 0 : wf_failed ? 3 : wf_ready ? 2 : 1;
-        if (wf_failed && wf_why) for (int i = 0; wf_why[i] && i < 95; i++) st.why[i] = wf_why[i];
-        if (wf_ready) {
-            WfStatus s;
-            wf_do(6, 0, &s, 0);
-            st.state = s.state; st.signal = s.signal;
-            memcpy(st.ssid, s.ssid, 33);
-        }
-        st.off = wf_user_off;
-        wf_saved(st.saved, pw);
-        memset(pw, 0, sizeof(pw));
-        memcpy(ubuf, &st, sizeof(st));
-        return sizeof(st);
-    } else if (what == 8) {                                  /* networks for menus (CWifiNet[]), strongest first */
-        static WfNetwork list[48];
-        int k, i, j, cap = max / (int)sizeof(CWifiNet);
-        if (!wf_ready) return 0;
-        k = wf_do(3, 0, list, 48);
-        if (k <= 0) return 0;
-        for (i = 1; i < k; i++)
-            for (j = i; j > 0 && list[j].signal > list[j - 1].signal; j--) { WfNetwork t = list[j]; list[j] = list[j - 1]; list[j - 1] = t; }
-        if (k > cap) k = cap;
-        for (i = 0; i < k; i++) {
-            CWifiNet c;
-            memset(&c, 0, sizeof(c));
-            memcpy(c.ssid, list[i].ssid, 33);
-            c.secure = (unsigned char)list[i].secure;
-            c.signal = (unsigned char)(list[i].signal < 0 ? 0 : list[i].signal > 100 ? 100 : list[i].signal);
-            c.channel = list[i].channel;
-            memcpy(ubuf + i * sizeof(CWifiNet), &c, sizeof(c));
-        }
-        return k;
-    } else if (what == 9) {                                  /* forget the saved network */
+    } else if (what == 5) n = wf_driver_test(text, sizeof(text));
+    else if (what == 7) return wf_menu_status(ubuf, max);
+    else if (what == 8) return wf_menu_networks(ubuf, max);
+    else if (what == 9) {                                  /* forget the saved network */
         Node *f = node_find(WF_SAVED);
         if (f) node_delete(f);
         n = text_add(text, sizeof(text), n, "WiFi: the saved network is forgotten.\n");
@@ -364,14 +404,8 @@ int wifi_syscall(int what, char *ubuf, int max) {
         if (!wf_ready) n = text_add(text, sizeof(text), n, "The WiFi is off.\n");
         else { wf_do(8, 0, d, sizeof(d)); n = text_add(text, sizeof(text), n, "%s", d); }
         n = net_debug_text(text, sizeof(text), n);
-    } else if (what == 6) {                                  /* test the safety net: a crash on the driver's stack */
-        static u8 *test_stack;
-        static ModuleRun test;
-        if (!test_stack) test_stack = (u8 *)pages_alloc(4);
-        if (test_stack && module_run(&test, wf_crash_test, test_stack, 4) < 0)
-            n = text_add(text, sizeof(text), n, "Safety net works: caught \"%s\", Colibri keeps running.\n", test.fault);
-        else n = text_add(text, sizeof(text), n, "Safety net test: nothing was caught.\n");
-    } else return -C_EINVAL;
+    } else if (what == 6) n = wf_safety_test(text, sizeof(text));
+    else return -C_EINVAL;
     if (wf_failed && wf_why == wf_run.fault && what != 6 && what != 0)
         n = text_add(text, sizeof(text), n, "The WiFi driver crashed: %s.\nColibri keeps running. Please take a photo of this. Restart Colibri to try again.\n", wf_run.fault);
     if (n >= max) n = max - 1;

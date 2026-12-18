@@ -1,7 +1,9 @@
 /* Colibri OS SDK -- packing and unpacking: DEFLATE both ways (with the zlib and gzip wrappers when unpacking:
    web pages, ZIPs, PNG in the file reader) and saving PNG files. Packing finds what was there before (up to
    32 KB back) and writes it with the fixed codes of the standard (RFC 1951): simple, fast, and small enough for
-   pictures of a screen. */
+   pictures of a screen. What does not get smaller (noise) is stored as it is.
+   Unpacking forgives: a cut or damaged end gives what could be read, and the check sum of zlib and gzip is
+   not compared, because PDFs and web pages often have such ends. c_inflate_most is strict. */
 #include <colibri.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,6 +66,19 @@ unsigned char *c_deflate_zlib(const unsigned char *in, size_t len, size_t *out_l
     }
     symbol(&o, 256);
     if (o.count) put(&o, 0, 8 - o.count);
+    if (o.n - 2 > len + 5 * (len / 65535 + 1)) {            /* packing made it bigger (noise): stored as it is */
+        size_t at = 0;
+        o.n = 2;
+        do {
+            size_t n = len - at < 65535 ? len - at : 65535;
+            o.b[o.n++] = at + n == len;                     /* "the last block", kind 0 (stored) */
+            o.b[o.n++] = (unsigned char)n; o.b[o.n++] = (unsigned char)(n >> 8);
+            o.b[o.n++] = (unsigned char)~n; o.b[o.n++] = (unsigned char)(~n >> 8);
+            memcpy(o.b + o.n, in + at, n);
+            o.n += n;
+            at += n;
+        } while (at < len);
+    }
     for (i = 0; i < len; ) { size_t n = len - i < 5552 ? len - i : 5552; while (n--) { a += in[i++]; b += a; } a %= 65521; b %= 65521; }
     o.b[o.n++] = (unsigned char)(b >> 8); o.b[o.n++] = (unsigned char)b; o.b[o.n++] = (unsigned char)(a >> 8); o.b[o.n++] = (unsigned char)a;
     free(last); free(before);

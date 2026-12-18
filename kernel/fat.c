@@ -657,8 +657,13 @@ static int node_path(Node *n, char *out, int max) {
     return len + format(out + len, max - len, "/%s", n->name);
 }
 
+/* /tmp lives in memory only: never saved, empty at every start (Linux programs put their scratch there) */
+static int in_tmp(Node *n) {
+    while (n && n->parent && n->parent->parent) n = n->parent;
+    return n && n->parent && !strcmp(n->name, "tmp");
+}
 void fat_changed(Node *n) {
-    if (!fat_on) return;
+    if (!fat_on || in_tmp(n)) return;
     n->dirty = 1;
     changes = 1;
     last_change = time_ms();
@@ -673,7 +678,7 @@ void fat_deleted(Node *n) {
     char p[160];
     u64 f;
     int len;
-    if (!fat_on) return;
+    if (!fat_on || in_tmp(n)) return;
     node_path(n, p, sizeof(p));
     len = (int)strlen(p);
     f = irq_save();

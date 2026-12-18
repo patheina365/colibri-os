@@ -298,7 +298,7 @@ void c_picture_free(CPicture *p);
 void c_picture_draw(CWindow *win, const CPicture *p, int x, int y, int w, int h);   /* points; from 4 times its size on one sees its pixels */
 uint32_t *c_image_turned(uint32_t *px, int *w, int *h, int quarters);               /* to the right; frees px; 0 = no memory */
 unsigned char *c_inflate_most(const unsigned char *in, size_t len, size_t *out_len, size_t most);   /* raw deflate, all or nothing: more than most bytes = 0 */
-unsigned char *c_inflate_raw(const unsigned char *in, size_t len, size_t *out_len);    /* malloc'd, 0 = broken */
+unsigned char *c_inflate_raw(const unsigned char *in, size_t len, size_t *out_len);    /* malloc'd, 0 = broken; forgiving: a cut end gives what could be read */
 unsigned char *c_inflate_zlib(const unsigned char *in, size_t len, size_t *out_len);
 unsigned char *c_inflate_gzip(const unsigned char *in, size_t len, size_t *out_len);
 unsigned char *c_deflate_zlib(const unsigned char *in, size_t len, size_t *out_len);    /* packs (for PNG, zip ...); malloc'd */
@@ -796,7 +796,7 @@ int c_load_wallpaper(uint32_t *out, int w, int h);
    (sidebars), c_draw_glyph: the drawing alone in a colour of your choice */
 enum { C_SYM_NONE, C_SYM_INFO, C_SYM_APPEARANCE, C_SYM_APPS, C_SYM_KEYBOARD, C_SYM_FOLDER,
        C_SYM_DESKTOP, C_SYM_DOCUMENTS, C_SYM_SYSTEM, C_SYM_COMPUTER, C_SYM_FONTS, C_SYM_DOWNLOADS, C_SYM_NETWORK, C_SYM_USERS, C_SYM_GLOBE,
-       C_SYM_GEAR, C_SYM_BATTERY, C_SYM_REMOTE };
+       C_SYM_GEAR, C_SYM_BATTERY, C_SYM_REMOTE, C_SYM_LOCK, C_SYM_SHIELD };
 /* The WiFi fan (like on the Mac) in a box of s x s points: level 0..3 = how
    many arcs are bright (the point at the bottom is always bright), the rest
    in "off". level < 0 = everything in "off" (not connected). */
@@ -811,7 +811,9 @@ enum { C_ICON_TILE = 1,     /* white on a tile of the colour (= c_draw_symbol) *
 void c_draw_icon(CWindow *win, int x, int y, int size, int symbol, int style, CColor color);
 
 typedef struct { const char *label; int symbol; CColor color; } CSidebarItem;
-/* Sidebar on the left (full height). Returns the index of a clicked item, else -1. */
+/* Sidebar on the left (full height). Returns the index of a clicked item, else -1.
+   An item without symbol and colour, {"NETWORK", 0, 0}, is a heading over the items after it (not
+   clickable); with headings the rows are a little closer, so that more fit (Settings). */
 int c_sidebar(CWindow *win, CUi *ui, const char *heading, const CSidebarItem *items, int count, int selected);
 /* Toolbar from x to the right edge: title on the left. Returns the y where content starts. */
 int c_toolbar(CWindow *win, int x, const char *title);
@@ -940,6 +942,19 @@ int c_ends_with(const char *s, const char *end);        /* 1 = s ends with end (
 /* The program in an app folder, e.g. "/apps/powerbird" -> "/apps/powerbird/PowerBird.app"
    (older apps: ".../program"). 1 = found */
 int c_app_program(const char *folder, char *out, int max);
+/* Privacy: programs without network. The kernel keeps to the list: they get no connection, no name, no ping.
+   One program or folder a line ("/apps/browser", "/system/runtimes/python"); changing it needs sudo. */
+#define C_NO_NETWORK_FILE "/system/privacy/no-network.txt"
+int c_net_blocked_list(char list[][128], int max);      /* -> how many */
+int c_net_blocked(const char *path);                    /* 1 = that program gets no network */
+int c_net_block(const char *path, int block);           /* 0 = done, -C_EPERM = sudo first */
+int c_program_place(const char *name, char *out, int max);   /* "browser" -> "/apps/browser", "python" -> "/system/runtimes/python"; 1 = found */
+/* Packages (.colibri): signed by Colibri? content gets how many bytes are the package itself (without the signature) */
+enum { C_SIGNED_CHANGED = -1,   /* signed, but changed since: never install it */
+       C_SIGNED_NONE = 0,       /* not signed: from someone else, or built by hand */
+       C_SIGNED_COLIBRI = 1 };  /* signed with Colibri's key */
+int c_package_signed(const void *data, size_t n, size_t *content);
+const char *c_package_key(void);                /* Colibri's public key for packages, as hex (Settings > Security) */
 int c_app_version(const char *app, char *out, int max);     /* "powerbird" -> "2.7" (as installed); 0 = part of Colibri, no version of its own */
 long long c_folder_size(const char *path);                  /* bytes in it, with everything inside */
 /* the accent colours to choose from (Settings, "accent"); the colour itself: c_setting(SET_ACCENT) */

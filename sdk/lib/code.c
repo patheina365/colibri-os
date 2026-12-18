@@ -148,155 +148,242 @@ static int string_end(const char *s, int n, int i, char q) {            /* i: be
     return i < n ? i + 1 : n;
 }
 
+/* One line of plain code, piece by piece: each helper looks at the place i and says 1 when the piece there was its own
+   (then i is behind it and kind says what it is) */
+typedef struct {
+    const CCodeLang *l;
+    const char *s;
+    int n;
+    unsigned char *kind;
+    int i, open, depth, first, named;
+} Scan;
+
+/* inside a comment over several lines (comments in comments: depth) */
+static void in_comment(Scan *x) {
+    const CCodeLang *l = x->l;
+    int from = x->i;
+    while (x->i < x->n) {
+        if (starts(x->s, x->n, x->i, l->close)) {
+            x->i += (int)strlen(l->close);
+            if (x->depth) { x->depth--; continue; }
+            x->open = IN_NOTHING;
+            break;
+        }
+        if ((l->how & NESTED) && starts(x->s, x->n, x->i, l->open)) { if (x->depth < 255) x->depth++; x->i += (int)strlen(l->open); continue; }
+        x->i++;
+    }
+    mark(x->kind, from, x->i, C_CODE_COMMENT);
+}
+
+/* inside a string over several lines */
+static void in_long(Scan *x) {
+    const char *end = x->l->longs[x->open - IN_LONG0];
+    int from = x->i;
+    while (x->i < x->n && !starts(x->s, x->n, x->i, end)) x->i += x->s[x->i] == '\\' && x->i + 1 < x->n ? 2 : 1;
+    if (x->i < x->n) { x->i += (int)strlen(end); x->open = IN_NOTHING; }
+    mark(x->kind, from, x->i, C_CODE_STRING);
+}
+
+/* a comment up to the end of the line: 1 = the line is done */
+static int line_comment(Scan *x, unsigned char c) {
+    const CCodeLang *l = x->l;
+    const char *s = x->s;
+    int i = x->i;
+    if (starts_word(l, s, x->n, i, l->line1) || starts_word(l, s, x->n, i, l->line2)) {
+        int word = !(l->how & WORD_HASH) || !i || isspace((unsigned char)s[i - 1]);
+        if ((l->how & STYLE) && i && s[i - 1] == ':') word = 0;                 /* url(http://...) */
+        if (word && !((l->how & PREPROC) && c == '#')) { mark(x->kind, i, x->n, C_CODE_COMMENT); return 1; }
+    }
+    return 0;
+}
+
+/* #include, #define ... at the start of a line */
+static int preproc(Scan *x, unsigned char c) {
+    const char *s = x->s;
+    int n = x->n, from = x->i, i = x->i;
+    if (!((x->l->how & PREPROC) && c == '#' && x->first)) return 0;
+    i++;
+    while (i < n && s[i] == ' ') i++;
+    while (i < n && isalpha((unsigned char)s[i])) i++;
+    mark(x->kind, from, i, C_CODE_PREPROC);
+    if (i - from > 7 && !memcmp(s + i - 7, "include", 7)) {                    /* <stdio.h> */
+        while (i < n && s[i] == ' ') i++;
+        if (i < n && s[i] == '<') { from = i; while (i < n && s[i] != '>') i++; if (i < n) i++; mark(x->kind, from, i, C_CODE_STRING); }
+    }
+    x->i = i;
+    x->first = 0;
+    return 1;
+}
+
+/* [section] at the start of a line */
+static int section(Scan *x, unsigned char c) {
+    if (!((x->l->how & SECTIONS) && c == '[' && x->first)) return 0;
+    mark(x->kind, x->i, x->n, C_CODE_TYPE);
+    while (x->i < x->n && x->s[x->i] != ']') x->i++;
+    mark(x->kind, x->i + 1, x->n, 0);
+    x->i++;
+    x->first = 0;
+    return 1;
+}
+
+/* the start of a string over several lines (""" ...) */
+static int long_start(Scan *x) {
+    int k, len;
+    for (k = 0; k < 2; k++) if (starts(x->s, x->n, x->i, x->l->longs[k])) break;
+    if (k == 2) return 0;
+    len = (int)strlen(x->l->longs[k]);
+    mark(x->kind, x->i, x->i + len, C_CODE_STRING);
+    x->i += len;
+    x->open = IN_LONG0 + k;
+    x->first = 0;
+    return 1;
+}
+
+/* "a string" (a key, when ":" or "=" follows) */
+static int quoted(Scan *x, unsigned char c) {
+    int j, from = x->i;
+    if (!(c && strchr(x->l->quotes, c))) return 0;
+    x->i = string_end(x->s, x->n, x->i + 1, (char)c);
+    for (j = x->i; j < x->n && isspace((unsigned char)x->s[j]); j++) ;
+    mark(x->kind, from, x->i, (x->l->how & KEYS) && j < x->n && (x->s[j] == ':' || x->s[j] == '=') ? C_CODE_KEY : C_CODE_STRING);
+    x->first = 0;
+    return 1;
+}
+
+/* 'a' a letter, 'name a name (Rust) */
+static int tick(Scan *x, unsigned char c) {
+    const char *s = x->s;
+    int n = x->n, from = x->i;
+    if (!((x->l->how & TICK) && c == '\'')) return 0;
+    if (x->i + 2 < n && (s[x->i + 1] == '\\' || s[x->i + 2] == '\'')) { x->i = string_end(s, n, x->i + 1, '\''); mark(x->kind, from, x->i, C_CODE_STRING); }
+    else { x->i++; while (x->i < n && in_name(x->l, (unsigned char)s[x->i])) x->i++; mark(x->kind, from, x->i, C_CODE_PREPROC); }
+    return 1;
+}
+
+/* @decorator */
+static int at_name(Scan *x, unsigned char c) {
+    int from = x->i;
+    if (!((x->l->how & AT) && c == '@')) return 0;
+    x->i++;
+    while (x->i < x->n && (in_name(x->l, (unsigned char)x->s[x->i]) || x->s[x->i] == '.')) x->i++;
+    mark(x->kind, from, x->i, C_CODE_PREPROC);
+    x->first = 0;
+    return 1;
+}
+
+/* \command (LaTeX) */
+static int backslash(Scan *x, unsigned char c) {
+    int from = x->i;
+    if (!((x->l->how & BACKSLASH) && c == '\\')) return 0;
+    x->i++;
+    if (x->i < x->n && !isalpha((unsigned char)x->s[x->i])) x->i++;
+    else while (x->i < x->n && isalpha((unsigned char)x->s[x->i])) x->i++;
+    mark(x->kind, from, x->i, C_CODE_KEYWORD);
+    return 1;
+}
+
+/* $variable, ${name}, $(command) */
+static int dollar(Scan *x, unsigned char c) {
+    const char *s = x->s;
+    int n = x->n, from = x->i, i = x->i;
+    char close;
+    if (!((x->l->how & DOLLAR) && c == '$' && i + 1 < n)) return 0;
+    close = s[i + 1] == '{' ? '}' : s[i + 1] == '(' ? ')' : 0;
+    i++;
+    if (close) { while (i < n && s[i] != close) i++; if (i < n) i++; }
+    else if (isalnum((unsigned char)s[i]) || s[i] == '_') while (i < n && (isalnum((unsigned char)s[i]) || s[i] == '_')) i++;
+    else i++;
+    mark(x->kind, from, i, C_CODE_VARIABLE);
+    x->i = i;
+    x->first = 0;
+    return 1;
+}
+
+/* CSS: braces, #id and .class */
+static int css(Scan *x, unsigned char c) {
+    int from = x->i;
+    if (!(x->l->how & STYLE)) return 0;
+    if (c == '{') { if (x->depth < 255) x->depth++; x->i++; return 1; }
+    if (c == '}') { if (x->depth) x->depth--; x->i++; return 1; }
+    if (c == '#') {
+        x->i++;
+        while (x->i < x->n && in_name(x->l, (unsigned char)x->s[x->i])) x->i++;
+        mark(x->kind, from, x->i, x->depth ? C_CODE_NUMBER : C_CODE_FUNCTION);
+        return 1;
+    }
+    if (c == '.' && !x->depth) { x->i++; while (x->i < x->n && in_name(x->l, (unsigned char)x->s[x->i])) x->i++; mark(x->kind, from, x->i, C_CODE_FUNCTION); return 1; }
+    return 0;
+}
+
+/* 12, 0x1F, 1.5e-3, 50% */
+static int number_at(Scan *x, unsigned char c) {
+    const char *s = x->s;
+    int n = x->n, from = x->i, i = x->i;
+    if (!(isdigit(c) || (c == '.' && i + 1 < n && isdigit((unsigned char)s[i + 1])))) return 0;
+    while (i < n && (isalnum((unsigned char)s[i]) || s[i] == '.' || s[i] == '_' || ((s[i] == '+' || s[i] == '-') && (s[i - 1] | 32) == 'e' && !(from + 1 < n && (s[from + 1] | 32) == 'x')))) i++;
+    if (i < n && s[i] == '%') i++;
+    mark(x->kind, from, i, C_CODE_NUMBER);
+    x->i = i;
+    x->first = 0;
+    return 1;
+}
+
+static int brace_after(const char *s, int j, int n) { return memchr(s + j, '{', (size_t)(n - j)) != 0; }   /* CSS: a:hover { is no key */
+static int key_lead(unsigned char c) { return c == '-' || c == '{' || c == ','; }
+
+/* a name: a key, a word of the language, a type, a function ... */
+static int name_at(Scan *x, unsigned char c) {
+    const CCodeLang *l = x->l;
+    const char *s = x->s;
+    int n = x->n, from = x->i, i = x->i, len, j;
+    if (!(in_name(l, c) && c != '-' && c != ' ')) return 0;
+    while (i < n && in_name(l, (unsigned char)s[i])) i++;
+    if ((l->how & KEYS) && x->first) {                                         /* the key, up to ":" or "=" */
+        for (j = i; j < n && isspace((unsigned char)s[j]); j++) ;
+        if (j < n && (s[j] == ':' || s[j] == '=' || ((l->how & DOLLAR) && (s[j] == '+' || s[j] == '?')))) { mark(x->kind, from, i, C_CODE_KEY); x->i = i; x->first = 0; return 1; }
+    }
+    while (i > from && strchr("- ./", s[i - 1])) i--;                        /* not part of the name at its end */
+    if (i == from) { x->i = i + 1; return 1; }
+    x->i = i;
+    len = i - from;
+    for (j = i; j < n && isspace((unsigned char)s[j]); j++) ;
+    if (in_list(l->words, s + from, len, l->how & CASELESS)) {
+        mark(x->kind, from, i, C_CODE_KEYWORD);
+        x->named = (len == 3 && (!memcmp(s + from, "def", 3) || !memcmp(s + from, "fun", 3))) || (len == 5 && !memcmp(s + from, "class", 5)) ||
+                   (len == 2 && !memcmp(s + from, "fn", 2)) || (len == 4 && !memcmp(s + from, "func", 4)) || (len == 8 && !memcmp(s + from, "function", 8));
+        x->first = 0;
+        return 1;
+    }
+    if (in_list(l->types, s + from, len, l->how & CASELESS)) mark(x->kind, from, i, C_CODE_TYPE);
+    else if ((l->how & STYLE) && x->depth && j < n && s[j] == ':' && !brace_after(s, j, n)) mark(x->kind, from, i, C_CODE_KEY);
+    else if ((l->how & STYLE) && !x->depth) mark(x->kind, from, i, C_CODE_TAG);
+    else if (x->named || (j < n && s[j] == '(')) mark(x->kind, from, i, C_CODE_FUNCTION);
+    else if ((l->how & CAPITAL) && isupper((unsigned char)s[from])) mark(x->kind, from, i, C_CODE_TYPE);
+    x->named = x->first = 0;
+    return 1;
+}
+
 static int plain_line(const CCodeLang *l, int state, const char *s, int n, unsigned char *kind) {
-    int open = OPEN(state), depth = DEPTH(state), i = 0, first = 1, named = 0;
+    Scan x = {l, s, n, kind, 0, OPEN(state), DEPTH(state), 1, 0};
     if (l->how & LINES) {
         int k = !n ? 0 : s[0] == '+' ? C_CODE_STRING : s[0] == '-' ? C_CODE_TAG : s[0] == '@' ? C_CODE_KEYWORD : strchr(" \\", s[0]) ? 0 : C_CODE_COMMENT;
         mark(kind, 0, n, k);
         return 0;
     }
-    while (i < n) {
-        unsigned char c = (unsigned char)s[i];
-        int from = i;
-        if (open == IN_COMMENT) {
-            while (i < n) {
-                if (starts(s, n, i, l->close)) {
-                    i += (int)strlen(l->close);
-                    if (depth) { depth--; continue; }
-                    open = IN_NOTHING;
-                    break;
-                }
-                if ((l->how & NESTED) && starts(s, n, i, l->open)) { if (depth < 255) depth++; i += (int)strlen(l->open); continue; }
-                i++;
-            }
-            mark(kind, from, i, C_CODE_COMMENT);
-            continue;
-        }
-        if (open == IN_LONG0 || open == IN_LONG1) {
-            const char *end = l->longs[open - IN_LONG0];
-            while (i < n && !starts(s, n, i, end)) i += s[i] == '\\' && i + 1 < n ? 2 : 1;
-            if (i < n) { i += (int)strlen(end); open = IN_NOTHING; }
-            mark(kind, from, i, C_CODE_STRING);
-            continue;
-        }
-        if (isspace(c)) { i++; continue; }
-        if (starts(s, n, i, l->open)) { open = IN_COMMENT; if (!(l->how & STYLE)) depth = 0; mark(kind, i, i + (int)strlen(l->open), C_CODE_COMMENT); i += (int)strlen(l->open); continue; }
-        if (starts_word(l, s, n, i, l->line1) || starts_word(l, s, n, i, l->line2)) {
-            int word = !(l->how & WORD_HASH) || !i || isspace((unsigned char)s[i - 1]);
-            if ((l->how & STYLE) && i && s[i - 1] == ':') word = 0;                 /* url(http://...) */
-            if (word && !((l->how & PREPROC) && c == '#')) { mark(kind, i, n, C_CODE_COMMENT); return STATE(open, depth, 0); }
-        }
-        if ((l->how & PREPROC) && c == '#' && first) {
-            i++;
-            while (i < n && s[i] == ' ') i++;
-            while (i < n && isalpha((unsigned char)s[i])) i++;
-            mark(kind, from, i, C_CODE_PREPROC);
-            if (i - from > 7 && !memcmp(s + i - 7, "include", 7)) {                    /* <stdio.h> */
-                while (i < n && s[i] == ' ') i++;
-                if (i < n && s[i] == '<') { from = i; while (i < n && s[i] != '>') i++; if (i < n) i++; mark(kind, from, i, C_CODE_STRING); }
-            }
-            first = 0;
-            continue;
-        }
-        if ((l->how & SECTIONS) && c == '[' && first) { mark(kind, i, n, C_CODE_TYPE); while (i < n && s[i] != ']') i++; mark(kind, i + 1, n, 0); i++; first = 0; continue; }
-        {
-            int k;
-            for (k = 0; k < 2; k++) if (starts(s, n, i, l->longs[k])) break;
-            if (k < 2) {
-                int len = (int)strlen(l->longs[k]);
-                mark(kind, i, i + len, C_CODE_STRING);
-                i += len;
-                open = IN_LONG0 + k;
-                first = 0;
-                continue;
-            }
-        }
-        if (c && strchr(l->quotes, c)) {
-            int j;
-            i = string_end(s, n, i + 1, (char)c);
-            for (j = i; j < n && isspace((unsigned char)s[j]); j++) ;
-            mark(kind, from, i, (l->how & KEYS) && j < n && (s[j] == ':' || s[j] == '=') ? C_CODE_KEY : C_CODE_STRING);
-            first = 0;
-            continue;
-        }
-        if ((l->how & TICK) && c == '\'') {                                         /* 'a' a letter, 'name a name */
-            if (i + 2 < n && (s[i + 1] == '\\' || s[i + 2] == '\'')) { i = string_end(s, n, i + 1, '\''); mark(kind, from, i, C_CODE_STRING); }
-            else { i++; while (i < n && in_name(l, (unsigned char)s[i])) i++; mark(kind, from, i, C_CODE_PREPROC); }
-            continue;
-        }
-        if ((l->how & AT) && c == '@') {
-            i++;
-            while (i < n && (in_name(l, (unsigned char)s[i]) || s[i] == '.')) i++;
-            mark(kind, from, i, C_CODE_PREPROC);
-            first = 0;
-            continue;
-        }
-        if ((l->how & BACKSLASH) && c == '\\') {
-            i++;
-            if (i < n && !isalpha((unsigned char)s[i])) i++;
-            else while (i < n && isalpha((unsigned char)s[i])) i++;
-            mark(kind, from, i, C_CODE_KEYWORD);
-            continue;
-        }
-        if ((l->how & DOLLAR) && c == '$' && i + 1 < n) {
-            char close = s[i + 1] == '{' ? '}' : s[i + 1] == '(' ? ')' : 0;
-            i++;
-            if (close) { while (i < n && s[i] != close) i++; if (i < n) i++; }
-            else if (isalnum((unsigned char)s[i]) || s[i] == '_') while (i < n && (isalnum((unsigned char)s[i]) || s[i] == '_')) i++;
-            else i++;
-            mark(kind, from, i, C_CODE_VARIABLE);
-            first = 0;
-            continue;
-        }
-        if (l->how & STYLE) {
-            if (c == '{') { if (depth < 255) depth++; i++; continue; }
-            if (c == '}') { if (depth) depth--; i++; continue; }
-            if (c == '#') {
-                i++;
-                while (i < n && in_name(l, (unsigned char)s[i])) i++;
-                mark(kind, from, i, depth ? C_CODE_NUMBER : C_CODE_FUNCTION);
-                continue;
-            }
-            if (c == '.' && !depth) { i++; while (i < n && in_name(l, (unsigned char)s[i])) i++; mark(kind, from, i, C_CODE_FUNCTION); continue; }
-        }
-        if (isdigit(c) || (c == '.' && i + 1 < n && isdigit((unsigned char)s[i + 1]))) {
-            while (i < n && (isalnum((unsigned char)s[i]) || s[i] == '.' || s[i] == '_' || ((s[i] == '+' || s[i] == '-') && (s[i - 1] | 32) == 'e' && !(from + 1 < n && (s[from + 1] | 32) == 'x')))) i++;
-            if (i < n && s[i] == '%') i++;
-            mark(kind, from, i, C_CODE_NUMBER);
-            first = 0;
-            continue;
-        }
-        if (in_name(l, c) && c != '-' && c != ' ') {
-            int len, j;
-            while (i < n && in_name(l, (unsigned char)s[i])) i++;
-            if ((l->how & KEYS) && first) {                                         /* the key, up to ":" or "=" */
-                for (j = i; j < n && isspace((unsigned char)s[j]); j++) ;
-                if (j < n && (s[j] == ':' || s[j] == '=' || ((l->how & DOLLAR) && (s[j] == '+' || s[j] == '?')))) { mark(kind, from, i, C_CODE_KEY); first = 0; continue; }
-            }
-            while (i > from && strchr("- ./", s[i - 1])) i--;                        /* not part of the name at its end */
-            if (i == from) { i++; continue; }
-            len = i - from;
-            for (j = i; j < n && isspace((unsigned char)s[j]); j++) ;
-            if (in_list(l->words, s + from, len, l->how & CASELESS)) {
-                mark(kind, from, i, C_CODE_KEYWORD);
-                named = (len == 3 && (!memcmp(s + from, "def", 3) || !memcmp(s + from, "fun", 3))) || (len == 5 && !memcmp(s + from, "class", 5)) ||
-                        (len == 2 && !memcmp(s + from, "fn", 2)) || (len == 4 && !memcmp(s + from, "func", 4)) || (len == 8 && !memcmp(s + from, "function", 8));
-                first = 0;
-                continue;
-            }
-            if (in_list(l->types, s + from, len, l->how & CASELESS)) mark(kind, from, i, C_CODE_TYPE);
-            else if ((l->how & STYLE) && depth && j < n && s[j] == ':' && !memchr(s + j, '{', (size_t)(n - j))) mark(kind, from, i, C_CODE_KEY);
-            else if ((l->how & STYLE) && !depth) mark(kind, from, i, C_CODE_TAG);
-            else if (named || (j < n && s[j] == '(')) mark(kind, from, i, C_CODE_FUNCTION);
-            else if ((l->how & CAPITAL) && isupper((unsigned char)s[from])) mark(kind, from, i, C_CODE_TYPE);
-            named = first = 0;
-            continue;
-        }
-        if ((l->how & KEYS) && first && (c == '-' || c == '{' || c == ',')) { i++; continue; }   /* "- name: value" */
-        first = 0;
-        i++;
+    while (x.i < n) {
+        unsigned char c = (unsigned char)s[x.i];
+        if (x.open == IN_COMMENT) { in_comment(&x); continue; }
+        if (x.open == IN_LONG0 || x.open == IN_LONG1) { in_long(&x); continue; }
+        if (isspace(c)) { x.i++; continue; }
+        if (starts(s, n, x.i, l->open)) { x.open = IN_COMMENT; if (!(l->how & STYLE)) x.depth = 0; mark(kind, x.i, x.i + (int)strlen(l->open), C_CODE_COMMENT); x.i += (int)strlen(l->open); continue; }
+        if (line_comment(&x, c)) return STATE(x.open, x.depth, 0);
+        if (preproc(&x, c) || section(&x, c) || long_start(&x) || quoted(&x, c) || tick(&x, c) || at_name(&x, c) || backslash(&x, c) || dollar(&x, c) ||
+            css(&x, c) || number_at(&x, c) || name_at(&x, c)) continue;
+        if ((l->how & KEYS) && x.first && key_lead(c)) { x.i++; continue; }   /* "- name: value" */
+        x.first = 0;
+        x.i++;
     }
-    return STATE(open, depth, 0);
+    return STATE(x.open, x.depth, 0);
 }
 
 /* <tag name="value">text</tag>, and in web pages the code inside <script> and <style> */

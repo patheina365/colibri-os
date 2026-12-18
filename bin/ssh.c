@@ -307,13 +307,16 @@ static void progress(long long done, long long all, uint64_t since, int end) {
     fflush(stderr);
 }
 
-/* Start cmd there ("" = a shell; term: with a terminal) and carry its bytes: from in, to out.
-   all: the size of the file that is sent or fetched (copying), else -1. -> its exit code */
-static int session(const char *cmd, int term, int in, int out, int copying, long long all) {
-    int code = 255, in_open = in >= 0, busy = 1, tilde = term ? 1 : 0, closed = 0;
-    long long done = 0;
-    uint64_t since = c_millis(), alive = since, looked = since;
-    struct winsize size = size_now();
+/* A running session: where its bytes come from and go to, how far a copy is, and the state of the line */
+typedef struct {
+    int code, in, out, in_open, busy, tilde, closed, copying;
+    long long done, all;
+    uint64_t since, alive, looked;
+    struct winsize size;
+} Session;
+
+/* Open the channel, ask for a terminal (term), start cmd ("" = a shell). 0 = running, else the exit code */
+static int session_open(const char *cmd, int term, struct winsize size) {
     SshOut o;
     so_start(&o, SSH_MSG_CHANNEL_OPEN); so_cstr(&o, "session"); so_u32(&o, 0); so_u32(&o, SSH_WINDOW); so_u32(&o, SSH_CHUNK * 2);
     ssh_send(s, &o);
@@ -340,82 +343,118 @@ static int session(const char *cmd, int term, int in, int out, int copying, long
     if (cmd[0]) so_cstr(&o, cmd);
     ssh_send(s, &o);
     if (wait_for(SSH_MSG_CHANNEL_SUCCESS, SSH_MSG_CHANNEL_FAILURE, -1, 15000) != SSH_MSG_CHANNEL_SUCCESS) return die("the server refused to start it");
+    return 0;
+}
+
+/* The message that came: bytes to write here, more room, the exit code, the end.
+   0 = go on, -1 = it did not read right (skip the rest of this round), else the exit code */
+static int session_message(Session *ss) {
+    SshIn i = si_of(s->msg + 1, s->msg_n - 1);
+    SshOut o;
+    int t = s->msg[0];
+    if (t == SSH_MSG_CHANNEL_DATA || t == SSH_MSG_CHANNEL_EXTENDED_DATA) {
+        int n, ext;
+        const uint8_t *p;
+        si_u32(&i);
+        ext = t == SSH_MSG_CHANNEL_EXTENDED_DATA ? (int)si_u32(&i) : 0;
+        p = si_string(&i, &n);
+        if (i.bad) return -1;
+        for (int k = 0; k < n; ) {
+            int w = (int)write(ext ? 2 : ss->out, p + k, (size_t)(n - k));
+            if (w <= 0) return die("could not write here (is the disk full?)");
+            k += w;
+        }
+        if (ss->copying && !ext && ss->out != 1) { ss->done += n; progress(ss->done, ss->all, ss->since, 0); }
+        my_used += (uint32_t)n;
+        send_window();
+    } else if (t == SSH_MSG_CHANNEL_WINDOW_ADJUST) { si_u32(&i); peer_window += si_u32(&i); }
+    else if (t == SSH_MSG_CHANNEL_REQUEST) {
+        char type[40];
+        int want;
+        si_u32(&i); si_text(&i, type, sizeof(type)); want = si_u8(&i);
+        if (!strcmp(type, "exit-status")) ss->code = (int)si_u32(&i);
+        if (want) { so_start(&o, SSH_MSG_CHANNEL_FAILURE); so_u32(&o, (uint32_t)ch_peer); ssh_send(s, &o); }
+    } else if (t == SSH_MSG_CHANNEL_CLOSE) {
+        so_start(&o, SSH_MSG_CHANNEL_CLOSE); so_u32(&o, (uint32_t)ch_peer); ssh_send(s, &o);
+        ss->closed = 1;
+    } else if (t == SSH_MSG_GLOBAL_REQUEST) ssh_refuse_global(s);
+    return 0;
+}
+
+/* Send what can be read from in (as much as the other side has room for). 0 = go on, else the exit code */
+static int session_send(Session *ss) {
+    SshOut o;
+    uint8_t buf[SSH_CHUNK];
+    int room = (int)(peer_window < peer_max ? peer_window : peer_max), n = (int)read(ss->in, buf, (size_t)room);
+    if (raw) for (int k = 0; k < n; k++) {      /* Enter ~ . : away, also when nothing answers any more */
+        if (ss->tilde == 2 && buf[k] == '.') { raw_off(); fprintf(stderr, "\nLeft.\n"); ssh_disconnect(s, 11, "bye"); c_tcp_close(s->h); return 255; }
+        ss->tilde = buf[k] == '\r' ? 1 : ss->tilde == 1 && buf[k] == '~' ? 2 : 0;
+    }
+    if (n > 0) {
+        ss->busy = 1;
+        so_start(&o, SSH_MSG_CHANNEL_DATA); so_u32(&o, (uint32_t)ch_peer); so_string(&o, buf, n);
+        ssh_send(s, &o);
+        peer_window -= (uint32_t)n;
+        if (ss->copying) { ss->done += n; progress(ss->done, ss->all, ss->since, 0); }
+    } else if (n == 0 || (ss->copying && n < 0)) {
+        ss->in_open = 0;
+        so_start(&o, SSH_MSG_CHANNEL_EOF); so_u32(&o, (uint32_t)ch_peer); ssh_send(s, &o);
+    }
+    return 0;
+}
+
+/* Now and then: tell a new window size, keep the line alive. 0 = go on, else the exit code */
+static int session_tick(Session *ss) {
+    SshOut o;
+    struct winsize w;
+    if (c_millis() - ss->looked <= 200) return 0;     /* the window has another size? */
+    w = size_now();
+    ss->looked = c_millis();
+    if (raw && (w.ws_col != ss->size.ws_col || w.ws_row != ss->size.ws_row)) {
+        ss->size = w;
+        so_start(&o, SSH_MSG_CHANNEL_REQUEST); so_u32(&o, (uint32_t)ch_peer); so_cstr(&o, "window-change"); so_u8(&o, 0);
+        so_u32(&o, w.ws_col); so_u32(&o, w.ws_row); so_u32(&o, 0); so_u32(&o, 0);
+        ssh_send(s, &o);
+    }
+    if (ss->looked - ss->alive > 30000) {               /* routers forget a line nobody uses */
+        ss->alive = ss->looked;
+        so_start(&o, SSH_MSG_IGNORE); so_cstr(&o, "");
+        if (ssh_send(s, &o) < 0) return die("the connection is gone");
+    }
+    return 0;
+}
+
+/* Start cmd there ("" = a shell; term: with a terminal) and carry its bytes: from in, to out.
+   all: the size of the file that is sent or fetched (copying), else -1. -> its exit code */
+static int session(const char *cmd, int term, int in, int out, int copying, long long all) {
+    Session ss;
+    int back;
+    memset(&ss, 0, sizeof(ss));
+    ss.code = 255; ss.in = in; ss.out = out; ss.in_open = in >= 0; ss.busy = 1; ss.tilde = term ? 1 : 0;
+    ss.copying = copying; ss.all = all;
+    ss.since = ss.alive = ss.looked = c_millis();
+    ss.size = size_now();
+    if ((back = session_open(cmd, term, ss.size))) return back;
     if (in == 0) fcntl(0, F_SETFL, O_NONBLOCK);
-    while (!closed) {
-        int r = ssh_read(s, busy ? 0 : 10), t;
-        busy = 0;
+    while (!ss.closed) {
+        int r = ssh_read(s, ss.busy ? 0 : 10);
+        ss.busy = 0;
         if (r < 0) return die(s->err[0] ? s->err : "the connection is gone");
         if (r > 0) {
-            SshIn i = si_of(s->msg + 1, s->msg_n - 1);
-            busy = 1;
-            t = s->msg[0];
-            if (t == SSH_MSG_CHANNEL_DATA || t == SSH_MSG_CHANNEL_EXTENDED_DATA) {
-                int n, ext;
-                const uint8_t *p;
-                si_u32(&i);
-                ext = t == SSH_MSG_CHANNEL_EXTENDED_DATA ? (int)si_u32(&i) : 0;
-                p = si_string(&i, &n);
-                if (i.bad) continue;
-                for (int k = 0; k < n; ) {
-                    int w = (int)write(ext ? 2 : out, p + k, (size_t)(n - k));
-                    if (w <= 0) return die("could not write here (is the disk full?)");
-                    k += w;
-                }
-                if (copying && !ext && out != 1) { done += n; progress(done, all, since, 0); }
-                my_used += (uint32_t)n;
-                send_window();
-            } else if (t == SSH_MSG_CHANNEL_WINDOW_ADJUST) { si_u32(&i); peer_window += si_u32(&i); }
-            else if (t == SSH_MSG_CHANNEL_REQUEST) {
-                char type[40];
-                int want;
-                si_u32(&i); si_text(&i, type, sizeof(type)); want = si_u8(&i);
-                if (!strcmp(type, "exit-status")) code = (int)si_u32(&i);
-                if (want) { so_start(&o, SSH_MSG_CHANNEL_FAILURE); so_u32(&o, (uint32_t)ch_peer); ssh_send(s, &o); }
-            } else if (t == SSH_MSG_CHANNEL_CLOSE) {
-                so_start(&o, SSH_MSG_CHANNEL_CLOSE); so_u32(&o, (uint32_t)ch_peer); ssh_send(s, &o);
-                closed = 1;
-            } else if (t == SSH_MSG_GLOBAL_REQUEST) ssh_refuse_global(s);
+            ss.busy = 1;
+            back = session_message(&ss);
+            if (back < 0) continue;
+            if (back) return back;
         }
-        if (in_open && peer_window > 0 && !closed) {
-            uint8_t buf[SSH_CHUNK];
-            int room = (int)(peer_window < peer_max ? peer_window : peer_max), n = (int)read(in, buf, (size_t)room);
-            if (raw) for (int k = 0; k < n; k++) {      /* Enter ~ . : away, also when nothing answers any more */
-                if (tilde == 2 && buf[k] == '.') { raw_off(); fprintf(stderr, "\nLeft.\n"); ssh_disconnect(s, 11, "bye"); c_tcp_close(s->h); return 255; }
-                tilde = buf[k] == '\r' ? 1 : tilde == 1 && buf[k] == '~' ? 2 : 0;
-            }
-            if (n > 0) {
-                busy = 1;
-                so_start(&o, SSH_MSG_CHANNEL_DATA); so_u32(&o, (uint32_t)ch_peer); so_string(&o, buf, n);
-                ssh_send(s, &o);
-                peer_window -= (uint32_t)n;
-                if (copying) { done += n; progress(done, all, since, 0); }
-            } else if (n == 0 || (copying && n < 0)) {
-                in_open = 0;
-                so_start(&o, SSH_MSG_CHANNEL_EOF); so_u32(&o, (uint32_t)ch_peer); ssh_send(s, &o);
-            }
-        }
-        if (c_millis() - looked > 200) {                /* the window has another size? */
-            struct winsize w = size_now();
-            looked = c_millis();
-            if (raw && (w.ws_col != size.ws_col || w.ws_row != size.ws_row)) {
-                size = w;
-                so_start(&o, SSH_MSG_CHANNEL_REQUEST); so_u32(&o, (uint32_t)ch_peer); so_cstr(&o, "window-change"); so_u8(&o, 0);
-                so_u32(&o, w.ws_col); so_u32(&o, w.ws_row); so_u32(&o, 0); so_u32(&o, 0);
-                ssh_send(s, &o);
-            }
-            if (looked - alive > 30000) {               /* routers forget a line nobody uses */
-                alive = looked;
-                so_start(&o, SSH_MSG_IGNORE); so_cstr(&o, "");
-                if (ssh_send(s, &o) < 0) return die("the connection is gone");
-            }
-        }
+        if (ss.in_open && peer_window > 0 && !ss.closed && (back = session_send(&ss))) return back;
+        if ((back = session_tick(&ss))) return back;
     }
     raw_off();
-    if (copying) progress(done, all, since, 1);
+    if (copying) progress(ss.done, all, ss.since, 1);
     ssh_disconnect(s, 11, "bye");
     c_tcp_close(s->h);
-    if (copying && all >= 0 && done != all && !code) { fail("only %lld of %lld bytes", done, all); return 1; }
-    return code;
+    if (copying && all >= 0 && ss.done != all && !ss.code) { fail("only %lld of %lld bytes", ss.done, all); return 1; }
+    return ss.code;
 }
 
 /* --- scp --------------------------------------------------------------------------------- */

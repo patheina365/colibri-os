@@ -422,14 +422,10 @@ static const char *find(const char *s, const char *end, const char *what) {
 }
 static const char *space(const char *s, const char *end) { while (s < end && (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t')) s++; return s; }
 
-static int type1_open(COutline *o, const unsigned char *in, size_t n) {
-    unsigned char *d = malloc(n + 1), *e;
-    char *s, *end, *p;
-    size_t k = 0, en;
-    int lenIV = 4;
-    if (!d) return -1;
-    o->own = d;
-    if (n > 6 && in[0] == 0x80) {                               /* a .pfb file: parts with a small head each */
+/* the font's bytes into d (n + 1 bytes): a .pfb file is in parts with a small head each. -> how many */
+static size_t type1_join(const unsigned char *in, size_t n, unsigned char *d) {
+    size_t k = 0;
+    if (n > 6 && in[0] == 0x80) {
         for (size_t i = 0; i + 6 <= n && in[i] == 0x80 && in[i + 1] != 3;) {
             size_t l = in[i + 2] | (size_t)in[i + 3] << 8 | (size_t)in[i + 4] << 16 | (size_t)in[i + 5] << 24;
             if (l > n - i - 6) l = n - i - 6;
@@ -438,47 +434,118 @@ static int type1_open(COutline *o, const unsigned char *in, size_t n) {
             i += 6 + l;
         }
     } else { memcpy(d, in, n); k = n; }
+    return k;
+}
+
+/* the open part, s up to p ("eexec"): scale and encoding */
+static void type1_head(COutline *o, const char *s, const char *p) {
+    const char *q = find(s, p, "/FontMatrix"), *t;
+    if (q && (q = find(q, p, "["))) {
+        char *r = (char *)q + 1;
+        float v[6];
+        int i;
+        for (i = 0; i < 6; i++) { char *was = r; v[i] = strtof(r, &r); if (r == was) break; }
+        if (i == 6 && v[0] != 0) memcpy(o->matrix, v, sizeof(v));
+    }
+    q = find(s, p, "/Encoding");
+    t = q ? find(q, p, "def") : 0;
+    if (q && t && find(q, t, "StandardEncoding")) { for (int i = 0; i < 256; i++) if (glyph_standard[i] && glyph_name(glyph_standard[i])) snprintf(o->code_names[i], 32, "%s", glyph_name(glyph_standard[i])); }
+    else if (q)
+        for (q = find(q, p, "dup "); q && q < p; q = find(q + 4, p, "dup ")) {
+            char *r;
+            long c = strtol(q + 4, &r, 10);
+            const char *name = space(r, p);
+            int l = 0;
+            if (c < 0 || c > 255 || name >= p || *name != '/') { if (find(s, q, "readonly def")) break; continue; }
+            while (name + 1 + l < p && l < 31 && !strchr(" \r\n\t/", name[1 + l])) { o->code_names[c][l] = name[1 + l]; l++; }
+            o->code_names[c][l] = 0;
+        }
+}
+
+/* the encrypted part written as hexadecimal text: into bytes, in place. -> how many */
+static size_t type1_unhex(unsigned char *e, size_t en) {
+    size_t w = 0;
+    int half = -1;
+    for (size_t i = 0; i < en; i++) {
+        int h = hex_(e[i]);
+        if (h < 0) continue;
+        if (half < 0) half = h; else { e[w++] = (unsigned char)(half << 4 | h); half = -1; }
+    }
+    return w;
+}
+
+/* /Subrs: "dup i length RD bytes" each, decrypted in place */
+static void type1_subrs(COutline *o, const char *s, const char *end, int lenIV) {
+    char *p = (char *)find(s, end, "/Subrs");
+    if (!p) return;
+    int count = atoi(p + 6);
+    const char *stop = find(s, end, "/CharStrings"), *q;
+    if (count > 0 && count < 100000 && (o->subr = calloc((size_t)count, sizeof(Bytes)))) {
+        o->subrs = count;
+        for (q = find(p, end, "dup "); q && (!stop || q < stop); q = find(q, end, "dup ")) {
+            char *r;
+            long i = strtol(q + 4, &r, 10), l = strtol(r, &r, 10);
+            r = (char *)space(r, end);
+            while (r < end && *r != ' ') r++;                   /* "RD" or "-|" */
+            r++;
+            if (i < 0 || i >= count || l < lenIV || l > end - r) { q += 4; continue; }
+            decrypt((unsigned char *)r, (size_t)l, 4330);
+            o->subr[i].d = (unsigned char *)r + lenIV;
+            o->subr[i].n = (size_t)(l - lenIV);
+            q = r + l;
+        }
+    }
+}
+
+static int name_end(int c) { return strchr(" \r\n\t/{", c) != 0; }      /* (0 too) */
+
+/* /CharStrings, from p on: "/name length RD bytes" each, decrypted in place */
+static void type1_glyphs(COutline *o, const char *p, const char *end, int lenIV) {
+    int cap = 0;
+    const char *q = p + 12;
+    while ((q = find(q, end, "/"))) {
+        const char *name = q + 1, *r = name;
+        char *t;
+        long l;
+        while (r < end && !name_end(*r)) r++;
+        if (r >= end) break;
+        l = strtol(r, &t, 10);
+        if (t == r) { q = r; continue; }
+        t = (char *)space(t, end);
+        while (t < end && *t != ' ') t++;
+        t++;
+        if (l < lenIV || l > end - t) { q = r; continue; }
+        if (o->glyphs == cap) {
+            Type1Glyph *g = cap > 60000 ? 0 : realloc(o->glyph, (size_t)(cap = cap * 2 + 64) * sizeof(Type1Glyph));
+            if (!g) break;
+            o->glyph = g;
+        }
+        decrypt((unsigned char *)t, (size_t)l, 4330);
+        snprintf(o->glyph[o->glyphs].name, 32, "%.*s", (int)(r - name > 31 ? 31 : r - name), name);
+        o->glyph[o->glyphs].at = (int)((unsigned char *)t - o->d.d) + lenIV;
+        o->glyph[o->glyphs++].n = (int)l - lenIV;
+        q = t + l;
+    }
+}
+
+static int type1_open(COutline *o, const unsigned char *in, size_t n) {
+    unsigned char *d = malloc(n + 1), *e;
+    char *s, *end, *p;
+    size_t k, en;
+    int lenIV = 4;
+    if (!d) return -1;
+    o->own = d;
+    k = type1_join(in, n, d);
     d[k] = 0;
     s = (char *)d;
     end = s + k;
     if (!(p = (char *)find(s, end, "eexec"))) return -1;
-    {                                                           /* the open part: scale and encoding */
-        const char *q = find(s, p, "/FontMatrix"), *t;
-        if (q && (q = find(q, p, "["))) {
-            char *r = (char *)q + 1;
-            float v[6];
-            int i;
-            for (i = 0; i < 6; i++) { char *was = r; v[i] = strtof(r, &r); if (r == was) break; }
-            if (i == 6 && v[0] != 0) memcpy(o->matrix, v, sizeof(v));
-        }
-        q = find(s, p, "/Encoding");
-        t = q ? find(q, p, "def") : 0;
-        if (q && t && find(q, t, "StandardEncoding")) { for (int i = 0; i < 256; i++) if (glyph_standard[i] && glyph_name(glyph_standard[i])) snprintf(o->code_names[i], 32, "%s", glyph_name(glyph_standard[i])); }
-        else if (q)
-            for (q = find(q, p, "dup "); q && q < p; q = find(q + 4, p, "dup ")) {
-                char *r;
-                long c = strtol(q + 4, &r, 10);
-                const char *name = space(r, p);
-                int l = 0;
-                if (c < 0 || c > 255 || name >= p || *name != '/') { if (find(s, q, "readonly def")) break; continue; }
-                while (name + 1 + l < p && l < 31 && !strchr(" \r\n\t/", name[1 + l])) { o->code_names[c][l] = name[1 + l]; l++; }
-                o->code_names[c][l] = 0;
-            }
-    }
+    type1_head(o, s, p);
     e = (unsigned char *)p + 5;
     while ((char *)e < end && (*e == ' ' || *e == '\t' || *e == '\r' || *e == '\n')) e++;
     en = (size_t)((unsigned char *)end - e);
     if (en < 8) return -1;
-    if (hex_(e[0]) >= 0 && hex_(e[1]) >= 0 && hex_(e[2]) >= 0 && hex_(e[3]) >= 0) {      /* written as hexadecimal text */
-        size_t w = 0;
-        int half = -1;
-        for (size_t i = 0; i < en; i++) {
-            int h = hex_(e[i]);
-            if (h < 0) continue;
-            if (half < 0) half = h; else { e[w++] = (unsigned char)(half << 4 | h); half = -1; }
-        }
-        en = w;
-    }
+    if (hex_(e[0]) >= 0 && hex_(e[1]) >= 0 && hex_(e[2]) >= 0 && hex_(e[3]) >= 0) en = type1_unhex(e, en);      /* written as hexadecimal text */
     decrypt(e, en, 55665);
     o->d.d = e;
     o->d.n = en;
@@ -486,54 +553,10 @@ static int type1_open(COutline *o, const unsigned char *in, size_t n) {
     end = s + en;
     if ((p = (char *)find(s, end, "/lenIV"))) lenIV = atoi(p + 6);
     if (lenIV < 0 || lenIV > 16) lenIV = 0;
-    if ((p = (char *)find(s, end, "/Subrs"))) {
-        int count = atoi(p + 6);
-        const char *stop = find(s, end, "/CharStrings"), *q;
-        if (count > 0 && count < 100000 && (o->subr = calloc((size_t)count, sizeof(Bytes)))) {
-            o->subrs = count;
-            for (q = find(p, end, "dup "); q && (!stop || q < stop); q = find(q, end, "dup ")) {
-                char *r;
-                long i = strtol(q + 4, &r, 10), l = strtol(r, &r, 10);
-                r = (char *)space(r, end);
-                while (r < end && *r != ' ') r++;                   /* "RD" or "-|" */
-                r++;
-                if (i < 0 || i >= count || l < lenIV || l > end - r) { q += 4; continue; }
-                decrypt((unsigned char *)r, (size_t)l, 4330);
-                o->subr[i].d = (unsigned char *)r + lenIV;
-                o->subr[i].n = (size_t)(l - lenIV);
-                q = r + l;
-            }
-        }
-    }
+    type1_subrs(o, s, end, lenIV);
     p = (char *)find(s, end, "/CharStrings");
     if (!p) return -1;
-    {
-        int cap = 0;
-        const char *q = p + 12;
-        while ((q = find(q, end, "/"))) {
-            const char *name = q + 1, *r = name;
-            char *t;
-            long l;
-            while (r < end && !strchr(" \r\n\t/{", *r)) r++;
-            if (r >= end) break;
-            l = strtol(r, &t, 10);
-            if (t == r) { q = r; continue; }
-            t = (char *)space(t, end);
-            while (t < end && *t != ' ') t++;
-            t++;
-            if (l < lenIV || l > end - t) { q = r; continue; }
-            if (o->glyphs == cap) {
-                Type1Glyph *g = cap > 60000 ? 0 : realloc(o->glyph, (size_t)(cap = cap * 2 + 64) * sizeof(Type1Glyph));
-                if (!g) break;
-                o->glyph = g;
-            }
-            decrypt((unsigned char *)t, (size_t)l, 4330);
-            snprintf(o->glyph[o->glyphs].name, 32, "%.*s", (int)(r - name > 31 ? 31 : r - name), name);
-            o->glyph[o->glyphs].at = (int)((unsigned char *)t - o->d.d) + lenIV;
-            o->glyph[o->glyphs++].n = (int)l - lenIV;
-            q = t + l;
-        }
-    }
+    type1_glyphs(o, p, end, lenIV);
     if (!o->glyphs) return -1;
     o->kind = C_OUTLINE_TYPE1;
     for (int i = 0; i < 256; i++) { o->codes[i] = o->code_names[i][0] ? c_outline_named(o, o->code_names[i]) : -1; }

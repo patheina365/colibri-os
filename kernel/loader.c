@@ -136,6 +136,22 @@ static u64 stack_put(Vm *v, u64 *sp, const void *data, u64 n) {
     return *sp;
 }
 
+/* PATH: the commands, then each runtime's (python3 -> /system/runtimes/python/bin). Programs such as Python
+   find out where they lie by looking for their own name on it. */
+static void search_path(char *out, int max) {
+    Node *r = node_find("/system/runtimes");
+    if (!node_find("/tmp")) node_create("/tmp", 1);         /* (their scratch place: in memory only, fat.c) */
+    int n = format(out, max, "PATH=/system/bin");
+    for (Node *k = r ? r->child : 0; k && n < max - 1; k = k->next) {
+        char bin[128];
+        Node *b;
+        if (!k->is_dir) continue;
+        format(bin, sizeof(bin), "/system/runtimes/%s/bin", k->name);
+        if (!(b = node_find(bin)) || !b->is_dir || n + (int)strlen(bin) + 2 > max) continue;
+        n += format(out + n, max - n, ":%s", bin);
+    }
+}
+
 /* The new program's stack, like Linux: argc, argv[], 0, envp[], 0, auxv.
    The environment: PATH (where commands are), PWD, HOME, TERM. */
 #define MAX_ENVS 64
@@ -153,7 +169,7 @@ static u64 loader_stack(Process *p, int argc, const char *const *argv, int envc,
         if (envc > MAX_ENVS) envc = MAX_ENVS;
         for (ne = 0; ne < envc; ne++) envs[ne] = stack_put(v, &sp, envp[ne], strlen(envp[ne]) + 1);
     } else {
-        format(env[ne++], 160, "PATH=/system/bin");
+        search_path(env[ne++], 160);
         format(env[ne++], 160, "PWD=%s", p->cwd[0] ? p->cwd : "/");
         format(env[ne++], 160, "HOME=/documents");
         format(env[ne++], 160, "TERM=colibri");

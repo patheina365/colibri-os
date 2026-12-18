@@ -480,6 +480,64 @@ void line(CWindow *w, int x0, int y0, int x1, int y1, CColor c) {
     }
 }
 
+/* the bullet, number or tick box in front of the first line of a list paragraph */
+static void draw_list_mark(CWindow *w, Para *p, int colx, int base) {
+    int st = p->n ? p->st[0] : p->pstyle, f, mx = colx + para_indent(p) - Z(8);
+    Style ms = styles[st];
+    char mark[16];
+    ms.flags &= ~(ST_UNDER | ST_STRIKE | ST_ITALIC | ST_SUPER | ST_SUB);
+    ms.hl = 0;
+    f = font_for(style_id(ms));
+    if (p->list == LS_CHECK) {
+        int sz = font_asc(f) * 9 / 10, bx = mx - sz, by = base - sz;
+        if (p->checked) {
+            c_round_rect(w, bx, by, sz, sz, sz / 5 + 1, C_RGB(47, 120, 230));
+            for (int t = 0; t < 2; t++) {       /* a tick */
+                line(w, bx + sz / 5, by + sz / 2 + t, bx + sz * 2 / 5, by + sz * 3 / 4 + t, C_RGB(255, 255, 255));
+                line(w, bx + sz * 2 / 5, by + sz * 3 / 4 + t, bx + sz * 4 / 5, by + sz / 4 + t, C_RGB(255, 255, 255));
+            }
+        } else c_round_outline(w, bx, by, sz, sz, sz / 5 + 1, C_RGB(120, 126, 138));
+    } else {
+        static const char *const bullets[3] = {"\xE2\x80\xA2", "\xE2\x97\xA6", "\xE2\x96\xAA"};
+        if (p->list == LS_BULLET) snprintf(mark, sizeof(mark), "%s", bullets[p->indent % 3]);
+        else if (p->indent % 3 == 1) snprintf(mark, sizeof(mark), "%c)", 'a' + (p->num - 1) % 26);
+        else snprintf(mark, sizeof(mark), "%d.", p->num);
+        c_text(w, mx - c_text_width(mark, f), base - font_asc(f), mark, f, ms.color);
+    }
+}
+
+/* the text of one line, in runs of one style (and word by word when justified) */
+static void draw_line_text(CWindow *w, Para *p, Line *l, int colx, int base) {
+    for (int a = l->start; a < l->end; ) {
+        int st, e, f, fa, x, tw, sh, done = p->list == LS_CHECK && p->checked;
+        const Style *s;
+        CColor col;
+        if (l->extra && p->t[a] == ' ') {           /* justified: spaces only make room */
+            while (a < l->end && p->t[a] == ' ') a++;
+            continue;
+        }
+        st = p->st[a]; e = a; f = font_for(st); fa = font_asc(f);
+        s = &styles[st];
+        sh = script_shift(st, fa);
+        col = done ? C_RGB(150, 154, 162) : s->color;
+        while (e < l->end && p->st[e] == st) {
+            if (l->extra && e > a && p->t[e] == ' ' && p->t[e - 1] != ' ') break;
+            e++;
+        }
+        if (l->extra) while (e < l->end && p->st[e] == st && p->t[e] == ' ') e++;
+        x = colx + x_at(p, l, a);
+        draw_text_run(w, x, base - fa + sh, p->t + a, e - a, f, col, s->flags & ST_ITALIC, fa);
+        if ((s->flags & (ST_UNDER | ST_STRIKE)) || done) {
+            int te = trim_end(p, a, e), th = c_font_height(f) / 14 + 1;
+            if (te == a && e < l->end) te = e;              /* spaces between underlined words */
+            tw = measure(p, a, te);
+            if (s->flags & ST_UNDER) c_fill(w, x, base + sh + th + 1, tw, th, col);
+            if ((s->flags & ST_STRIKE) || done) c_fill(w, x, base + sh - fa * 3 / 10 - th / 2, tw, th, col);
+        }
+        a = e;
+    }
+}
+
 void draw_para_lines(CWindow *w, int ox, int oy, int pi, int y0, int y1, Pos s0, Pos s1, CColor selcol) {
     Para *p = &paras[pi];
     int colx = ox + Z(MARGIN_X);
@@ -528,58 +586,8 @@ void draw_para_lines(CWindow *w, int ox, int oy, int pi, int y0, int y1, Pos s0,
             }
         }
         /* bullet, number or box in front of the first line */
-        if (k == 0 && p->list) {
-            int st = p->n ? p->st[0] : p->pstyle, f, mx = colx + para_indent(p) - Z(8);
-            Style ms = styles[st];
-            char mark[16];
-            ms.flags &= ~(ST_UNDER | ST_STRIKE | ST_ITALIC | ST_SUPER | ST_SUB);
-            ms.hl = 0;
-            f = font_for(style_id(ms));
-            if (p->list == LS_CHECK) {
-                int sz = font_asc(f) * 9 / 10, bx = mx - sz, by = base - sz;
-                if (p->checked) {
-                    c_round_rect(w, bx, by, sz, sz, sz / 5 + 1, C_RGB(47, 120, 230));
-                    for (int t = 0; t < 2; t++) {       /* a tick */
-                        line(w, bx + sz / 5, by + sz / 2 + t, bx + sz * 2 / 5, by + sz * 3 / 4 + t, C_RGB(255, 255, 255));
-                        line(w, bx + sz * 2 / 5, by + sz * 3 / 4 + t, bx + sz * 4 / 5, by + sz / 4 + t, C_RGB(255, 255, 255));
-                    }
-                } else c_round_outline(w, bx, by, sz, sz, sz / 5 + 1, C_RGB(120, 126, 138));
-            } else {
-                static const char *const bullets[3] = {"\xE2\x80\xA2", "\xE2\x97\xA6", "\xE2\x96\xAA"};
-                if (p->list == LS_BULLET) snprintf(mark, sizeof(mark), "%s", bullets[p->indent % 3]);
-                else if (p->indent % 3 == 1) snprintf(mark, sizeof(mark), "%c)", 'a' + (p->num - 1) % 26);
-                else snprintf(mark, sizeof(mark), "%d.", p->num);
-                c_text(w, mx - c_text_width(mark, f), base - font_asc(f), mark, f, ms.color);
-            }
-        }
+        if (k == 0 && p->list) draw_list_mark(w, p, colx, base);
         /* the text, in runs of one style (and word by word when justified) */
-        for (int a = l->start; a < l->end; ) {
-            int st, e, f, fa, x, tw, sh, done = p->list == LS_CHECK && p->checked;
-            const Style *s;
-            CColor col;
-            if (l->extra && p->t[a] == ' ') {           /* justified: spaces only make room */
-                while (a < l->end && p->t[a] == ' ') a++;
-                continue;
-            }
-            st = p->st[a]; e = a; f = font_for(st); fa = font_asc(f);
-            s = &styles[st];
-            sh = script_shift(st, fa);
-            col = done ? C_RGB(150, 154, 162) : s->color;
-            while (e < l->end && p->st[e] == st) {
-                if (l->extra && e > a && p->t[e] == ' ' && p->t[e - 1] != ' ') break;
-                e++;
-            }
-            if (l->extra) while (e < l->end && p->st[e] == st && p->t[e] == ' ') e++;
-            x = colx + x_at(p, l, a);
-            draw_text_run(w, x, base - fa + sh, p->t + a, e - a, f, col, s->flags & ST_ITALIC, fa);
-            if ((s->flags & (ST_UNDER | ST_STRIKE)) || done) {
-                int te = trim_end(p, a, e), th = c_font_height(f) / 14 + 1;
-                if (te == a && e < l->end) te = e;              /* spaces between underlined words */
-                tw = measure(p, a, te);
-                if (s->flags & ST_UNDER) c_fill(w, x, base + sh + th + 1, tw, th, col);
-                if ((s->flags & ST_STRIKE) || done) c_fill(w, x, base + sh - fa * 3 / 10 - th / 2, tw, th, col);
-            }
-            a = e;
-        }
+        draw_line_text(w, p, l, colx, base);
     }
 }

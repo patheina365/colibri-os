@@ -25,6 +25,7 @@ CTextView *c_textview_new(int how) {
     t->buf_line = t->kind_line = -1;
     c_textview_size(t, 14);
     if (!t->buf || !t->kind) { c_textview_free(t); return 0; }
+    c_textview_text(t, "", 0, 0);                        /* empty, but ready: typing into it right away works */
     return t;
 }
 

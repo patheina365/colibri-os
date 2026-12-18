@@ -41,7 +41,8 @@ enum { PS_FREE, PS_READY, PS_WAITING, PS_DEAD };     /* a process: PS_READY = al
 enum { TS_FREE, TS_READY, TS_WAITING, TS_DEAD };
 
 struct CharOpen;
-typedef struct { Node *node; u64 pos; int flags; int used; Node *list; Pipe *pipe; int wend; int dev; struct CharOpen *chr; } OpenFile;   /* pipe: one end of a pipe (wend = the write end); dev: a DEV_* device; chr: a driver's device (chardev.c) */
+typedef struct Sock Sock;
+typedef struct { Node *node; u64 pos; int flags; int used; Node *list; Pipe *pipe; int wend; int dev; struct CharOpen *chr; Sock *sock; } OpenFile;   /* pipe: one end of a pipe (wend = the write end); dev: a DEV_* device; chr: a driver's device (chardev.c); sock: a network socket (sock.c) */
 enum { FDEV_NONE, FDEV_NULL, FDEV_ZERO, FDEV_RANDOM };
 #define O_NONBLOCK_ 0x800                   /* Linux O_NONBLOCK: a read/write that would wait returns -C_EAGAIN */
 
@@ -260,10 +261,16 @@ static i64 chardev_open(const char *path, int flags, struct CharOpen **out);
 static i64 chardev_read(struct CharOpen *c, u64 buf, u64 n);
 static i64 chardev_write(struct CharOpen *c, u64 buf, u64 n);
 static i64 chardev_ioctl(struct CharOpen *c, u64 cmd, u64 arg);
+static void sock_ref(Sock *s);                              /* (sock.c) */
+static void sock_unref(Sock *s);
+static i64 sock_send(Sock *s, const u8 *buf, u64 n, u32 ip, u16 port, int have_to);
+static i64 sock_recv(Sock *s, u8 *buf, u64 n, u32 *from_ip, u16 *from_port);
+int net_allowed(const char *path);
 
 static void file_close(OpenFile *o) {
     if (o->pipe) pipe_unref(o->pipe, o->wend);
     if (o->chr) chardev_unref(o->chr);
+    if (o->sock) sock_unref(o->sock);
     memset(o, 0, sizeof(*o));
 }
 
@@ -910,6 +917,7 @@ int process_start_args(const char *path, int argc, const char *const *argv, cons
             p->files[i].flags &= ~O_NONBLOCK_;          /* the starter may not wait, the program does */
             if (p->files[i].pipe) pipe_ref(p->files[i].pipe, p->files[i].wend);
             if (p->files[i].chr) chardev_ref(p->files[i].chr);
+            if (p->files[i].sock) sock_ref(p->files[i].sock);
         }
         if (setup->sudo && !setup->confined && from->sudo_until > ticks) p->sudo_until = from->sudo_until;
         p->confined = setup->confined;
@@ -1206,6 +1214,7 @@ static i64 sys_write(int fd, u64 buf, u64 n) {
     if ((o = fd_get(fd)) && o->pipe) return o->wend ? pipe_write(o->pipe, (const u8 *)buf, n) : -C_EBADF;
     if (o && o->dev) return n;                              /* /dev/null and friends swallow everything */
     if (o && o->chr) return chardev_write(o->chr, buf, n);
+    if (o && o->sock) return sock_send(o->sock, (const u8 *)buf, n, 0, 0, 0);
     if ((fd == 1 || fd == 2) && !(o && o->node)) {        /* nothing given: into the system log */
         if (current->confined) return n;                    /* (but it could fill it: thrown away) */
         char line[200];
@@ -1238,6 +1247,7 @@ static i64 sys_read(int fd, u64 buf, u64 n) {
     if ((o = fd_get(fd)) && o->pipe) return o->wend ? -C_EBADF : pipe_read(o->pipe, (u8 *)buf, n);
     if (o && o->dev) return dev_read(o->dev, buf, n);
     if (o && o->chr) return chardev_read(o->chr, buf, n);
+    if (o && o->sock) return sock_recv(o->sock, (u8 *)buf, n, 0, 0);
     if (fd == 0 && !(o && o->node)) return 0;
     if (fd < 0 || fd >= MAX_FILES || !current->files[fd].used || !current->files[fd].node) return -C_EBADF;
     o = &current->files[fd];
@@ -1415,10 +1425,821 @@ static const char *prefs_owner(void) {
     return own;
 }
 
+/* ---- syscall_dispatch's helpers: one larger call each, giving back what the call returns.
+   fetch_path answers 1 fine, 0 bad address, -1 not allowed. A call that has to wait sets *wait
+   (the dispatcher then puts the thread to sleep and runs the same call again later). ---- */
+
+/* fstat(fd, stat*) */
+static i64 sys_fstat(u64 a, u64 b) {
+    if (a >= MAX_FILES || !current->files[a].used) return -C_EBADF;
+    if (!user_ok(b, 144)) return -C_EFAULT;
+    stat_fill(current->files[a].node, &current->files[a], b);
+    return 0;
+}
+
+/* lseek(fd, offset, whence) */
+static i64 sys_lseek(u64 a, u64 b, u64 c) {
+    if (a < 3 || a >= MAX_FILES || !current->files[a].node) return -C_EBADF;
+    if (c == 0) current->files[a].pos = b;
+    else if (c == 1) current->files[a].pos += b;
+    else if (c == 2) current->files[a].pos = current->files[a].node->size + b;
+    return current->files[a].pos;
+}
+
+/* uname(utsname*): the system's name and version */
+static i64 sys_uname(u64 a) {
+    if (!user_ok(a, 390)) return -C_EFAULT;
+    memset((void *)a, 0, 390);
+    memcpy((void *)a, "Colibri", 8);
+    memcpy((void *)(a + 65), "colibri", 8);
+    memcpy((void *)(a + 130), VERSION, sizeof(VERSION));
+    memcpy((void *)(a + 195), VERSION, sizeof(VERSION));
+    memcpy((void *)(a + 260), "x86_64", 7);
+    return 0;
+}
+
+/* mkdir(path) */
+static i64 sys_mkdir(u64 a) {
+    char path[256];
+    int fp_r;
+    if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) return fp_r < 0 ? -C_EACCES : -C_EFAULT;
+    if (node_find(path)) return -C_EEXIST;
+    if (path_locked(path)) return -C_EPERM;
+    return node_create(path, 1) ? 0 : -C_ENOENT;
+}
+
+/* unlink(path) */
+static i64 sys_unlink(u64 a) {
+    char path[256];
+    Node *node;
+    int fp_r;
+    if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) return fp_r < 0 ? -C_EACCES : -C_EFAULT;
+    node = node_find(path);
+    if (node && path_locked(path)) return -C_EPERM;
+    if (node && programs_using(path, 0)) {      /* a program that is open: */
+        if (current->sudo_until <= ticks) return -C_EBUSY;    /* without sudo: close it first */
+        programs_using(path, 1);                /* with sudo: closed at once, out of memory */
+    }
+    return node ? node_delete(node) : -C_ENOENT;
+}
+
+/* gettimeofday / clock_gettime (realtime or monotonic): the time into dst, two u64 */
+static i64 clock_fill(u64 nr, u64 a, u64 dst) {
+    Time t;
+    u64 s;
+    int y, m, day;
+    if (nr == SYS_CLOCK_GETTIME && a == 1) {        /* CLOCK_MONOTONIC */
+        ((u64 *)dst)[0] = ticks / 1000;
+        ((u64 *)dst)[1] = (ticks % 1000) * 1000000;
+        return 0;
+    }
+    clock_read(&t);                             /* local time */
+    /* days since 1970 */
+    y = t.year; m = t.month; day = t.day;
+    if (m <= 2) { y--; m += 12; }
+    s = (u64)(365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + day - 719469);
+    s = s * 86400 + t.hour * 3600 + t.minute * 60 + t.second;
+    ((u64 *)dst)[0] = s;
+    ((u64 *)dst)[1] = nr == SYS_CLOCK_GETTIME ? (ticks % 1000) * 1000000 : (ticks % 1000) * 1000;
+    return 0;
+}
+
+/* pipe(fds*) / pipe2(fds*, flags) */
+static i64 sys_pipe(u64 nr, u64 a, u64 b) {
+    int fds[2] = {-1, -1}, k = 0;
+    Pipe *pp;
+    if (!user_ok(a, 8)) return -C_EFAULT;
+    for (int fd = 3; fd < MAX_FILES && k < 2; fd++) if (!current->files[fd].used) fds[k++] = fd;
+    if (k < 2) return -C_EMFILE;
+    if (!(pp = pipe_new())) return -C_ENOMEM;
+    for (k = 0; k < 2; k++) {
+        OpenFile *o = &current->files[fds[k]];
+        memset(o, 0, sizeof(*o));
+        o->used = 1;
+        o->pipe = pp;
+        o->wend = k;
+        o->flags = (nr == SYS_PIPE2 ? (int)b : 0) & O_NONBLOCK_;
+    }
+    ((int *)a)[0] = fds[0];
+    ((int *)a)[1] = fds[1];
+    return 0;
+}
+
+/* dup(fd) / dup2(fd, to) */
+static i64 sys_dup(u64 nr, u64 a, u64 b) {
+    int to = -1;
+    OpenFile *o = fd_get(a);
+    if (!o) return -C_EBADF;
+    if (nr == SYS_DUP) { for (int fd = 0; fd < MAX_FILES; fd++) if (!current->files[fd].used) { to = fd; break; } }
+    else to = (int)b;
+    if (to < 0 || to >= MAX_FILES) return to < 0 ? -C_EMFILE : -C_EBADF;
+    if (to == (int)a) return to;
+    if (current->files[to].used) file_close(&current->files[to]);
+    current->files[to] = *o;
+    if (o->pipe) pipe_ref(o->pipe, o->wend);
+    if (o->chr) chardev_ref(o->chr);
+    if (o->sock) sock_ref(o->sock);
+    return to;
+}
+
+/* fcntl(fd, cmd, arg): only what commands need, the O_NONBLOCK flag */
+static i64 sys_fcntl(u64 a, u64 b, u64 c) {
+    OpenFile *o = fd_get(a);
+    if (!o) return -C_EBADF;
+    if (b == 3) return o->flags & ~0x80000;         /* F_GETFL (close-at-exec is no file flag) */
+    if (b == 4) { o->flags = (o->flags & ~O_NONBLOCK_) | ((int)c & O_NONBLOCK_); return 0; }   /* F_SETFL */
+    if (b == 1) return (o->flags & 0x80000) ? 1 : 0;   /* F_GETFD: FD_CLOEXEC (kept as LX_O_CLOEXEC, loader.c) */
+    if (b == 2) { o->flags = c & 1 ? o->flags | 0x80000 : o->flags & ~0x80000; return 0; }   /* F_SETFD */
+    if (b == 0 || b == 1030) {                      /* F_DUPFD, F_DUPFD_CLOEXEC: a copy at the lowest free number >= c */
+        int to = (int)c;
+        while (to < MAX_FILES && current->files[to].used) to++;
+        if (to >= MAX_FILES) return -C_EMFILE;
+        current->files[to] = *o;
+        if (o->pipe) pipe_ref(o->pipe, o->wend);
+        if (o->chr) chardev_ref(o->chr);
+        if (o->sock) sock_ref(o->sock);
+        current->files[to].flags = b == 1030 ? o->flags | 0x80000 : o->flags & ~0x80000;
+        return to;
+    }
+    return 0;                                       /* locks (F_SETLK ...) and the rest: one program a file, nothing to do */
+}
+
+/* ioctl(fd, request, arg): the terminal calls on a Terminal pipe */
+static i64 sys_ioctl(u64 a, u64 b, u64 c) {
+    OpenFile *o = fd_get(a);
+    Pipe *pp = o ? o->pipe : 0;
+    if (!o) return -C_EBADF;
+    if (b == 0x5421) {                              /* FIONBIO: wait or not, for any file (Python sets it on sockets) */
+        if (!user_ok(c, 4)) return -C_EFAULT;
+        o->flags = *(int *)c ? o->flags | O_NONBLOCK_ : o->flags & ~O_NONBLOCK_;
+        return 0;
+    }
+    if (b == 0x5451 || b == 0x5450) {               /* FIOCLEX, FIONCLEX: close at execve or not */
+        o->flags = b == 0x5451 ? o->flags | 0x80000 : o->flags & ~0x80000;   /* (LX_O_CLOEXEC, loader.c) */
+        return 0;
+    }
+    if (o->sock) return -C_ENOTTY;                  /* (no other ioctl on a socket) */
+    if (o->chr) return chardev_ioctl(o->chr, b, c);    /* a driver's device */
+    if (b == 0x5490 && pp) { pp->tty = 1; return 0; }  /* Colibri: "this pipe is a terminal" (the Terminal says so) */
+    if (!pp || !pp->tty) return -C_ENOTTY;
+    if (b == 0x5401) {                              /* TCGETS: the kernel's struct termios is 36 bytes (glibc */
+        if (!user_ok(c, 36)) return -C_EFAULT;      /* keeps exactly that much room: more breaks its stack) */
+        memset((void *)c, 0, 36);
+        ((u32 *)c)[3] = pp->lflag;
+        return 0;
+    }
+    if (b == 0x5402 || b == 0x5403 || b == 0x5404) {   /* TCSETS(W/F) */
+        if (!user_ok(c, 16)) return -C_EFAULT;
+        pp->lflag = ((u32 *)c)[3];
+        return 0;
+    }
+    if (b == 0x5413) {                              /* TIOCGWINSZ */
+        if (!user_ok(c, 8)) return -C_EFAULT;
+        ((u16 *)c)[0] = pp->rows;
+        ((u16 *)c)[1] = pp->cols;
+        ((u16 *)c)[2] = ((u16 *)c)[3] = 0;
+        return 0;
+    }
+    if (b == 0x5414) {                              /* TIOCSWINSZ */
+        if (!user_ok(c, 8)) return -C_EFAULT;
+        pp->rows = ((u16 *)c)[0];
+        pp->cols = ((u16 *)c)[1];
+        return 0;
+    }
+    return -C_EINVAL;
+}
+
+/* wait4(pid, status*, options): wait for a program it started */
+static i64 sys_wait4(u64 a, u64 b, u64 c, int *wait) {
+    int pid = (int)a, found = -1;
+    Process *child = pid > 0 ? proc_find(pid) : 0;
+    if (b && !user_ok(b, 4)) return -C_EFAULT;
+    if (pid <= 0) return -C_EINVAL;                 /* only one given program (enough for the shell) */
+    if (child && child->state != PS_DEAD) {
+        if (child->parent != current->pid) return -C_ECHILD;
+        if (c & 1) return 0;                        /* WNOHANG */
+        *wait = 1;
+        return 0;
+    }
+    for (int k = 0; k < 32; k++) if (exits[k].pid == pid && exits[k].parent == current->pid) found = k;
+    if (found < 0) return -C_ECHILD;
+    if (b) *(int *)b = (exits[found].code & 0xFF) << 8;
+    exits[found].pid = 0;
+    return pid;
+}
+
+/* getcwd(buf, size) */
+static i64 sys_getcwd(u64 a, u64 b) {
+    int n = strlen(current->cwd[0] ? current->cwd : "/") + 1;
+    if (!user_ok(a, b) || (u64)n > b) return -C_EFAULT;
+    memcpy((void *)a, current->cwd[0] ? current->cwd : "/", n);
+    return n;
+}
+
+/* chdir(path) */
+static i64 sys_chdir(u64 a) {
+    char path[256];
+    Node *node;
+    int fp_r;
+    if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) return fp_r < 0 ? -C_EACCES : -C_EFAULT;
+    node = node_find(path);
+    if (!node) return -C_ENOENT;
+    if (!node->is_dir) return -C_ENOTDIR;
+    format(current->cwd, sizeof(current->cwd), "%s", path);
+    return 0;
+}
+
+/* rename(from, to) */
+static i64 sys_rename(u64 a, u64 b) {
+    char from[256], to[256];
+    Node *node;
+    int fp_r;
+    if ((fp_r = fetch_path(a, from, sizeof(from))) <= 0 || (fp_r = fetch_path(b, to, sizeof(to))) <= 0) return fp_r < 0 ? -C_EACCES : -C_EFAULT;
+    if (!(node = node_find(from))) return -C_ENOENT;
+    if (path_fixed(from) || path_locked(to)) return -C_EPERM;
+    return node_rename(node, to);
+}
+
+/* kill(pid): end a program, if this one may */
+static i64 sys_kill(u64 a) {
+    if (!proc_find(a) || proc_find(a)->kernel) return -C_EINVAL;
+    if (current->confined && proc_find(a)->parent != current->pid) return -C_EPERM;   /* only what it started itself */
+    if ((int)a != current->pid && process_is_system(proc_find(a)) && !started_by(proc_find(a), current->pid) &&
+        current->sudo_until <= ticks && sudo_has_password()) return -C_EPERM;   /* Colibri's own: only with the password */
+    klog("%s ends %s (%d)", current->name, proc_find(a)->name, (int)a);
+    process_kill(a, 0);
+    return 0;
+}
+
+/* window_new(w, h, title, buffer*) */
+static i64 sys_window_new(u64 a, u64 b, u64 c, u64 d) {
+    char title[64];
+    u64 buf = 0;
+    i64 ret;
+    if (!fetch_string(c, title, sizeof(title)) || !user_ok(d, 8)) return -C_EFAULT;
+    ret = window_create(current->pid, a, b, title, &buf);
+    if (ret >= 0) *(u64 *)d = buf;
+    return ret;
+}
+
+/* window_resize(id, w, h, buffer*) */
+static i64 sys_window_resize(u64 a, u64 b, u64 c, u64 d) {
+    u64 buf = 0;
+    i64 ret;
+    if (!user_ok(d, 8)) return -C_EFAULT;
+    ret = window_resize(current->pid, a, b, c, &buf);
+    if (ret >= 0) *(u64 *)d = buf;
+    return ret;
+}
+
+/* event(CEvent*, timeout): the next input event, 1 if there was one */
+static i64 sys_event(u64 a, u64 b, int *wait) {
+    if (!user_ok(a, sizeof(CEvent))) return -C_EFAULT;
+    if (cur->waits_event && cur->wake && ticks >= cur->wake) b = 0;  /* timeout over */
+    if (current->q_head == current->q_tail && b) {
+        /* wait: put to sleep and continue exactly here later */
+        cur->waits_event = 1;
+        cur->wake = b == (u64)-1 ? 0 : ticks + b;
+        cur->state = TS_WAITING;
+        *wait = 1;
+        return 0;
+    }
+    cur->waits_event = 0;
+    cur->wake = 0;
+    if (current->q_head == current->q_tail) return 0;
+    *(CEvent *)a = current->q[current->q_head];
+    current->q_head = (current->q_head + 1) % 64;
+    return 1;
+}
+
+/* capture(what, id, CCapture*): seeing the screen (capture.c) */
+static i64 sys_capture(u64 a, u64 b, u64 c) {
+    char text[48] = "";
+    int bar = is_core_program(current, "capture"), core = path_starts(current->path, "/system/core/");
+    CCapture *c_ = (CCapture *)c;
+    if (a == C_CAP_LIST) return user_ok(c, C_CAPTURES * sizeof(CCaptureUse)) ? capture_list((CCaptureUse *)c) : -C_EFAULT;
+    if (a == C_CAP_ASK) return fetch_string(b, text, sizeof(text)) ? capture_ask(current->pid, text, bar) : -C_EFAULT;
+    if ((a == C_CAP_STATE || a == C_CAP_FRAME || a == C_CAP_AREA || (a == C_CAP_ANSWER && b)) && !user_ok(c, sizeof(CCapture))) return -C_EFAULT;
+    if (a == C_CAP_FRAME) {
+        CCapture now;
+        i64 ret = capture_syscall(current->pid, C_CAP_STATE, (int)b, text, &now, bar, core);
+        if (ret < 0) return ret;
+        if (ret == C_CAPTURE_ON && !user_ok((u64)c_->pixels, (u64)now.w * now.h * 4)) return -C_EFAULT;
+    }
+    return capture_syscall(current->pid, (int)a, (int)b, text, c_, bar, core);
+}
+
+/* notify(text, length): a message box from a program */
+static i64 sys_notify(u64 a, u64 b) {
+    char t[256];
+    if (b == 0 || b > 255 || !user_ok(a, b)) return -C_EFAULT;
+    memcpy(t, (void *)a, b);
+    t[b] = 0;
+    notify_from_program(current->path, current->name, t);
+    return 0;
+}
+
+/* dns(name, ip*, timeout) */
+static i64 sys_dns(u64 a, u64 b, u64 c, int *wait) {
+    char name[128];
+    u32 ip = 0;
+    int r;
+    if (!net_allowed(current->path)) return -C_EACCES;         /* Privacy: no network for it */
+    if (!fetch_string(a, name, sizeof(name)) || !user_ok(b, 4)) { current->net_deadline = 0; return -C_EFAULT; }
+    net_service();
+    if (!current->net_deadline) current->net_deadline = ticks + (c ? c : 5000);
+    r = net_dns(name, &ip);
+    if (r == 0 && ticks < current->net_deadline) { *wait = 1; return 0; }
+    current->net_deadline = 0;
+    if (r > 0) { *(u32 *)b = ip; return 0; }
+    return r < 0 ? r : -C_ETIMEDOUT;
+}
+
+/* tcp_connect(ip, port, timeout): the connection's handle */
+static i64 sys_tcp_connect(u64 a, u64 b, u64 c, int *wait) {
+    int st;
+    if (!net_allowed(current->path)) return -C_EACCES;         /* Privacy: no network for it */
+    net_service();
+    if (!current->net_deadline) {
+        int h = net_tcp_open(current->pid, (u32)a, (int)b);
+        if (h < 0) return h;
+        current->net_pending = h;
+        current->net_deadline = ticks + (c ? c : 10000);
+    }
+    st = net_tcp_status(current->pid, current->net_pending);
+    if (st == 0 && ticks < current->net_deadline) { *wait = 1; return 0; }
+    current->net_deadline = 0;
+    if (st == 1) return current->net_pending;
+    net_tcp_close(current->pid, current->net_pending);
+    return st < 0 ? st : -C_ETIMEDOUT;
+}
+
+/* tcp_send(handle, data, length, no_wait) */
+static i64 sys_tcp_send(u64 a, u64 b, u64 c, u64 d, int *wait) {
+    int n = c > MAX_SYSCALL_TEXT ? MAX_SYSCALL_TEXT : (int)c;
+    i64 ret;
+    if (!user_ok(b, (u64)n)) return -C_EFAULT;
+    net_service();
+    ret = net_tcp_send(current->pid, (int)a, (const u8 *)b, n);
+    if (ret == 0 && n > 0 && !d) {                  /* buffer full: wait a bit */
+        if (!current->net_deadline) current->net_deadline = ticks + 30000;
+        if (ticks < current->net_deadline) { *wait = 1; return 0; }
+        ret = -C_ETIMEDOUT;
+    }
+    current->net_deadline = 0;
+    return ret;
+}
+
+/* tcp_recv(handle, buffer, size, timeout) */
+static i64 sys_tcp_recv(u64 a, u64 b, u64 c, u64 d, int *wait) {
+    int n = c > MAX_SYSCALL_TEXT ? MAX_SYSCALL_TEXT : (int)c;
+    i64 ret;
+    if (!user_ok(b, (u64)n)) return -C_EFAULT;
+    net_service();
+    ret = net_tcp_recv(current->pid, (int)a, (u8 *)b, n);
+    if (ret == 0 && d) {
+        if (!current->net_deadline) current->net_deadline = ticks + d;
+        if (ticks < current->net_deadline) { *wait = 1; return 0; }
+    }
+    current->net_deadline = 0;
+    return ret;
+}
+
+/* ssh(what, CSsh* or code) */
+static i64 sys_ssh(u64 a, u64 b) {
+    char code[80] = "";                             /* (or a key, C_SSH_FORGET) */
+    if (a == C_SSH_INFO && !user_ok(b, sizeof(CSsh))) return -C_EFAULT;
+    if ((a == C_SSH_CHECK_CODE || a == C_SSH_FORGET) && !fetch_string(b, code, sizeof(code))) return -C_EFAULT;
+    return ssh_syscall(current->pid, (int)a, (CSsh *)b, code, current->sudo_until > ticks);
+}
+
+/* ping(ip, timeout, ttl, CPingResult*): the time in ms */
+static i64 sys_ping(u64 a, u64 b, u64 c, u64 d, int *wait) {
+    u32 from = 0;
+    int kind = 0, r;
+    if (!net_allowed(current->path)) return -C_EACCES;         /* Privacy: no network for it */
+    net_service();
+    if (d && !user_ok(d, sizeof(CPingResult))) return -C_EFAULT;
+    if (!current->net_deadline) {
+        int s = net_ping_start_ttl((u32)a, (int)c);            /* c: ttl (traceroute), 0 = normal */
+        if (s < 0) return -C_ENETUNREACH;
+        current->net_pending = s;
+        current->net_deadline = ticks + (b ? b : 2000);
+    }
+    r = net_ping_result_ex(current->net_pending, &from, &kind);
+    if (r < 0 && ticks < current->net_deadline) { *wait = 1; return 0; }
+    current->net_deadline = 0;
+    if (r >= 0 && d) { ((CPingResult *)d)->from = from; ((CPingResult *)d)->kind = kind; }
+    return r < 0 ? -C_ETIMEDOUT : r;
+}
+
+/* spawn(path, argument) */
+static i64 sys_spawn(u64 a, u64 b) {
+    char path[256], arg[256];
+    int fp_r;
+    if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) return fp_r < 0 ? -C_EACCES : -C_EFAULT;
+    if (b && !fetch_string(b, arg, sizeof(arg))) return -C_EFAULT;
+    return process_start_with(path, b ? arg : 0);
+}
+
+/* sysinfo(CSysInfo*) */
+static i64 sys_sysinfo(u64 a) {
+    CSysInfo *i = (CSysInfo *)a;
+    if (!user_ok(a, sizeof(CSysInfo))) return -C_EFAULT;
+    memset(i, 0, sizeof(*i));
+    i->mem_total = memory_total();
+    i->mem_free = memory_free();
+    i->uptime_ms = ticks;
+    i->screen_w = screen_w;
+    i->screen_h = screen_h;
+    i->processes = process_count();
+    memcpy(i->cpu, cpu_name, 49);
+    memcpy(i->version, VERSION, sizeof(VERSION));
+    return 0;
+}
+
+/* update(what, CUpdate*): looking is for everyone, updating needs sudo (or the setup on its first run) */
+static i64 sys_update(u64 a, u64 b) {
+    static CUpdate u;
+    i64 ret;
+    if (!user_ok(b, sizeof(CUpdate))) return -C_EFAULT;
+    if (a && current->sudo_until <= ticks && !setup_first_run()) return -C_EPERM;
+    ret = a ? update_run(&u) : update_look(&u);
+    if (ret != -C_EAGAIN) memcpy((void *)b, &u, sizeof(u));
+    return ret;
+}
+
+/* user_add / user_delete / user_rights / user_password (name, ...): only with sudo */
+static i64 sys_user_change(u64 nr, u64 a, u64 b, u64 c) {
+    char name[40], pw[130];
+    i64 ret;
+    if (current->sudo_until <= ticks && sudo_has_password()) return -C_EPERM;   /* only with sudo */
+    if (!fetch_string(a, name, sizeof(name))) return -C_EFAULT;
+    pw[0] = 0;
+    if ((nr == SYS_USER_ADD || nr == SYS_USER_PASSWORD) && b && !fetch_string(b, pw, sizeof(pw))) return -C_EFAULT;
+    if (nr == SYS_USER_ADD) ret = users_add(name, pw[0] ? pw : 0, (u32)c);
+    else if (nr == SYS_USER_DELETE) ret = users_delete(name, (int)b);
+    else if (nr == SYS_USER_RIGHTS) ret = users_set_rights(name, (u32)b);
+    else ret = users_set_password(name, pw[0] ? pw : 0);
+    memset(pw, 0, sizeof(pw));
+    return ret;
+}
+
+/* sudo(password, new password) */
+static i64 sys_sudo(u64 a, u64 b) {
+    char pw[130], npw[130];
+    int has_pw = a && fetch_string(a, pw, sizeof(pw)), has_new = b && fetch_string(b, npw, sizeof(npw));
+    i64 ret = sudo_call(&current->sudo_until, has_pw ? pw : 0, has_new ? npw : 0);
+    memset(pw, 0, sizeof(pw));
+    memset(npw, 0, sizeof(npw));
+    return ret;
+}
+
+/* pref_get(key, buffer, size): one of the program's own settings */
+static i64 sys_pref_get(u64 a, u64 b, u64 c) {
+    char key[48];
+    if (!fetch_string(a, key, sizeof(key)) || c > 256 || !user_ok(b, c)) return -C_EFAULT;
+    return prefs_syscall_get(prefs_owner(), key, (void *)b, (int)c);
+}
+
+/* pref_set(key, type, data, length) */
+static i64 sys_pref_set(u64 a, u64 b, u64 c, u64 d) {
+    char key[48];
+    i64 ret;
+    if (!fetch_string(a, key, sizeof(key)) || d > 256 || !user_ok(c, d)) return -C_EFAULT;
+    /* the first-start setup may set up the system (before that there is nothing to protect) */
+    ret = prefs_syscall_set(prefs_owner(), current->sudo_until > ticks ||
+                            setup_first_run(),
+                            key, (int)b, (const void *)c, (int)d);
+    if (ret >= 0 && !strcmp(key, "system.setup_done")) users_ensure();   /* the setup is done: the first user */
+    return ret;
+}
+
+/* pref_list(index, name*): the setting's type */
+static i64 sys_pref_list(u64 a, u64 b) {
+    int type;
+    i64 ret;
+    if (!user_ok(b, 48)) return -C_EFAULT;
+    ret = prefs_entry((int)a, (char *)b, &type);
+    if (ret == 0) ret = type;
+    return ret;
+}
+
+/* spawn_ex(CSpawn*): start a command: arguments, its 0/1/2, sudo, folder */
+static i64 sys_spawn_ex(u64 a) {
+    CSpawn sp;
+    StartSetup st;
+    char path[256], cwd[256], strs[2048];
+    const char *argv[MAX_ARGS];
+    int argc = 0, used = 0, fp_r;
+    if (!user_ok(a, sizeof(CSpawn))) return -C_EFAULT;
+    sp = *(CSpawn *)a;
+    if ((fp_r = fetch_path((u64)sp.path, path, sizeof(path))) <= 0) return fp_r < 0 ? -C_EACCES : -C_EFAULT;
+    if (sp.argc < 0 || sp.argc > MAX_ARGS || (sp.argc && !user_ok((u64)sp.argv, sp.argc * 8ull))) return -C_EINVAL;
+    for (; argc < sp.argc; argc++) {
+        u64 s = (u64)sp.argv[argc];
+        if (used >= (int)sizeof(strs) - 1 || !fetch_string(s, strs + used, sizeof(strs) - used)) break;
+        argv[argc] = strs + used;
+        used += strlen(strs + used) + 1;
+    }
+    if (argc < sp.argc) return -C_E2BIG;
+    if (!argc) { argv[0] = path; argc = 1; }
+    if (current->confined) {
+        /* A confined program may start a command of the system's (/system/bin), confined like itself: the
+           same folder, never more rights, never sudo. That one may start nothing more, and three at a time at most
+           (a viewer: the reader of its file, the one every program has for c_file_type, one more) */
+        int mine = 0;
+        for (int i = 0; i < MAX_PROCS; i++) if (procs[i].parent == current->pid && procs[i].state != PS_FREE && procs[i].state != PS_DEAD) mine++;
+        if (!below(path, "/system/bin") || (current->confined & C_SPAWN_STARTED_CONFINED) || mine >= 3) return -C_EPERM;
+        sp.flags = C_SPAWN_CONFINED | (sp.flags & current->confined & C_SPAWN_FOLDERS);
+        sp.cwd = 0;
+        if (sp.memory_mb <= 0 || sp.memory_mb > 1024) sp.memory_mb = 1024;
+    }
+    st.from = current;
+    st.fds[0] = sp.fd_in;
+    st.fds[1] = sp.fd_out;
+    st.fds[2] = sp.fd_err;
+    st.sudo = sp.flags & C_SPAWN_SUDO;
+    st.confined = sp.flags & C_SPAWN_CONFINED ? sp.flags & (C_SPAWN_CONFINED | C_SPAWN_FOLDERS) : 0;
+    st.memory = (u64)(sp.memory_mb > 0 && sp.memory_mb < 1 << 20 ? sp.memory_mb : 256) << 20;
+    st.cwd = 0;
+    if (current->confined) st.confined |= C_SPAWN_STARTED_CONFINED | (current->confined & C_SPAWN_FILES_HERE);   /* (its folder: the starter's) */
+    if (sp.cwd) {
+        if ((fp_r = fetch_path((u64)sp.cwd, cwd, sizeof(cwd))) <= 0) return fp_r < 0 ? -C_EACCES : -C_EFAULT;
+        st.cwd = cwd;
+        if (st.confined) st.confined |= C_SPAWN_FILES_HERE;
+    }
+    return process_start_args(path, argc, argv, &st);
+}
+
+/* sudo_ticket(0 or password or -1): the sudo command. (0) = does this window still have a yes?
+   (password) = check it. A yes counts 5 minutes for this window only (its session). */
+static i64 sys_sudo_ticket(u64 a) {
+    Process *leader = proc_find(session_of(current));
+    int is_sudo = !strcmp(current->path, "/system/bin/sudo"), is_leader = leader == current;
+    char pw[130];
+    i64 ret;
+    if (!is_sudo && !is_leader) return -C_EPERM;
+    if (a == (u64)-1) { if (leader) leader->sudo_ticket = 0; current->sudo_until = 0; return 0; }   /* sudo -k */
+    if (!sudo_has_password()) { current->sudo_until = ticks + 5 * 60 * 1000; return 0; }       /* none set: nothing to protect */
+    if (!a) {
+        if (leader && leader->sudo_ticket > ticks) { current->sudo_until = leader->sudo_ticket; return 0; }
+        return -C_EPERM;
+    }
+    if (!fetch_string(a, pw, sizeof(pw))) return -C_EFAULT;
+    current->sudo_until = 0;
+    ret = sudo_call(&current->sudo_until, pw, 0);
+    memset(pw, 0, sizeof(pw));
+    if (ret == 0 && leader) leader->sudo_ticket = current->sudo_until;
+    return ret;
+}
+
+/* ---- The calls by group. syscall_dispatch handles the POSIX-like file and program calls and hands
+   the rest to other_calls (windows and desktop, network, system, administration), then to linux.c.
+   Each group gives back 0 for a call that is not one of its own. ---- */
+
+/* Administration: disks, installing, updates, hardware, users, power, sudo */
+static Frame *admin_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
+    i64 ret = -C_ENOSYS;
+    switch (nr) {
+    case SYS_DISKS:
+        if (d <= 0 || d > 262144 || !user_ok(c, d)) { ret = -C_EFAULT; break; }
+        ret = disks_syscall((int)(a & 0xFF), (int)(a >> 8), b, (char *)c, (int)d, current->sudo_until > ticks);
+        break;
+    case SYS_INSTALL:              /* only the setup on its first run, or with sudo: it changes the SSD */
+        if (d < 0 || d > MAX_SYSCALL_TEXT || (d && !user_ok(c, d))) { ret = -C_EFAULT; break; }
+        if (current->sudo_until <= ticks && !setup_first_run()) { ret = -C_EPERM; break; }
+        ret = install_syscall((int)(a & 0xFF), (int)(a >> 8), b, (char *)c, (int)d);
+        break;
+    case SYS_UPDATE: ret = sys_update(a, b); break;
+    case SYS_CORES:
+        if (a == 0 && !user_ok(b, sizeof(CCoreInfo))) { ret = -C_EFAULT; break; }
+        ret = cores_syscall((int)a, b, c);
+        break;
+    case SYS_DEVICES:
+        if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
+        ret = usb_devices_syscall((int)a, (char *)b, (int)c, current->sudo_until > ticks ||
+                                  setup_first_run());
+        break;
+    case SYS_POWER_LATER:
+        if ((long)a != -1 && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
+        ret = compositor_power_later((int)(long)a, (int)b);
+        break;
+    case SYS_HARDWARE:
+        if (b <= 0 || b > 64 || !user_ok(a, (u64)b * sizeof(CHwDevice))) { ret = -C_EFAULT; break; }
+        ret = hardware_list((CHwDevice *)a, (int)b);
+        break;
+    case SYS_USERS:
+        if (b <= 0 || b > 16 || !user_ok(a, (u64)b * sizeof(CUser))) { ret = -C_EFAULT; break; }
+        ret = users_list((CUser *)a, (int)b);
+        break;
+    case SYS_USER_ADD: case SYS_USER_DELETE: case SYS_USER_RIGHTS: case SYS_USER_PASSWORD:
+        ret = sys_user_change(nr, a, b, c);
+        break;
+    case SYS_RESET_PC:
+        if (current->sudo_until <= ticks && sudo_has_password()) { ret = -C_EPERM; break; }   /* no password set: nothing to protect */
+        klog("%s resets the PC", current->name);
+        system_reset();
+        break;
+    case SYS_BATTERY:
+        if (!a) { battery_retry(); ret = 0; break; }
+        if (!user_ok(a, sizeof(CBattery))) { ret = -C_EFAULT; break; }
+        battery_get((CBattery *)a);
+        ret = 0;
+        break;
+    case SYS_HW_SENSORS:
+        if (b <= 0 || b > 32 || !user_ok(a, (u64)b * sizeof(CHwSensor))) { ret = -C_EFAULT; break; }
+        ret = hardware_sensors((CHwSensor *)a, (int)b);
+        break;
+    case SYS_GPU:
+        if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
+        ret = gpu_syscall((int)a, (char *)b, (int)c, current->sudo_until > ticks);
+        break;
+    case SYS_REBOOT:
+        /* only the taskbar may restart the PC -- or a program after sudo, or the setup (after installing) */
+        if (!is_core_program(current, "taskbar") && current->sudo_until <= ticks && !setup_first_run()) { ret = -C_EPERM; break; }
+        power_down(1);
+        break;
+    case SYS_SUDO: ret = sys_sudo(a, b); break;
+    case SYS_POWEROFF:
+        /* the taskbar (its menu) may switch off -- other programs only after sudo */
+        if (!is_core_program(current, "taskbar") && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
+        klog("%s switches the PC off", current->name);
+        power_down(0);
+        break;
+    case SYS_CRASH:                                 /* a: 0 kernel, 1 hang, 2 mce, 3 ram, 4 gpu, 5 corrected, 6 nmi */
+        if (current->sudo_until <= ticks) { ret = -C_EPERM; break; }
+        ret = guard_simulate((int)a, current->name);    /* guard.c: the fault simulator */
+        break;
+    case SYS_DISK_INFO:
+        if (!user_ok(a, sizeof(CDiskInfo))) { ret = -C_EFAULT; break; }
+        ret = guard_disk_info((CDiskInfo *)a);
+        break;
+    case SYS_SUDO_TICKET: ret = sys_sudo_ticket(a); break;
+    default:
+        return 0;
+    }
+    f->rax = ret;
+    return f;
+}
+
+/* System: starting programs, settings, system info */
+static Frame *system_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
+    i64 ret = -C_ENOSYS;
+    switch (nr) {
+    case SYS_SPAWN: ret = sys_spawn(a, b); break;
+    case SYS_SETTING_GET: ret = setting_get(a); break;
+    case SYS_SETTING_SET: setting_set(a, b); ret = 0; break;
+    case SYS_SYSINFO: ret = sys_sysinfo(a); break;
+    case SYS_PROCESSES:
+        if (b > 64 || !user_ok(a, b * sizeof(CProcess))) { ret = -C_EFAULT; break; }
+        ret = process_list((CProcess *)a, b);
+        break;
+    case SYS_RANDOM:
+        if (b > 4096 || (b && !user_ok(a, b))) { ret = -C_EFAULT; break; }
+        random_bytes((void *)a, b);
+        ret = 0;
+        break;
+    case SYS_GAME_MODE:
+        ret = game_mode_syscall(current->pid, (int)(long)a, current->sudo_until > ticks);
+        break;
+    case SYS_PREF_GET: ret = sys_pref_get(a, b, c); break;
+    case SYS_PREF_SET: ret = sys_pref_set(a, b, c, d); break;
+    case SYS_PREF_LIST: ret = sys_pref_list(a, b); break;
+    case SYS_SPAWN_EX: ret = sys_spawn_ex(a); break;
+    default:
+        return 0;
+    }
+    f->rax = ret;
+    return f;
+}
+
+/* Network: DNS, TCP, ping, SSH, Wi-Fi. A call that has to wait runs again later (net_wait). */
+static Frame *net_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
+    i64 ret = -C_ENOSYS;
+    int wait = 0;
+    switch (nr) {
+    case SYS_NET_INFO:
+        if (!user_ok(a, sizeof(CNetInfo))) { ret = -C_EFAULT; break; }
+        net_service();
+        net_info((CNetInfo *)a);
+        ret = 0;
+        break;
+    case SYS_DNS: ret = sys_dns(a, b, c, &wait); break;
+    case SYS_TCP_CONNECT: ret = sys_tcp_connect(a, b, c, &wait); break;
+    case SYS_TCP_SEND: ret = sys_tcp_send(a, b, c, d, &wait); break;
+    case SYS_TCP_RECV: ret = sys_tcp_recv(a, b, c, d, &wait); break;
+    case SYS_TCP_CLOSE:
+        net_service();
+        net_tcp_close(current->pid, (int)a);
+        ret = 0;
+        break;
+    case SYS_TCP_LISTEN:
+        if (!ssh_is_service(current->pid) && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
+        ret = net_tcp_listen(current->pid, (int)a);
+        break;
+    case SYS_TCP_ACCEPT:
+        if (!user_ok(b, 8)) { ret = -C_EFAULT; break; }
+        net_service();
+        ret = net_tcp_accept(current->pid, (int)a, (u32 *)b, (u32 *)b + 1);
+        break;
+    case SYS_TCP_UNLISTEN: net_tcp_unlisten(current->pid, (int)a); ret = 0; break;
+    case SYS_SSH: ret = sys_ssh(a, b); break;
+    case SYS_PING: ret = sys_ping(a, b, c, d, &wait); break;
+    case SYS_WIFI:
+        if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
+        ret = wifi_syscall((int)a, (char *)b, (int)c);
+        break;
+    case SYS_NET_DEVICES:
+        if (b > 8 || !user_ok(a, b * 8)) { ret = -C_EFAULT; break; }
+        ret = net_devices((u32 *)a, (int)b);
+        break;
+    default:
+        return 0;
+    }
+    if (wait) return net_wait(f, nr);
+    f->rax = ret;
+    return f;
+}
+
+/* Windows and the desktop: windows, events, drag and drop, menus, screen capture */
+static Frame *desktop_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
+    i64 ret = -C_ENOSYS;
+    int wait = 0;
+    switch (nr) {
+    case SYS_WINDOW_NEW: ret = sys_window_new(a, b, c, d); break;
+    case SYS_WINDOW_PRESENT: ret = window_present(current->pid, a, b, c, d, f->r8); break;
+    case SYS_WINDOW_CLOSE: ret = window_close(current->pid, a); break;
+    case SYS_WINDOW_TITLE: {
+        char title[64];
+        if (!fetch_string(b, title, sizeof(title))) { ret = -C_EFAULT; break; }
+        ret = window_set_title(current->pid, a, title);
+        break;
+    }
+    case SYS_WINDOW_RESIZE: ret = sys_window_resize(a, b, c, d); break;
+    case SYS_EVENT:
+        ret = sys_event(a, b, &wait);
+        if (wait) {
+            f->rip -= 2;                                /* run "syscall" again */
+            f->rax = nr;
+            return schedule(f);
+        }
+        break;
+    case SYS_WINDOW_MOVE: ret = window_move(current->pid, a, b, c); break;
+    case SYS_WINDOWS:
+        if (b > 64 || !user_ok(a, b * sizeof(CWindowInfo))) { ret = -C_EFAULT; break; }
+        ret = windows_list((CWindowInfo *)a, b);
+        break;
+    case SYS_WINDOW_ACTION: ret = b == WA_FULLSCREEN || b == WA_WINDOWED ? window_fullscreen_ask(current->pid, a, b == WA_FULLSCREEN) : window_action(a, b); break;
+    case SYS_WINDOW_GLASS_TOP: ret = window_glass_top(current->pid, a, b); break;
+    case SYS_DRAG_START:                                /* text and picture are copied now: the program may go on */
+        if (c >= C_DRAG_TEXT || (c && !user_ok(b, c)) || f->r8 > C_DRAG_PICTURE || (d && !user_ok(d, dnd_image_bytes((int)f->r8)))) { ret = -C_EFAULT; break; }
+        ret = dnd_start(current->pid, (int)a, (const char *)b, (int)c, (const u32 *)d, (int)f->r8);
+        break;
+    case SYS_DRAG_GET:
+        if ((a && !user_ok(a, 4)) || c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
+        ret = dnd_get(current->pid, (int *)a, (char *)b, (int)c);
+        break;
+    case SYS_DRAG_ACCEPT: ret = dnd_accept(current->pid, (int)a); break;
+    case SYS_CAPTURE: ret = sys_capture(a, b, c); break;
+    case SYS_CURSOR: ret = window_cursor_show(current->pid, (int)a); break;
+    case SYS_WINDOW_TITLE_COLOR: ret = window_title_color(current->pid, a, (u32)b); break;
+    case SYS_WINDOW_MIN_SIZE: ret = window_min_size(current->pid, a, b, c); break;
+    case SYS_MENU_SET:
+        if (c > 4096 || (c && !user_ok(b, c))) { ret = -C_EFAULT; break; }
+        ret = window_menu_set(current->pid, a, (const char *)b, (int)c);
+        break;
+    case SYS_MENU_GET:
+        if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
+        ret = window_menu_get(a, (char *)b, (int)c);
+        break;
+    case SYS_MENU_PICK:
+        if (!is_core_program(current, "taskbar")) { ret = -C_EPERM; break; }
+        ret = window_menu_pick(a, b);
+        break;
+    case SYS_LOCK: ret = compositor_lock(); break;
+    case SYS_NOTIFY: ret = sys_notify(a, b); break;
+    case SYS_CLIPBOARD: ret = a == C_CLIPBOARD_SET ? clipboard_set(b, c) : clipboard_get(b, c); break;
+    default:
+        return 0;
+    }
+    f->rax = ret;
+    return f;
+}
+
+/* The Colibri calls group by group; 0 if it is none of them */
+static Frame *other_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
+    Frame *r = desktop_calls(f, nr, a, b, c, d);
+    if (!r) r = net_calls(f, nr, a, b, c, d);
+    if (!r) r = system_calls(f, nr, a, b, c, d);
+    if (!r) r = admin_calls(f, nr, a, b, c, d);
+    return r;
+}
+
 Frame *syscall_dispatch(Frame *f) {
     u64 nr = f->rax, a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10;
     i64 ret = -C_ENOSYS;
-    int fp_r;                                           /* fetch_path: 1 fine, 0 bad address, -1 not allowed */
+    int wait = 0;
     if (smp_lock_on) {
         bkl_take();                                     /* only one core works in the kernel at a time */
         if (thread_gone()) return schedule(f);          /* its program was ended meanwhile */
@@ -1444,19 +2265,8 @@ Frame *syscall_dispatch(Frame *f) {
         if (!fd_get(a)) ret = -C_EBADF;
         else { file_close(&current->files[a]); ret = 0; }
         break;
-    case SYS_FSTAT:
-        if (a >= MAX_FILES || !current->files[a].used) { ret = -C_EBADF; break; }
-        if (!user_ok(b, 144)) { ret = -C_EFAULT; break; }
-        stat_fill(current->files[a].node, &current->files[a], b);
-        ret = 0;
-        break;
-    case SYS_LSEEK:
-        if (a < 3 || a >= MAX_FILES || !current->files[a].node) { ret = -C_EBADF; break; }
-        if (c == 0) current->files[a].pos = b;
-        else if (c == 1) current->files[a].pos += b;
-        else if (c == 2) current->files[a].pos = current->files[a].node->size + b;
-        ret = current->files[a].pos;
-        break;
+    case SYS_FSTAT: ret = sys_fstat(a, b); break;
+    case SYS_LSEEK: ret = sys_lseek(a, b, c); break;
     case SYS_NANOSLEEP: {
         u64 ms;
         if (!user_ok(a, 16)) { ret = -C_EFAULT; break; }
@@ -1476,631 +2286,40 @@ Frame *syscall_dispatch(Frame *f) {
         if (!current->parent || a) klog("Program %s exits (%ld)", current->name, (i64)a);   /* commands that went fine: not worth a line */
         process_kill(current->pid, 0);
         return schedule(f);
-    case SYS_UNAME:
-        if (!user_ok(a, 390)) { ret = -C_EFAULT; break; }
-        memset((void *)a, 0, 390);
-        memcpy((void *)a, "Colibri", 8);
-        memcpy((void *)(a + 65), "colibri", 8);
-        memcpy((void *)(a + 130), VERSION, sizeof(VERSION));
-        memcpy((void *)(a + 195), VERSION, sizeof(VERSION));
-        memcpy((void *)(a + 260), "x86_64", 7);
-        ret = 0;
-        break;
-    case SYS_MKDIR: {
-        char path[256];
-        if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
-        if (node_find(path)) { ret = -C_EEXIST; break; }
-        if (path_locked(path)) { ret = -C_EPERM; break; }
-        ret = node_create(path, 1) ? 0 : -C_ENOENT;
-        break;
-    }
-    case SYS_UNLINK: {
-        char path[256];
-        Node *node;
-        if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
-        node = node_find(path);
-        if (node && path_locked(path)) { ret = -C_EPERM; break; }
-        if (node && programs_using(path, 0)) {      /* a program that is open: */
-            if (current->sudo_until <= ticks) { ret = -C_EBUSY; break; }    /* without sudo: close it first */
-            programs_using(path, 1);                /* with sudo: closed at once, out of memory */
-        }
-        ret = node ? node_delete(node) : -C_ENOENT;
-        break;
-    }
+    case SYS_UNAME: ret = sys_uname(a); break;
+    case SYS_MKDIR: ret = sys_mkdir(a); break;
+    case SYS_UNLINK: ret = sys_unlink(a); break;
     case SYS_GETTIMEOFDAY:
     case SYS_CLOCK_GETTIME: {
-        Time t;
-        u64 s;
-        int y, m, day;
         u64 dst = nr == SYS_CLOCK_GETTIME ? b : a;
         if (!user_ok(dst, 16)) { ret = -C_EFAULT; break; }
         if (nr == SYS_CLOCK_GETTIME && a > 1) return linux_syscall(f);   /* CPU-time clocks etc.: linux.c */
-        if (nr == SYS_CLOCK_GETTIME && a == 1) {        /* CLOCK_MONOTONIC */
-            ((u64 *)dst)[0] = ticks / 1000;
-            ((u64 *)dst)[1] = (ticks % 1000) * 1000000;
-            ret = 0;
-            break;
-        }
-        clock_read(&t);                             /* local time */
-        /* days since 1970 */
-        y = t.year; m = t.month; day = t.day;
-        if (m <= 2) { y--; m += 12; }
-        s = (u64)(365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + day - 719469);
-        s = s * 86400 + t.hour * 3600 + t.minute * 60 + t.second;
-        ((u64 *)dst)[0] = s;
-        ((u64 *)dst)[1] = nr == SYS_CLOCK_GETTIME ? (ticks % 1000) * 1000000 : (ticks % 1000) * 1000;
-        ret = 0;
+        ret = clock_fill(nr, a, dst);
         break;
     }
     case SYS_GETDENTS64: ret = sys_getdents(a, b, c); break;
-
-    /* --- Colibri --- */
-    case SYS_WINDOW_NEW: {
-        char title[64];
-        u64 buf = 0;
-        if (!fetch_string(c, title, sizeof(title)) || !user_ok(d, 8)) { ret = -C_EFAULT; break; }
-        ret = window_create(current->pid, a, b, title, &buf);
-        if (ret >= 0) *(u64 *)d = buf;
-        break;
-    }
-    case SYS_WINDOW_PRESENT: ret = window_present(current->pid, a, b, c, d, f->r8); break;
-    case SYS_WINDOW_CLOSE: ret = window_close(current->pid, a); break;
-    case SYS_WINDOW_TITLE: {
-        char title[64];
-        if (!fetch_string(b, title, sizeof(title))) { ret = -C_EFAULT; break; }
-        ret = window_set_title(current->pid, a, title);
-        break;
-    }
-    case SYS_WINDOW_RESIZE: {
-        u64 buf = 0;
-        if (!user_ok(d, 8)) { ret = -C_EFAULT; break; }
-        ret = window_resize(current->pid, a, b, c, &buf);
-        if (ret >= 0) *(u64 *)d = buf;
-        break;
-    }
-    case SYS_EVENT:
-        if (!user_ok(a, sizeof(CEvent))) { ret = -C_EFAULT; break; }
-        if (cur->waits_event && cur->wake && ticks >= cur->wake) b = 0;  /* timeout over */
-        if (current->q_head == current->q_tail && b) {
-            /* wait: put to sleep and continue exactly here later */
-            cur->waits_event = 1;
-            cur->wake = b == (u64)-1 ? 0 : ticks + b;
-            cur->state = TS_WAITING;
-            f->rip -= 2;                                /* run "syscall" again */
-            f->rax = nr;
-            return schedule(f);
-        }
-        cur->waits_event = 0;
-        cur->wake = 0;
-        if (current->q_head == current->q_tail) { ret = 0; break; }
-        *(CEvent *)a = current->q[current->q_head];
-        current->q_head = (current->q_head + 1) % 64;
-        ret = 1;
-        break;
-    case SYS_SPAWN: {
-        char path[256], arg[256];
-        if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
-        if (b && !fetch_string(b, arg, sizeof(arg))) { ret = -C_EFAULT; break; }
-        ret = process_start_with(path, b ? arg : 0);
-        break;
-    }
-    case SYS_SETTING_GET: ret = setting_get(a); break;
-    case SYS_SETTING_SET: setting_set(a, b); ret = 0; break;
-    case SYS_SYSINFO: {
-        CSysInfo *i = (CSysInfo *)a;
-        if (!user_ok(a, sizeof(CSysInfo))) { ret = -C_EFAULT; break; }
-        memset(i, 0, sizeof(*i));
-        i->mem_total = memory_total();
-        i->mem_free = memory_free();
-        i->uptime_ms = ticks;
-        i->screen_w = screen_w;
-        i->screen_h = screen_h;
-        i->processes = process_count();
-        memcpy(i->cpu, cpu_name, 49);
-        memcpy(i->version, VERSION, sizeof(VERSION));
-        ret = 0;
-        break;
-    }
-    case SYS_PROCESSES:
-        if (b > 64 || !user_ok(a, b * sizeof(CProcess))) { ret = -C_EFAULT; break; }
-        ret = process_list((CProcess *)a, b);
-        break;
-    case SYS_WINDOW_MOVE: ret = window_move(current->pid, a, b, c); break;
-    case SYS_WINDOWS:
-        if (b > 64 || !user_ok(a, b * sizeof(CWindowInfo))) { ret = -C_EFAULT; break; }
-        ret = windows_list((CWindowInfo *)a, b);
-        break;
-    case SYS_WINDOW_ACTION: ret = b == WA_FULLSCREEN || b == WA_WINDOWED ? window_fullscreen_ask(current->pid, a, b == WA_FULLSCREEN) : window_action(a, b); break;
-    case SYS_WINDOW_GLASS_TOP: ret = window_glass_top(current->pid, a, b); break;
-    case SYS_DRAG_START:                                /* text and picture are copied now: the program may go on */
-        if (c >= C_DRAG_TEXT || (c && !user_ok(b, c)) || f->r8 > C_DRAG_PICTURE || (d && !user_ok(d, dnd_image_bytes((int)f->r8)))) { ret = -C_EFAULT; break; }
-        ret = dnd_start(current->pid, (int)a, (const char *)b, (int)c, (const u32 *)d, (int)f->r8);
-        break;
-    case SYS_DRAG_GET:
-        if ((a && !user_ok(a, 4)) || c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
-        ret = dnd_get(current->pid, (int *)a, (char *)b, (int)c);
-        break;
-    case SYS_DRAG_ACCEPT: ret = dnd_accept(current->pid, (int)a); break;
-    case SYS_CAPTURE: {                                 /* seeing the screen (capture.c) */
-        char text[48] = "";
-        int bar = is_core_program(current, "capture"), core = path_starts(current->path, "/system/core/");
-        CCapture *c_ = (CCapture *)c;
-        if (a == C_CAP_LIST) { ret = user_ok(c, C_CAPTURES * sizeof(CCaptureUse)) ? capture_list((CCaptureUse *)c) : -C_EFAULT; break; }
-        if (a == C_CAP_ASK) { ret = fetch_string(b, text, sizeof(text)) ? capture_ask(current->pid, text, bar) : -C_EFAULT; break; }
-        if ((a == C_CAP_STATE || a == C_CAP_FRAME || a == C_CAP_AREA || (a == C_CAP_ANSWER && b)) && !user_ok(c, sizeof(CCapture))) { ret = -C_EFAULT; break; }
-        if (a == C_CAP_FRAME) {
-            CCapture now;
-            ret = capture_syscall(current->pid, C_CAP_STATE, (int)b, text, &now, bar, core);
-            if (ret < 0) break;
-            if (ret == C_CAPTURE_ON && !user_ok((u64)c_->pixels, (u64)now.w * now.h * 4)) { ret = -C_EFAULT; break; }
-        }
-        ret = capture_syscall(current->pid, (int)a, (int)b, text, c_, bar, core);
-        break;
-    }
-    case SYS_CURSOR: ret = window_cursor_show(current->pid, (int)a); break;
-    case SYS_RANDOM:
-        if (b > 4096 || (b && !user_ok(a, b))) { ret = -C_EFAULT; break; }
-        random_bytes((void *)a, b);
-        ret = 0;
-        break;
-    case SYS_WINDOW_TITLE_COLOR: ret = window_title_color(current->pid, a, (u32)b); break;
-    case SYS_WINDOW_MIN_SIZE: ret = window_min_size(current->pid, a, b, c); break;
-    case SYS_MENU_SET:
-        if (c > 4096 || (c && !user_ok(b, c))) { ret = -C_EFAULT; break; }
-        ret = window_menu_set(current->pid, a, (const char *)b, (int)c);
-        break;
-    case SYS_MENU_GET:
-        if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
-        ret = window_menu_get(a, (char *)b, (int)c);
-        break;
-    case SYS_NET_INFO:
-        if (!user_ok(a, sizeof(CNetInfo))) { ret = -C_EFAULT; break; }
-        net_service();
-        net_info((CNetInfo *)a);
-        ret = 0;
-        break;
-    case SYS_DNS: {
-        char name[128];
-        u32 ip = 0;
-        int r;
-        if (!fetch_string(a, name, sizeof(name)) || !user_ok(b, 4)) { ret = -C_EFAULT; current->net_deadline = 0; break; }
-        net_service();
-        if (!current->net_deadline) current->net_deadline = ticks + (c ? c : 5000);
-        r = net_dns(name, &ip);
-        if (r == 0 && ticks < current->net_deadline) return net_wait(f, nr);
-        current->net_deadline = 0;
-        if (r > 0) { *(u32 *)b = ip; ret = 0; } else ret = r < 0 ? r : -C_ETIMEDOUT;
-        break;
-    }
-    case SYS_TCP_CONNECT: {
-        int st;
-        net_service();
-        if (!current->net_deadline) {
-            int h = net_tcp_open(current->pid, (u32)a, (int)b);
-            if (h < 0) { ret = h; break; }
-            current->net_pending = h;
-            current->net_deadline = ticks + (c ? c : 10000);
-        }
-        st = net_tcp_status(current->pid, current->net_pending);
-        if (st == 0 && ticks < current->net_deadline) return net_wait(f, nr);
-        current->net_deadline = 0;
-        if (st == 1) ret = current->net_pending;
-        else { net_tcp_close(current->pid, current->net_pending); ret = st < 0 ? st : -C_ETIMEDOUT; }
-        break;
-    }
-    case SYS_TCP_SEND: {
-        int n = c > MAX_SYSCALL_TEXT ? MAX_SYSCALL_TEXT : (int)c;
-        if (!user_ok(b, (u64)n)) { ret = -C_EFAULT; break; }
-        net_service();
-        ret = net_tcp_send(current->pid, (int)a, (const u8 *)b, n);
-        if (ret == 0 && n > 0 && !d) {                  /* buffer full: wait a bit */
-            if (!current->net_deadline) current->net_deadline = ticks + 30000;
-            if (ticks < current->net_deadline) return net_wait(f, nr);
-            ret = -C_ETIMEDOUT;
-        }
-        current->net_deadline = 0;
-        break;
-    }
-    case SYS_TCP_RECV: {
-        int n = c > MAX_SYSCALL_TEXT ? MAX_SYSCALL_TEXT : (int)c;
-        if (!user_ok(b, (u64)n)) { ret = -C_EFAULT; break; }
-        net_service();
-        ret = net_tcp_recv(current->pid, (int)a, (u8 *)b, n);
-        if (ret == 0 && d) {
-            if (!current->net_deadline) current->net_deadline = ticks + d;
-            if (ticks < current->net_deadline) return net_wait(f, nr);
-        }
-        current->net_deadline = 0;
-        break;
-    }
-    case SYS_TCP_CLOSE:
-        net_service();
-        net_tcp_close(current->pid, (int)a);
-        ret = 0;
-        break;
-    case SYS_TCP_LISTEN:
-        if (!ssh_is_service(current->pid) && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
-        ret = net_tcp_listen(current->pid, (int)a);
-        break;
-    case SYS_TCP_ACCEPT:
-        if (!user_ok(b, 8)) { ret = -C_EFAULT; break; }
-        net_service();
-        ret = net_tcp_accept(current->pid, (int)a, (u32 *)b, (u32 *)b + 1);
-        break;
-    case SYS_TCP_UNLISTEN: net_tcp_unlisten(current->pid, (int)a); ret = 0; break;
-    case SYS_SSH: {
-        char code[80] = "";                             /* (or a key, C_SSH_FORGET) */
-        if (a == C_SSH_INFO && !user_ok(b, sizeof(CSsh))) { ret = -C_EFAULT; break; }
-        if ((a == C_SSH_CHECK_CODE || a == C_SSH_FORGET) && !fetch_string(b, code, sizeof(code))) { ret = -C_EFAULT; break; }
-        ret = ssh_syscall(current->pid, (int)a, (CSsh *)b, code, current->sudo_until > ticks);
-        break;
-    }
-    case SYS_PING: {
-        int r;
-        net_service();
-        u32 from = 0;
-        int kind = 0;
-        if (d && !user_ok(d, sizeof(CPingResult))) { ret = -C_EFAULT; break; }
-        if (!current->net_deadline) {
-            int s = net_ping_start_ttl((u32)a, (int)c);            /* c: ttl (traceroute), 0 = normal */
-            if (s < 0) { ret = -C_ENETUNREACH; break; }
-            current->net_pending = s;
-            current->net_deadline = ticks + (b ? b : 2000);
-        }
-        r = net_ping_result_ex(current->net_pending, &from, &kind);
-        if (r < 0 && ticks < current->net_deadline) return net_wait(f, nr);
-        current->net_deadline = 0;
-        if (r >= 0 && d) { ((CPingResult *)d)->from = from; ((CPingResult *)d)->kind = kind; }
-        ret = r < 0 ? -C_ETIMEDOUT : r;
-        break;
-    }
-    case SYS_MENU_PICK:
-        if (!is_core_program(current, "taskbar")) { ret = -C_EPERM; break; }
-        ret = window_menu_pick(a, b);
-        break;
-    case SYS_LOCK: ret = compositor_lock(); break;
-    case SYS_GAME_MODE:
-        ret = game_mode_syscall(current->pid, (int)(long)a, current->sudo_until > ticks);
-        break;
-    case SYS_DISKS:
-        if (d <= 0 || d > 262144 || !user_ok(c, d)) { ret = -C_EFAULT; break; }
-        ret = disks_syscall((int)(a & 0xFF), (int)(a >> 8), b, (char *)c, (int)d, current->sudo_until > ticks);
-        break;
-    case SYS_INSTALL:              /* only the setup on its first run, or with sudo: it changes the SSD */
-        if (d < 0 || d > MAX_SYSCALL_TEXT || (d && !user_ok(c, d))) { ret = -C_EFAULT; break; }
-        if (current->sudo_until <= ticks && !setup_first_run()) { ret = -C_EPERM; break; }
-        ret = install_syscall((int)(a & 0xFF), (int)(a >> 8), b, (char *)c, (int)d);
-        break;
-    case SYS_UPDATE: {             /* looking is for everyone, updating needs sudo (or the setup on its first run) */
-        static CUpdate u;
-        if (!user_ok(b, sizeof(CUpdate))) { ret = -C_EFAULT; break; }
-        if (a && current->sudo_until <= ticks && !setup_first_run()) { ret = -C_EPERM; break; }
-        ret = a ? update_run(&u) : update_look(&u);
-        if (ret != -C_EAGAIN) memcpy((void *)b, &u, sizeof(u));
-        break;
-    }
-    case SYS_CORES:
-        if (a == 0 && !user_ok(b, sizeof(CCoreInfo))) { ret = -C_EFAULT; break; }
-        ret = cores_syscall((int)a, b, c);
-        break;
-    case SYS_DEVICES:
-        if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
-        ret = usb_devices_syscall((int)a, (char *)b, (int)c, current->sudo_until > ticks ||
-                                  setup_first_run());
-        break;
-    case SYS_POWER_LATER:
-        if ((long)a != -1 && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
-        ret = compositor_power_later((int)(long)a, (int)b);
-        break;
-    case SYS_NOTIFY: {
-        char t[256];
-        if (b == 0 || b > 255 || !user_ok(a, b)) { ret = -C_EFAULT; break; }
-        memcpy(t, (void *)a, b);
-        t[b] = 0;
-        notify_from_program(current->path, current->name, t);
-        ret = 0;
-        break;
-    }
-    case SYS_HARDWARE:
-        if (b <= 0 || b > 64 || !user_ok(a, (u64)b * sizeof(CHwDevice))) { ret = -C_EFAULT; break; }
-        ret = hardware_list((CHwDevice *)a, (int)b);
-        break;
-    case SYS_USERS:
-        if (b <= 0 || b > 16 || !user_ok(a, (u64)b * sizeof(CUser))) { ret = -C_EFAULT; break; }
-        ret = users_list((CUser *)a, (int)b);
-        break;
-    case SYS_USER_ADD: case SYS_USER_DELETE: case SYS_USER_RIGHTS: case SYS_USER_PASSWORD: {
-        char name[40], pw[130];
-        if (current->sudo_until <= ticks && sudo_has_password()) { ret = -C_EPERM; break; }   /* only with sudo */
-        if (!fetch_string(a, name, sizeof(name))) { ret = -C_EFAULT; break; }
-        pw[0] = 0;
-        if ((nr == SYS_USER_ADD || nr == SYS_USER_PASSWORD) && b && !fetch_string(b, pw, sizeof(pw))) { ret = -C_EFAULT; break; }
-        if (nr == SYS_USER_ADD) ret = users_add(name, pw[0] ? pw : 0, (u32)c);
-        else if (nr == SYS_USER_DELETE) ret = users_delete(name, (int)b);
-        else if (nr == SYS_USER_RIGHTS) ret = users_set_rights(name, (u32)b);
-        else ret = users_set_password(name, pw[0] ? pw : 0);
-        memset(pw, 0, sizeof(pw));
-        break;
-    }
-    case SYS_RESET_PC:
-        if (current->sudo_until <= ticks && sudo_has_password()) { ret = -C_EPERM; break; }   /* no password set: nothing to protect */
-        klog("%s resets the PC", current->name);
-        system_reset();
-        break;
-    case SYS_BATTERY:
-        if (!a) { battery_retry(); ret = 0; break; }
-        if (!user_ok(a, sizeof(CBattery))) { ret = -C_EFAULT; break; }
-        battery_get((CBattery *)a);
-        ret = 0;
-        break;
-    case SYS_HW_SENSORS:
-        if (b <= 0 || b > 32 || !user_ok(a, (u64)b * sizeof(CHwSensor))) { ret = -C_EFAULT; break; }
-        ret = hardware_sensors((CHwSensor *)a, (int)b);
-        break;
-    case SYS_WIFI:
-        if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
-        ret = wifi_syscall((int)a, (char *)b, (int)c);
-        break;
-    case SYS_GPU:
-        if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
-        ret = gpu_syscall((int)a, (char *)b, (int)c, current->sudo_until > ticks);
-        break;
-    case SYS_NET_DEVICES:
-        if (b > 8 || !user_ok(a, b * 8)) { ret = -C_EFAULT; break; }
-        ret = net_devices((u32 *)a, (int)b);
-        break;
-    case SYS_REBOOT:
-        /* only the taskbar may restart the PC -- or a program after sudo, or the setup (after installing) */
-        if (!is_core_program(current, "taskbar") && current->sudo_until <= ticks && !setup_first_run()) { ret = -C_EPERM; break; }
-        power_down(1);
-        break;
-    case SYS_SUDO: {
-        char pw[130], npw[130];
-        int has_pw = a && fetch_string(a, pw, sizeof(pw)), has_new = b && fetch_string(b, npw, sizeof(npw));
-        ret = sudo_call(&current->sudo_until, has_pw ? pw : 0, has_new ? npw : 0);
-        memset(pw, 0, sizeof(pw));
-        memset(npw, 0, sizeof(npw));
-        break;
-    }
-    case SYS_POWEROFF:
-        /* the taskbar (its menu) may switch off -- other programs only after sudo */
-        if (!is_core_program(current, "taskbar") && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
-        klog("%s switches the PC off", current->name);
-        power_down(0);
-        break;
-    case SYS_PREF_GET: {
-        char key[48];
-        if (!fetch_string(a, key, sizeof(key)) || c > 256 || !user_ok(b, c)) { ret = -C_EFAULT; break; }
-        ret = prefs_syscall_get(prefs_owner(), key, (void *)b, (int)c);
-        break;
-    }
-    case SYS_PREF_SET: {
-        char key[48];
-        if (!fetch_string(a, key, sizeof(key)) || d > 256 || !user_ok(c, d)) { ret = -C_EFAULT; break; }
-        /* the first-start setup may set up the system (before that there is nothing to protect) */
-        ret = prefs_syscall_set(prefs_owner(), current->sudo_until > ticks ||
-                                setup_first_run(),
-                                key, (int)b, (const void *)c, (int)d);
-        if (ret >= 0 && !strcmp(key, "system.setup_done")) users_ensure();   /* the setup is done: the first user */
-        break;
-    }
-    case SYS_PREF_LIST: {
-        int type;
-        if (!user_ok(b, 48)) { ret = -C_EFAULT; break; }
-        ret = prefs_entry((int)a, (char *)b, &type);
-        if (ret == 0) ret = type;
-        break;
-    }
-    case SYS_CRASH:                                 /* a: 0 kernel, 1 hang, 2 mce, 3 ram, 4 gpu, 5 corrected, 6 nmi */
-        if (current->sudo_until <= ticks) { ret = -C_EPERM; break; }
-        ret = guard_simulate((int)a, current->name);    /* guard.c: the fault simulator */
-        break;
-    case SYS_DISK_INFO:
-        if (!user_ok(a, sizeof(CDiskInfo))) { ret = -C_EFAULT; break; }
-        ret = guard_disk_info((CDiskInfo *)a);
-        break;
-    case SYS_CLIPBOARD: ret = a == C_CLIPBOARD_SET ? clipboard_set(b, c) : clipboard_get(b, c); break;
     case SYS_PIPE:
-    case SYS_PIPE2: {
-        int fds[2] = {-1, -1}, k = 0;
-        Pipe *pp;
-        if (!user_ok(a, 8)) { ret = -C_EFAULT; break; }
-        for (int fd = 3; fd < MAX_FILES && k < 2; fd++) if (!current->files[fd].used) fds[k++] = fd;
-        if (k < 2) { ret = -C_EMFILE; break; }
-        if (!(pp = pipe_new())) { ret = -C_ENOMEM; break; }
-        for (k = 0; k < 2; k++) {
-            OpenFile *o = &current->files[fds[k]];
-            memset(o, 0, sizeof(*o));
-            o->used = 1;
-            o->pipe = pp;
-            o->wend = k;
-            o->flags = (nr == SYS_PIPE2 ? (int)b : 0) & O_NONBLOCK_;
-        }
-        ((int *)a)[0] = fds[0];
-        ((int *)a)[1] = fds[1];
-        ret = 0;
-        break;
-    }
+    case SYS_PIPE2: ret = sys_pipe(nr, a, b); break;
     case SYS_DUP:
-    case SYS_DUP2: {
-        int to = -1;
-        OpenFile *o = fd_get(a);
-        if (!o) { ret = -C_EBADF; break; }
-        if (nr == SYS_DUP) { for (int fd = 0; fd < MAX_FILES; fd++) if (!current->files[fd].used) { to = fd; break; } }
-        else to = (int)b;
-        if (to < 0 || to >= MAX_FILES) { ret = to < 0 ? -C_EMFILE : -C_EBADF; break; }
-        if (to == (int)a) { ret = to; break; }
-        if (current->files[to].used) file_close(&current->files[to]);
-        current->files[to] = *o;
-        if (o->pipe) pipe_ref(o->pipe, o->wend);
-        if (o->chr) chardev_ref(o->chr);
-        ret = to;
+    case SYS_DUP2: ret = sys_dup(nr, a, b); break;
+    case SYS_FCNTL: ret = sys_fcntl(a, b, c); break;
+    case SYS_IOCTL: ret = sys_ioctl(a, b, c); break;
+    case SYS_WAIT4:
+        ret = sys_wait4(a, b, c, &wait);
+        if (wait) return net_wait(f, nr);
         break;
-    }
-    case SYS_FCNTL: {                                   /* only what commands need: the O_NONBLOCK flag */
-        OpenFile *o = fd_get(a);
-        if (!o) { ret = -C_EBADF; break; }
-        if (b == 3) ret = o->flags;                     /* F_GETFL */
-        else if (b == 4) { o->flags = (o->flags & ~O_NONBLOCK_) | ((int)c & O_NONBLOCK_); ret = 0; }   /* F_SETFL */
-        else ret = 0;                                   /* F_GETFD / F_SETFD: no exec, nothing to do */
-        break;
-    }
-    case SYS_IOCTL: {                                   /* the terminal calls on a Terminal pipe */
-        OpenFile *o = fd_get(a);
-        Pipe *pp = o ? o->pipe : 0;
-        if (!o) { ret = -C_EBADF; break; }
-        if (o->chr) { ret = chardev_ioctl(o->chr, b, c); break; }   /* a driver's device */
-        if (b == 0x5490 && pp) { pp->tty = 1; ret = 0; break; }   /* Colibri: "this pipe is a terminal" (the Terminal says so) */
-        if (!pp || !pp->tty) { ret = -C_ENOTTY; break; }
-        if (b == 0x5401) {                              /* TCGETS: the kernel's struct termios is 36 bytes (glibc */
-            if (!user_ok(c, 36)) { ret = -C_EFAULT; break; }   /* keeps exactly that much room: more breaks its stack) */
-            memset((void *)c, 0, 36);
-            ((u32 *)c)[3] = pp->lflag;
-            ret = 0;
-        } else if (b == 0x5402 || b == 0x5403 || b == 0x5404) {   /* TCSETS(W/F) */
-            if (!user_ok(c, 16)) { ret = -C_EFAULT; break; }
-            pp->lflag = ((u32 *)c)[3];
-            ret = 0;
-        } else if (b == 0x5413) {                       /* TIOCGWINSZ */
-            if (!user_ok(c, 8)) { ret = -C_EFAULT; break; }
-            ((u16 *)c)[0] = pp->rows;
-            ((u16 *)c)[1] = pp->cols;
-            ((u16 *)c)[2] = ((u16 *)c)[3] = 0;
-            ret = 0;
-        } else if (b == 0x5414) {                       /* TIOCSWINSZ */
-            if (!user_ok(c, 8)) { ret = -C_EFAULT; break; }
-            pp->rows = ((u16 *)c)[0];
-            pp->cols = ((u16 *)c)[1];
-            ret = 0;
-        } else ret = -C_EINVAL;
-        break;
-    }
-    case SYS_WAIT4: {                                   /* (pid, status*, options): wait for a program it started */
-        int pid = (int)a, found = -1;
-        Process *child = pid > 0 ? proc_find(pid) : 0;
-        if (b && !user_ok(b, 4)) { ret = -C_EFAULT; break; }
-        if (pid <= 0) { ret = -C_EINVAL; break; }       /* only one given program (enough for the shell) */
-        if (child && child->state != PS_DEAD) {
-            if (child->parent != current->pid) { ret = -C_ECHILD; break; }
-            if (c & 1) { ret = 0; break; }              /* WNOHANG */
-            return net_wait(f, nr);
-        }
-        for (int k = 0; k < 32; k++) if (exits[k].pid == pid && exits[k].parent == current->pid) found = k;
-        if (found < 0) { ret = -C_ECHILD; break; }
-        if (b) *(int *)b = (exits[found].code & 0xFF) << 8;
-        exits[found].pid = 0;
-        ret = pid;
-        break;
-    }
     case SYS_GETPPID: ret = current->parent; break;
-    case SYS_GETCWD: {
-        int n = strlen(current->cwd[0] ? current->cwd : "/") + 1;
-        if (!user_ok(a, b) || (u64)n > b) { ret = -C_EFAULT; break; }
-        memcpy((void *)a, current->cwd[0] ? current->cwd : "/", n);
-        ret = n;
-        break;
-    }
-    case SYS_CHDIR: {
-        char path[256];
-        Node *node;
-        if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
-        node = node_find(path);
-        if (!node) { ret = -C_ENOENT; break; }
-        if (!node->is_dir) { ret = -C_ENOTDIR; break; }
-        format(current->cwd, sizeof(current->cwd), "%s", path);
-        ret = 0;
-        break;
-    }
-    case SYS_RENAME: {
-        char from[256], to[256];
-        Node *node;
-        if ((fp_r = fetch_path(a, from, sizeof(from))) <= 0 || (fp_r = fetch_path(b, to, sizeof(to))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
-        if (!(node = node_find(from))) { ret = -C_ENOENT; break; }
-        if (path_fixed(from) || path_locked(to)) { ret = -C_EPERM; break; }
-        ret = node_rename(node, to);
-        break;
-    }
-    case SYS_SPAWN_EX: {                                /* start a command: arguments, its 0/1/2, sudo, folder */
-        CSpawn sp;
-        StartSetup st;
-        char path[256], cwd[256], strs[2048];
-        const char *argv[MAX_ARGS];
-        int argc = 0, used = 0;
-        if (!user_ok(a, sizeof(CSpawn))) { ret = -C_EFAULT; break; }
-        sp = *(CSpawn *)a;
-        if ((fp_r = fetch_path((u64)sp.path, path, sizeof(path))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
-        if (sp.argc < 0 || sp.argc > MAX_ARGS || (sp.argc && !user_ok((u64)sp.argv, sp.argc * 8ull))) { ret = -C_EINVAL; break; }
-        for (; argc < sp.argc; argc++) {
-            u64 s = (u64)sp.argv[argc];
-            if (used >= (int)sizeof(strs) - 1 || !fetch_string(s, strs + used, sizeof(strs) - used)) break;
-            argv[argc] = strs + used;
-            used += strlen(strs + used) + 1;
-        }
-        if (argc < sp.argc) { ret = -C_E2BIG; break; }
-        if (!argc) { argv[0] = path; argc = 1; }
-        if (current->confined) {
-            /* A confined program may start a command of the system's (/system/bin), confined like itself: the
-               same folder, never more rights, never sudo. That one may start nothing more, and three at a time at most
-               (a viewer: the reader of its file, the one every program has for c_file_type, one more) */
-            int mine = 0;
-            for (int i = 0; i < MAX_PROCS; i++) if (procs[i].parent == current->pid && procs[i].state != PS_FREE && procs[i].state != PS_DEAD) mine++;
-            if (!below(path, "/system/bin") || (current->confined & C_SPAWN_STARTED_CONFINED) || mine >= 3) { ret = -C_EPERM; break; }
-            sp.flags = C_SPAWN_CONFINED | (sp.flags & current->confined & C_SPAWN_FOLDERS);
-            sp.cwd = 0;
-            if (sp.memory_mb <= 0 || sp.memory_mb > 1024) sp.memory_mb = 1024;
-        }
-        st.from = current;
-        st.fds[0] = sp.fd_in;
-        st.fds[1] = sp.fd_out;
-        st.fds[2] = sp.fd_err;
-        st.sudo = sp.flags & C_SPAWN_SUDO;
-        st.confined = sp.flags & C_SPAWN_CONFINED ? sp.flags & (C_SPAWN_CONFINED | C_SPAWN_FOLDERS) : 0;
-        st.memory = (u64)(sp.memory_mb > 0 && sp.memory_mb < 1 << 20 ? sp.memory_mb : 256) << 20;
-        st.cwd = 0;
-        if (current->confined) st.confined |= C_SPAWN_STARTED_CONFINED | (current->confined & C_SPAWN_FILES_HERE);   /* (its folder: the starter's) */
-        if (sp.cwd) {
-            if ((fp_r = fetch_path((u64)sp.cwd, cwd, sizeof(cwd))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
-            st.cwd = cwd;
-            if (st.confined) st.confined |= C_SPAWN_FILES_HERE;
-        }
-        ret = process_start_args(path, argc, argv, &st);
-        break;
-    }
-    case SYS_SUDO_TICKET: {
-        /* The sudo command: (0) = does this window still have a yes? (password) = check it.
-           A yes counts 5 minutes for this window only (its session). */
-        Process *leader = proc_find(session_of(current));
-        int is_sudo = !strcmp(current->path, "/system/bin/sudo"), is_leader = leader == current;
-        if (!is_sudo && !is_leader) { ret = -C_EPERM; break; }
-        if (a == (u64)-1) { if (leader) leader->sudo_ticket = 0; current->sudo_until = 0; ret = 0; break; }   /* sudo -k */
-        if (!sudo_has_password()) { current->sudo_until = ticks + 5 * 60 * 1000; ret = 0; break; }       /* none set: nothing to protect */
-        if (!a) {
-            if (leader && leader->sudo_ticket > ticks) { current->sudo_until = leader->sudo_ticket; ret = 0; }
-            else ret = -C_EPERM;
-            break;
-        }
-        {
-            char pw[130];
-            if (!fetch_string(a, pw, sizeof(pw))) { ret = -C_EFAULT; break; }
-            current->sudo_until = 0;
-            ret = sudo_call(&current->sudo_until, pw, 0);
-            memset(pw, 0, sizeof(pw));
-            if (ret == 0 && leader) leader->sudo_ticket = current->sudo_until;
-        }
-        break;
-    }
+    case SYS_GETCWD: ret = sys_getcwd(a, b); break;
+    case SYS_CHDIR: ret = sys_chdir(a); break;
+    case SYS_RENAME: ret = sys_rename(a, b); break;
     case SYS_KILL:
-        if (!proc_find(a) || proc_find(a)->kernel) { ret = -C_EINVAL; break; }
-        if (current->confined && proc_find(a)->parent != current->pid) { ret = -C_EPERM; break; }   /* only what it started itself */
-        if ((int)a != current->pid && process_is_system(proc_find(a)) && !started_by(proc_find(a), current->pid) &&
-            current->sudo_until <= ticks && sudo_has_password()) { ret = -C_EPERM; break; }   /* Colibri's own: only with the password */
-        klog("%s ends %s (%d)", current->name, proc_find(a)->name, (int)a);
-        process_kill(a, 0);
-        ret = 0;
-        if ((int)a == current->pid) return schedule(f);
+        ret = sys_kill(a);
+        if (ret == 0 && (int)a == current->pid) return schedule(f);   /* it ended itself */
         break;
-    default:
-        return linux_syscall(f);                        /* the Linux translator (linux.c) */
+    default: {
+        Frame *r = other_calls(f, nr, a, b, c, d);      /* the Colibri calls */
+        return r ? r : linux_syscall(f);                /* the rest: the Linux translator (linux.c) */
+    }
     }
     f->rax = ret;
     return f;

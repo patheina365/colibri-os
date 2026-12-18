@@ -64,7 +64,7 @@ int timingsafe_bcmp(const void *x, const void *y, size_t n) {
 
 int vsnprintf(char *out, size_t max, const char *f, va_list ap) {
     size_t n = 0;
-#define PUT(c) do { if (n + 1 < max) out[n] = (c); n++; } while (0)
+#define PUT(c) do { char put_ = (char)(c); if (n + 1 < max) out[n] = put_; n++; } while (0)   /* (c once, also when full: PUT(buf[--len]) must count down) */
     for (; *f; f++) {
         char buf[32], pad = ' ', *s;
         int width = 0, left = 0, lng = 0, len, i, prec = -1;

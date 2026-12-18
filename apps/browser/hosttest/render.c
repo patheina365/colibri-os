@@ -84,6 +84,105 @@ static char *read_file(const char *p, size_t *n) {
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
 
+/* the style sheets of <link rel=stylesheet>: from the web (cached) or from a file */
+static void load_css(Document *d) {
+    for (int i = 0; i < d->ncss; i++) {
+        if (!d->css[i].url) continue;
+        Url u;
+        if (url_parse(d->css[i].url, &u) == 0 && strcmp(u.scheme, "file")) {
+            size_t m;
+            d->css[i].text = fetch(d->css[i].url, &m);
+            fprintf(stderr, "css %s: %zu bytes\n", d->css[i].url, m);
+        } else if (url_parse(d->css[i].url, &u) == 0 && !strcmp(u.scheme, "file")) {
+            size_t m;
+            char *t = read_file(u.path, &m);
+            if (t) d->css[i].text = t;
+        }
+    }
+}
+
+#ifdef WITH_JS
+/* run the page's scripts for up to $JS ms (1500), laying out again when they change the page */
+static void run_js(Document *d, Layout *l, const char *url, int W) {
+    double j0 = now();
+    JsPage *js = js_page_new(d, url);
+    hook_doc = d; hook_lay = l; hook_w = W;
+    js_set_layout_hook(js, hook_layout, 0);
+    js_set_view(js, W, 800, 0);
+    double busy_late = 0; int ticks_late = 0;
+    int limit = atoi(getenv("JS")) > 1 ? atoi(getenv("JS")) : 1500, changed = 0;
+    while (js && now() - j0 < limit) {
+        double k0 = now();
+        int next = js_tick(js);
+        if (now() - j0 > 6000) { busy_late += now() - k0; ticks_late++; }
+
+        int ch = js_take_changes(js);
+        changed |= ch;
+        if (getenv("STEADY") && (ch & JS_CH_DOM) && now() - j0 > 3000) {
+            /* like the UI: style + lay out again after a script changed the page */
+            static int nre; static double re_ms;
+            double r0 = now();
+            css_compute(d, W); layout_free(l); memset(l, 0, sizeof(*l)); layout_document(d, l, W, 800);
+            re_ms += now() - r0; nre++;
+            fprintf(stderr, "steady relayout %d at %.0f ms: %.1f ms (total %.0f)\n", nre, now() - j0, now() - r0, re_ms);
+        }
+        if (next < 0) break;
+        usleep((next > 20 ? 20 : next) * 1000);
+    }
+    if (getenv("STEADY")) fprintf(stderr, "steady js: %.0f ms in %d ticks after 6 s\n", busy_late, ticks_late);
+    char nav[2048];
+    if (js && js_take_nav(js, nav, sizeof(nav))) fprintf(stderr, "js navigates to %s\n", nav);
+    fprintf(stderr, "js: %.0f ms, changes %d, forced layouts %d (%.0f ms), title now: %s\n", now() - j0, changed, hook_n, hook_ms, d->title);
+    if (getenv("DOM")) { Buf b = {0}; html_serialize(d->root, &b, 0); fwrite(b.data, 1, b.len, stdout); buf_free(&b); }
+    if (changed & JS_CH_DOM) {
+        css_compute(d, W);
+        layout_free(l);
+        memset(l, 0, sizeof(*l));
+        layout_document(d, l, W, 800);
+    }
+    js_page_free(js);
+}
+#endif
+
+/* a window of W x 800 points: whole repaints and 80-point scroll steps, as the UI does them */
+static void bench(Layout *l, int W, int scale) {
+    CWindow v = {0};
+    v.scale = scale; v.w = W; v.h = 800; v.pw = W * v.scale; v.ph = 800 * v.scale;
+    v.pixels = calloc((size_t)v.pw * v.ph, 4);
+    int reps = 0; double b0 = now();
+    for (int y = 0; y + 800 <= l->height && reps < 20; y += 400, reps++) { c_clip(&v, 0, 0, 0, 0); paint_layout(&v, l, 0, 0, W, y, 800); }
+    double b1 = now();
+    int steps = 0;
+    for (int y = 0; y + 880 <= l->height && steps < 60; y += 80, steps++) {
+        memmove(v.pixels, v.pixels + (size_t)80 * v.scale * v.pw, (size_t)v.pw * 4 * (800 - 80) * v.scale);
+        c_clip(&v, 0, 0, 0, 0); paint_layout(&v, l, 0, 720, W, y + 720, 80);
+    }
+    double b2 = now();
+    fprintf(stderr, "bench: full repaint %.1f ms (x%d), scroll step %.2f ms (x%d), %dx%d px\n",
+            reps ? (b1 - b0) / reps : 0, reps, steps ? (b2 - b1) / steps : 0, steps, v.pw, v.ph);
+}
+
+/* every item of the layout, for comparing */
+static void print_items(const Layout *l) {
+    for (int i = 0; i < l->n; i++) {
+        const Item *it = &l->items[i];
+        fprintf(stderr, "item %2d kind=%d L%d %4d,%4d %4dx%3d f%d text=%.40s\n", i, it->kind, it->layer, it->x, it->y, it->w, it->h,
+                it->font, it->kind == 1 && it->text ? it->text : "");
+    }
+}
+
+/* the picture as a PPM file */
+static void write_ppm(const char *path, const CWindow *win) {
+    FILE *o = fopen(path, "wb");
+    fprintf(o, "P6\n%d %d\n255\n", win->pw, win->ph);
+    for (long i = 0; i < (long)win->pw * win->ph; i++) {
+        uint32_t p = win->pixels[i];
+        unsigned char rgb[3] = {(p >> 16) & 255, (p >> 8) & 255, p & 255};
+        fwrite(rgb, 1, 3, o);
+    }
+    fclose(o);
+}
+
 int main(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "usage\n"); return 1; }
     size_t n;
@@ -99,19 +198,7 @@ int main(int argc, char **argv) {
     double t0 = now();
     Document *d = html_parse(data, n, url);
     double t1 = now();
-    for (int i = 0; i < d->ncss; i++) {
-        if (!d->css[i].url) continue;
-        Url u;
-        if (url_parse(d->css[i].url, &u) == 0 && strcmp(u.scheme, "file")) {
-            size_t m;
-            d->css[i].text = fetch(d->css[i].url, &m);
-            fprintf(stderr, "css %s: %zu bytes\n", d->css[i].url, m);
-        } else if (url_parse(d->css[i].url, &u) == 0 && !strcmp(u.scheme, "file")) {
-            size_t m;
-            char *t = read_file(u.path, &m);
-            if (t) d->css[i].text = t;
-        }
-    }
+    load_css(d);
     css_compute(d, W);
     double t2 = now();
     Layout l = {0};
@@ -119,43 +206,7 @@ int main(int argc, char **argv) {
     double t3 = now();
 #ifdef WITH_JS
     if (getenv("JS") && js_page_has_scripts(d)) {
-        double j0 = now();
-        JsPage *js = js_page_new(d, url);
-        hook_doc = d; hook_lay = &l; hook_w = W;
-        js_set_layout_hook(js, hook_layout, 0);
-        js_set_view(js, W, 800, 0);
-        double busy_late = 0; int ticks_late = 0;
-        int limit = atoi(getenv("JS")) > 1 ? atoi(getenv("JS")) : 1500, changed = 0;
-        while (js && now() - j0 < limit) {
-            double k0 = now();
-            int next = js_tick(js);
-            if (now() - j0 > 6000) { busy_late += now() - k0; ticks_late++; }
-
-            int ch = js_take_changes(js);
-            changed |= ch;
-            if (getenv("STEADY") && (ch & JS_CH_DOM) && now() - j0 > 3000) {
-                /* like the UI: style + lay out again after a script changed the page */
-                static int nre; static double re_ms;
-                double r0 = now();
-                css_compute(d, W); layout_free(&l); memset(&l, 0, sizeof(l)); layout_document(d, &l, W, 800);
-                re_ms += now() - r0; nre++;
-                fprintf(stderr, "steady relayout %d at %.0f ms: %.1f ms (total %.0f)\n", nre, now() - j0, now() - r0, re_ms);
-            }
-            if (next < 0) break;
-            usleep((next > 20 ? 20 : next) * 1000);
-        }
-        if (getenv("STEADY")) fprintf(stderr, "steady js: %.0f ms in %d ticks after 6 s\n", busy_late, ticks_late);
-        char nav[2048];
-        if (js && js_take_nav(js, nav, sizeof(nav))) fprintf(stderr, "js navigates to %s\n", nav);
-        fprintf(stderr, "js: %.0f ms, changes %d, forced layouts %d (%.0f ms), title now: %s\n", now() - j0, changed, hook_n, hook_ms, d->title);
-        if (getenv("DOM")) { Buf b = {0}; html_serialize(d->root, &b, 0); fwrite(b.data, 1, b.len, stdout); buf_free(&b); }
-        if (changed & JS_CH_DOM) {
-            css_compute(d, W);
-            layout_free(&l);
-            memset(&l, 0, sizeof(l));
-            layout_document(d, &l, W, 800);
-        }
-        js_page_free(js);
+        run_js(d, &l, url, W);
         t3 = now();
     }
 #endif
@@ -169,39 +220,11 @@ int main(int argc, char **argv) {
     c_clip(&win, 0, 0, 0, 0);
     paint_layout(&win, &l, 0, 0, W, 0, H);
     double t4 = now();
-    if (getenv("BENCH")) {
-        /* a window of W x 800 points: whole repaints and 80-point scroll steps, as the UI does them */
-        CWindow v = {0};
-        v.scale = win.scale; v.w = W; v.h = 800; v.pw = W * v.scale; v.ph = 800 * v.scale;
-        v.pixels = calloc((size_t)v.pw * v.ph, 4);
-        int reps = 0; double b0 = now();
-        for (int y = 0; y + 800 <= l.height && reps < 20; y += 400, reps++) { c_clip(&v, 0, 0, 0, 0); paint_layout(&v, &l, 0, 0, W, y, 800); }
-        double b1 = now();
-        int steps = 0;
-        for (int y = 0; y + 880 <= l.height && steps < 60; y += 80, steps++) {
-            memmove(v.pixels, v.pixels + (size_t)80 * v.scale * v.pw, (size_t)v.pw * 4 * (800 - 80) * v.scale);
-            c_clip(&v, 0, 0, 0, 0); paint_layout(&v, &l, 0, 720, W, y + 720, 80);
-        }
-        double b2 = now();
-        fprintf(stderr, "bench: full repaint %.1f ms (x%d), scroll step %.2f ms (x%d), %dx%d px\n",
-                reps ? (b1 - b0) / reps : 0, reps, steps ? (b2 - b1) / steps : 0, steps, v.pw, v.ph);
-    }
+    if (getenv("BENCH")) bench(&l, W, win.scale);
     fprintf(stderr, "title: %s\nparse %.1f ms, css %.1f ms, layout %.1f ms (%d items, h=%d), paint %.1f ms\n",
             d->title, t1 - t0, t2 - t1, t3 - t2, l.n, l.height, t4 - t3);
     if (getenv("PROF")) { extern void prof_report(void); prof_report(); }
-    if (getenv("ITEMS"))
-        for (int i = 0; i < l.n; i++) {
-            Item *it = &l.items[i];
-            fprintf(stderr, "item %2d kind=%d L%d %4d,%4d %4dx%3d f%d text=%.40s\n", i, it->kind, it->layer, it->x, it->y, it->w, it->h,
-                    it->font, it->kind == 1 && it->text ? it->text : "");
-        }
-    FILE *o = fopen(argv[3], "wb");
-    fprintf(o, "P6\n%d %d\n255\n", win.pw, win.ph);
-    for (long i = 0; i < (long)win.pw * win.ph; i++) {
-        uint32_t p = win.pixels[i];
-        unsigned char rgb[3] = {(p >> 16) & 255, (p >> 8) & 255, p & 255};
-        fwrite(rgb, 1, 3, o);
-    }
-    fclose(o);
+    if (getenv("ITEMS")) print_items(&l);
+    write_ppm(argv[3], &win);
     return 0;
 }

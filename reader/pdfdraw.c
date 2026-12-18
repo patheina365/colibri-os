@@ -1194,135 +1194,167 @@ static void inline_picture(Draw *d, Lex *l, Obj *res) {     /* BI settings ID by
 #define W1(a) ((a) << 16)
 #define W2(a, b) ((a) << 16 | (b) << 8)
 #define W3(a, b, c) ((a) << 16 | (b) << 8 | (c))
+/* The orders, in groups: each says 1 when the order was one of its own. v[0 .. n-1]: the operands before it */
+#define F(i) ((float)(n > (i) ? pdf_num(&v[i], 0) : 0))
+#define HAVE(k) if (n < (k)) break
+
+/* the state and paths */
+static int ops_state(Draw *d, int op, Obj *v, int n, Obj *res, int floor_) {
+    CPdf *p = d->p;
+    State *s = &d->s[d->n];
+    switch (op) {
+    case W1('q'): push(d); break;
+    case W1('Q'): if (d->n > floor_) pop(d); break;
+    case W2('c', 'm'): HAVE(6); s->m = c_matrix_mul((CMatrix){F(0), F(1), F(2), F(3), F(4), F(5)}, s->m); break;
+    case W1('w'): s->pen.width = fabsf(F(0)); break;
+    case W1('J'): s->pen.cap = (int)within(F(0), 0, 2); break;
+    case W1('j'): s->pen.join = (int)within(F(0), 0, 2); break;
+    case W1('M'): s->pen.miter = F(0); break;
+    case W1('d'): HAVE(2); s->pen.dashes = pdf_numbers(p, &v[0], s->pen.dash, C_DASHES); s->pen.dash_start = F(1); break;
+    case W2('g', 's'): HAVE(1); if (v[0].t == O_NAME) ext_state(d, pdf_key(p, pdf_key(p, res, "ExtGState"), v[0].v.s), res); break;
+    /* paths */
+    case W1('m'): HAVE(2); c_path_move(&d->path, F(0), F(1)); break;
+    case W1('l'): HAVE(2); c_path_line(&d->path, F(0), F(1)); break;
+    case W1('c'): HAVE(6); c_path_curve(&d->path, F(0), F(1), F(2), F(3), F(4), F(5)); break;
+    case W1('v'): HAVE(4); c_path_curve(&d->path, d->path.x, d->path.y, F(0), F(1), F(2), F(3)); break;
+    case W1('y'): HAVE(4); c_path_curve(&d->path, F(0), F(1), F(2), F(3), F(2), F(3)); break;
+    case W1('h'): c_path_close(&d->path); break;
+    case W2('r', 'e'): HAVE(4); c_path_rect(&d->path, F(0), F(1), F(2), F(3)); break;
+    case W1('S'): end_path(d, 0, 1); break;
+    case W1('s'): c_path_close(&d->path); end_path(d, 0, 1); break;
+    case W1('f'): case W1('F'): end_path(d, 1, 0); break;
+    case W2('f', '*'): end_path(d, 2, 0); break;
+    case W1('B'): end_path(d, 1, 1); break;
+    case W2('B', '*'): end_path(d, 2, 1); break;
+    case W1('b'): c_path_close(&d->path); end_path(d, 1, 1); break;
+    case W2('b', '*'): c_path_close(&d->path); end_path(d, 2, 1); break;
+    case W1('n'): end_path(d, 0, 0); break;
+    case W1('W'): d->clip = 1; break;
+    case W2('W', '*'): d->clip = 2; break;
+    default: return 0;
+    }
+    return 1;
+}
+
+/* colours and shadings */
+static int ops_colour(Draw *d, int op, Obj *v, int n, Obj *res) {
+    CPdf *p = d->p;
+    State *s = &d->s[d->n];
+    float f[6];
+    switch (op) {
+    case W1('g'): case W1('G'): f[0] = F(0); set_color(d, op == W1('G'), &cs_gray, f); break;
+    case W2('r', 'g'): case W2('R', 'G'): HAVE(3); for (int i = 0; i < 3; i++) f[i] = F(i); set_color(d, op == W2('R', 'G'), &cs_rgb, f); break;
+    case W1('k'): case W1('K'): HAVE(4); for (int i = 0; i < 4; i++) f[i] = F(i); set_color(d, op == W1('K'), &cs_cmyk, f); break;
+    case W2('c', 's'): case W2('C', 'S'): HAVE(1); set_color(d, op == W2('C', 'S'), cs_load(p, &v[0], res, 0), 0); break;
+    case W2('s', 'c'): case W2('S', 'C'): case W3('s', 'c', 'n'): case W3('S', 'C', 'N'): {
+        int w = op == W2('S', 'C') || op == W3('S', 'C', 'N');
+        float x[MOST_OUT];
+        for (int i = 0; i < MOST_OUT; i++) x[i] = F(i);
+        if (s->cs[w]->kind == CS_PATTERN) {
+            if (n && v[n - 1].t == O_NAME) s->pattern[w] = pdf_key(p, pdf_key(p, res, "Pattern"), v[n - 1].v.s);
+            if (s->cs[w]->base && n > 1 && !d->plain) s->color[w] = cs_color(s->cs[w]->base, x);
+        } else set_color(d, w, s->cs[w], x);
+        break;
+    }
+    case W2('s', 'h'): {
+        Run r;
+        void *who;
+        CShade how;
+        HAVE(1);
+        if (v[0].t != O_NAME || d->text || d->off) break;
+        if (run_load(d, &r, pdf_key(p, pdf_key(p, res, "Shading"), v[0].v.s), s->m, res, 0)) { how = run_how(&r, &who); fill_clip(painter(d, 0), how, who, 0); }
+        free(r.mesh.pixels);
+        break;
+    }
+    default: return 0;
+    }
+    return 1;
+}
+
+/* text */
+static int ops_text(Draw *d, int op, Obj *v, int n, Obj *res) {
+    CPdf *p = d->p;
+    State *s = &d->s[d->n];
+    switch (op) {
+    case W2('B', 'T'): d->tm = d->tl = c_matrix_none; c_path_clear(&d->letters); break;
+    case W2('E', 'T'): if (d->letters.ops && !d->text) { c_paint_clip(&s->clip, &d->letters, c_matrix_none, 0); s->soft_ready = 0; } c_path_clear(&d->letters); break;
+    case W2('T', 'c'): s->char_space = F(0); break;
+    case W2('T', 'w'): s->word_space = F(0); break;
+    case W2('T', 'z'): s->squeeze = F(0) / 100; break;
+    case W2('T', 'L'): s->leading = F(0); break;
+    case W2('T', 'f'): HAVE(2); if (v[0].t == O_NAME) s->font = pdf_font_load(p, pdf_key(p, pdf_key(p, res, "Font"), v[0].v.s)); s->size = F(1); break;
+    case W2('T', 'r'): s->mode = (int)within(F(0), 0, 7); break;
+    case W2('T', 's'): s->rise = F(0); break;
+    case W2('T', 'D'): s->leading = -F(1);      /* fall through */
+    case W2('T', 'd'): HAVE(2); d->tm = d->tl = c_matrix_mul((CMatrix){1, 0, 0, 1, F(0), F(1)}, d->tl); break;
+    case W2('T', 'm'): HAVE(6); d->tm = d->tl = (CMatrix){F(0), F(1), F(2), F(3), F(4), F(5)}; break;
+    case W2('T', '*'): d->tm = d->tl = c_matrix_mul((CMatrix){1, 0, 0, 1, 0, -s->leading}, d->tl); break;
+    case W2('T', 'j'): HAVE(1); show(d, &v[0], res); break;
+    case W1('"'): HAVE(3); s->word_space = F(0); s->char_space = F(1); v[0] = v[2];     /* fall through */
+    case W1('\''): HAVE(1); d->tm = d->tl = c_matrix_mul((CMatrix){1, 0, 0, 1, 0, -s->leading}, d->tl); show(d, &v[0], res); break;
+    case W2('T', 'J'):
+        HAVE(1);
+        for (int i = 0; v[0].t == O_LIST && i < v[0].n; i++) {
+            Obj *x = &v[0].v.a[i];
+            if (x->t == O_TEXT) show(d, x, res);
+            else { s = &d->s[d->n]; d->tm = c_matrix_mul((CMatrix){1, 0, 0, 1, -(float)pdf_num(x, 0) / 1000 * s->size * s->squeeze, 0}, d->tm); }
+        }
+        break;
+    case W2('d', '1'): d->plain = 1; break;             /* (a drawn letter that takes the colour of the text) */
+    default: return 0;
+    }
+    return 1;
+}
+
+/* pictures, forms and marked parts (layers that may be off) */
+static void ops_other(Draw *d, int op, Obj *v, int n, Obj *res, Lex *l) {
+    CPdf *p = d->p;
+    switch (op) {
+    case W2('D', 'o'): {
+        Obj *x, *t;
+        HAVE(1);
+        x = v[0].t == O_NAME ? pdf_key(p, pdf_key(p, res, "XObject"), v[0].v.s) : 0;
+        if (!x || x->t != O_STREAM || d->off || layer_off(p, pdf_key(p, x, "OC"))) break;
+        t = pdf_key(p, x, "Subtype");
+        if (pdf_is(t, "Form")) form(d, x, res, 0);
+        else if (pdf_is(t, "Image") && !d->text) picture(d, pic_load(p, x, res));
+        break;
+    }
+    case W2('B', 'I'): inline_picture(d, l, res); break;
+    case W3('B', 'M', 'C'): case W3('B', 'D', 'C'): {
+        int off = 0;
+        if (op == W3('B', 'D', 'C') && n >= 2 && pdf_is(&v[0], "OC") && v[1].t == O_NAME) off = layer_off(p, pdf_key(p, pdf_key(p, res, "Properties"), v[1].v.s));
+        if (d->marks < 64) d->mark_off[d->marks] = (unsigned char)off;
+        d->marks++;
+        d->off += off && d->marks <= 64;
+        break;
+    }
+    case W3('E', 'M', 'C'): if (d->marks > 0) { d->marks--; if (d->marks < 64 && d->mark_off[d->marks]) d->off--; } break;
+    default: break;
+    }
+}
+#undef F
+#undef HAVE
+
 static void run(Draw *d, const unsigned char *data, size_t len, Obj *res) {
     CPdf *p = d->p;
     Arena tmp = {0};
     Lex l = {0};
     Obj v[64], o;
     int n = 0, floor_ = d->n;
-    float f[6];
-    State *s = &d->s[d->n];
     tmp.most = (size_t)100 << 20;
     l.d = data; l.n = len; l.a = &tmp; l.pdf = p;
-#define F(i) ((float)(n > (i) ? pdf_num(&v[i], 0) : 0))
-#define HAVE(k) if (n < (k)) break
     while (d->orders < 30000000 && pdf_lex_obj(&l, &o)) {
         int op;
         if (o.t != O_WORD) { if (n < 64) v[n++] = o; else { memmove(v, v + 1, 63 * sizeof(Obj)); v[63] = o; } continue; }
         d->orders++;
         op = o.n > 3 ? 0 : (unsigned char)o.v.s[0] << 16 | (o.n > 1 ? (unsigned char)o.v.s[1] << 8 : 0) | (o.n > 2 ? (unsigned char)o.v.s[2] : 0);
-        s = &d->s[d->n];
-        switch (op) {
-        /* the state */
-        case W1('q'): push(d); break;
-        case W1('Q'): if (d->n > floor_) pop(d); break;
-        case W2('c', 'm'): HAVE(6); s->m = c_matrix_mul((CMatrix){F(0), F(1), F(2), F(3), F(4), F(5)}, s->m); break;
-        case W1('w'): s->pen.width = fabsf(F(0)); break;
-        case W1('J'): s->pen.cap = (int)within(F(0), 0, 2); break;
-        case W1('j'): s->pen.join = (int)within(F(0), 0, 2); break;
-        case W1('M'): s->pen.miter = F(0); break;
-        case W1('d'): HAVE(2); s->pen.dashes = pdf_numbers(p, &v[0], s->pen.dash, C_DASHES); s->pen.dash_start = F(1); break;
-        case W2('g', 's'): HAVE(1); if (v[0].t == O_NAME) ext_state(d, pdf_key(p, pdf_key(p, res, "ExtGState"), v[0].v.s), res); break;
-        /* paths */
-        case W1('m'): HAVE(2); c_path_move(&d->path, F(0), F(1)); break;
-        case W1('l'): HAVE(2); c_path_line(&d->path, F(0), F(1)); break;
-        case W1('c'): HAVE(6); c_path_curve(&d->path, F(0), F(1), F(2), F(3), F(4), F(5)); break;
-        case W1('v'): HAVE(4); c_path_curve(&d->path, d->path.x, d->path.y, F(0), F(1), F(2), F(3)); break;
-        case W1('y'): HAVE(4); c_path_curve(&d->path, F(0), F(1), F(2), F(3), F(2), F(3)); break;
-        case W1('h'): c_path_close(&d->path); break;
-        case W2('r', 'e'): HAVE(4); c_path_rect(&d->path, F(0), F(1), F(2), F(3)); break;
-        case W1('S'): end_path(d, 0, 1); break;
-        case W1('s'): c_path_close(&d->path); end_path(d, 0, 1); break;
-        case W1('f'): case W1('F'): end_path(d, 1, 0); break;
-        case W2('f', '*'): end_path(d, 2, 0); break;
-        case W1('B'): end_path(d, 1, 1); break;
-        case W2('B', '*'): end_path(d, 2, 1); break;
-        case W1('b'): c_path_close(&d->path); end_path(d, 1, 1); break;
-        case W2('b', '*'): c_path_close(&d->path); end_path(d, 2, 1); break;
-        case W1('n'): end_path(d, 0, 0); break;
-        case W1('W'): d->clip = 1; break;
-        case W2('W', '*'): d->clip = 2; break;
-        /* colours */
-        case W1('g'): case W1('G'): f[0] = F(0); set_color(d, op == W1('G'), &cs_gray, f); break;
-        case W2('r', 'g'): case W2('R', 'G'): HAVE(3); for (int i = 0; i < 3; i++) f[i] = F(i); set_color(d, op == W2('R', 'G'), &cs_rgb, f); break;
-        case W1('k'): case W1('K'): HAVE(4); for (int i = 0; i < 4; i++) f[i] = F(i); set_color(d, op == W1('K'), &cs_cmyk, f); break;
-        case W2('c', 's'): case W2('C', 'S'): HAVE(1); set_color(d, op == W2('C', 'S'), cs_load(p, &v[0], res, 0), 0); break;
-        case W2('s', 'c'): case W2('S', 'C'): case W3('s', 'c', 'n'): case W3('S', 'C', 'N'): {
-            int w = op == W2('S', 'C') || op == W3('S', 'C', 'N');
-            float x[MOST_OUT];
-            for (int i = 0; i < MOST_OUT; i++) x[i] = F(i);
-            if (s->cs[w]->kind == CS_PATTERN) {
-                if (n && v[n - 1].t == O_NAME) s->pattern[w] = pdf_key(p, pdf_key(p, res, "Pattern"), v[n - 1].v.s);
-                if (s->cs[w]->base && n > 1 && !d->plain) s->color[w] = cs_color(s->cs[w]->base, x);
-            } else set_color(d, w, s->cs[w], x);
-            break;
-        }
-        case W2('s', 'h'): {
-            Run r;
-            void *who;
-            CShade how;
-            HAVE(1);
-            if (v[0].t != O_NAME || d->text || d->off) break;
-            if (run_load(d, &r, pdf_key(p, pdf_key(p, res, "Shading"), v[0].v.s), s->m, res, 0)) { how = run_how(&r, &who); fill_clip(painter(d, 0), how, who, 0); }
-            free(r.mesh.pixels);
-            break;
-        }
-        /* text */
-        case W2('B', 'T'): d->tm = d->tl = c_matrix_none; c_path_clear(&d->letters); break;
-        case W2('E', 'T'): if (d->letters.ops && !d->text) { c_paint_clip(&s->clip, &d->letters, c_matrix_none, 0); s->soft_ready = 0; } c_path_clear(&d->letters); break;
-        case W2('T', 'c'): s->char_space = F(0); break;
-        case W2('T', 'w'): s->word_space = F(0); break;
-        case W2('T', 'z'): s->squeeze = F(0) / 100; break;
-        case W2('T', 'L'): s->leading = F(0); break;
-        case W2('T', 'f'): HAVE(2); if (v[0].t == O_NAME) s->font = pdf_font_load(p, pdf_key(p, pdf_key(p, res, "Font"), v[0].v.s)); s->size = F(1); break;
-        case W2('T', 'r'): s->mode = (int)within(F(0), 0, 7); break;
-        case W2('T', 's'): s->rise = F(0); break;
-        case W2('T', 'D'): s->leading = -F(1);      /* fall through */
-        case W2('T', 'd'): HAVE(2); d->tm = d->tl = c_matrix_mul((CMatrix){1, 0, 0, 1, F(0), F(1)}, d->tl); break;
-        case W2('T', 'm'): HAVE(6); d->tm = d->tl = (CMatrix){F(0), F(1), F(2), F(3), F(4), F(5)}; break;
-        case W2('T', '*'): d->tm = d->tl = c_matrix_mul((CMatrix){1, 0, 0, 1, 0, -s->leading}, d->tl); break;
-        case W2('T', 'j'): HAVE(1); show(d, &v[0], res); break;
-        case W1('"'): HAVE(3); s->word_space = F(0); s->char_space = F(1); v[0] = v[2];     /* fall through */
-        case W1('\''): HAVE(1); d->tm = d->tl = c_matrix_mul((CMatrix){1, 0, 0, 1, 0, -s->leading}, d->tl); show(d, &v[0], res); break;
-        case W2('T', 'J'):
-            HAVE(1);
-            for (int i = 0; v[0].t == O_LIST && i < v[0].n; i++) {
-                Obj *x = &v[0].v.a[i];
-                if (x->t == O_TEXT) show(d, x, res);
-                else { s = &d->s[d->n]; d->tm = c_matrix_mul((CMatrix){1, 0, 0, 1, -(float)pdf_num(x, 0) / 1000 * s->size * s->squeeze, 0}, d->tm); }
-            }
-            break;
-        case W2('d', '1'): d->plain = 1; break;             /* (a drawn letter that takes the colour of the text) */
-        /* other things */
-        case W2('D', 'o'): {
-            Obj *x, *t;
-            HAVE(1);
-            x = v[0].t == O_NAME ? pdf_key(p, pdf_key(p, res, "XObject"), v[0].v.s) : 0;
-            if (!x || x->t != O_STREAM || d->off || layer_off(p, pdf_key(p, x, "OC"))) break;
-            t = pdf_key(p, x, "Subtype");
-            if (pdf_is(t, "Form")) form(d, x, res, 0);
-            else if (pdf_is(t, "Image") && !d->text) picture(d, pic_load(p, x, res));
-            break;
-        }
-        case W2('B', 'I'): inline_picture(d, &l, res); break;
-        case W3('B', 'M', 'C'): case W3('B', 'D', 'C'): {
-            int off = 0;
-            if (op == W3('B', 'D', 'C') && n >= 2 && pdf_is(&v[0], "OC") && v[1].t == O_NAME) off = layer_off(p, pdf_key(p, pdf_key(p, res, "Properties"), v[1].v.s));
-            if (d->marks < 64) d->mark_off[d->marks] = (unsigned char)off;
-            d->marks++;
-            d->off += off && d->marks <= 64;
-            break;
-        }
-        case W3('E', 'M', 'C'): if (d->marks > 0) { d->marks--; if (d->marks < 64 && d->mark_off[d->marks]) d->off--; } break;
-        default: break;
-        }
+        if (!ops_state(d, op, v, n, res, floor_) && !ops_colour(d, op, v, n, res) && !ops_text(d, op, v, n, res)) ops_other(d, op, v, n, res, &l);
         n = 0;
         pdf_arena_clear(&tmp);
     }
     while (d->n > floor_) pop(d);
     pdf_arena_free(&tmp);
-#undef F
-#undef HAVE
 }
 
 /* --- A page ------------------------------------------------------------------------------------------------------------ */

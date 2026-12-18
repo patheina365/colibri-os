@@ -183,6 +183,52 @@ void c_thick_line(CWindow *w, float x0, float y0, float x1, float y1, float lw, 
 }
 
 /* --- Symbols ----------------------------------------------------------------------- */
+static void icon_paste(CWindow *win, int x, int y, int s) {     /* a clipboard with a metal clip, a sheet with text lying on it */
+    int bw = s * 70 / 100, bh = s - 3, bx = x + 1, by = y + 2, r = s / 8 + 1;
+    int cw = bw / 2, ch = s / 5 + 1, cx = bx + (bw - cw) / 2;
+    int px = x + s * 40 / 100, py = y + s * 36 / 100, pw = x + s - 1 - px, ph = y + s - 1 - py;
+    c_round_rect(win, bx, by, bw, bh, r, C_RGB(214, 158, 96));            /* the board */
+    c_round_outline(win, bx, by, bw, bh, r, C_RGB(168, 112, 58));
+    c_round_rect(win, cx, by - 1, cw, ch, 2, C_RGB(122, 128, 142));        /* the clip */
+    c_round_rect(win, cx + cw / 2 - 2, by - 2, 4, 3, 1, C_RGB(160, 166, 180));
+    c_round_rect(win, px, py, pw, ph, 2, C_RGB(255, 255, 255));            /* the sheet */
+    c_round_outline(win, px, py, pw, ph, 2, C_RGB(150, 156, 170));
+    for (int i = 0, step = s >= 28 ? 4 : 3; i < 3 && (i + 1) * step + 2 <= ph - 3; i++)    /* its text */
+        c_fill(win, px + 3, py + 3 + i * step, i == 2 ? (pw - 6) * 2 / 3 : pw - 6, 2, C_RGB(150, 156, 172));
+}
+static void icon_italic(CWindow *win, int x, int y, int s, CColor c) {     /* a slanted I */
+    int m = s / 2, S = win->scale, n = 4;
+    float p[8] = {(x + m - 1.f) * S, (y + 4.f) * S, (x + m + 3.f) * S, (y + 4.f) * S,
+                  (x + m - 1.f) * S, (y + s - 4.f) * S, (x + m - 5.f) * S, (y + s - 4.f) * S};
+    c_office_polygon(win, p, &n, 1, c, 0);
+}
+static void icon_lines(CWindow *win, int id, int x, int y, int s, CColor c) {      /* text aligned left, centred, right, justified */
+    for (int i = 0; i < 4; i++) {
+        int w = id == C_OFFICE_ICON_JUSTIFY ? s - 4 : (i & 1) ? s - 10 : s - 4;
+        int lx = id == C_OFFICE_ICON_RIGHT ? x + s - 2 - w : id == C_OFFICE_ICON_CENTER ? x + (s - w) / 2 : x + 2;
+        c_fill(win, lx, y + 4 + i * 4, w, 2, c);
+    }
+}
+static void icon_vertical(CWindow *win, int id, int x, int y, int s, CColor c) {   /* text at the top, middle, bottom of a box */
+    int m = s / 2, ly = id == C_OFFICE_ICON_VTOP ? y + 4 : id == C_OFFICE_ICON_VMID ? y + m - 3 : y + s - 10;
+    c_round_outline(win, x + 1, y + 1, s - 2, s - 2, 2, (c & 0xFFFFFF) | 0x60000000u);
+    c_fill(win, x + 4, ly, s - 8, 2, c);
+    c_fill(win, x + 6, ly + 4, s - 12, 2, c);
+}
+static void icon_picture(CWindow *win, int x, int y, int s) {      /* sky, two hills and the sun */
+    int m = s / 2;
+    c_round_rect(win, x + 2, y + 4, s - 4, s - 8, 3, C_RGB(120, 190, 255));
+    tri(win, x + 4 + s / 4.f, y + m - 1.f, x + 4 + s / 2.f, y + m - 1.f + s / 2 - 3, x + 4.f, y + m - 1.f + s / 2 - 3, C_RGB(60, 140, 70));
+    tri(win, x + m - 2 + s / 4.f, y + m - 4.f, x + m - 2 + s / 2.f, y + m - 4.f + s / 2, x + m - 2.f, y + m - 4.f + s / 2, C_RGB(40, 110, 60));
+    c_circle(win, x + s - 9, y + 10, 3, C_RGB(255, 220, 80));
+}
+static void icon_save(CWindow *win, int x, int y, int s, CColor c) {       /* a floppy disk */
+    CColor hole = c_theme.dark ? C_RGB(40, 44, 54) : C_RGB(255, 255, 255);
+    c_round_rect(win, x + 2, y + 2, s - 4, s - 4, 3, c);
+    c_fill(win, x + 5, y + 4, s - 10, 5, hole);
+    c_fill(win, x + 6, y + s - 9, s - 12, 5, hole);
+}
+
 void c_office_icon(COffice *of, int id, int x, int y, int s, CColor c) {
     CWindow *win = of->win;
     int m = s / 2;
@@ -199,29 +245,10 @@ void c_office_icon(COffice *of, int id, int x, int y, int s, CColor c) {
         c_round_rect(win, x + 6, y + 6, s - 8, s - 8, 2, paper);
         c_round_outline(win, x + 6, y + 6, s - 8, s - 8, 2, c);
         break;
-    case C_OFFICE_ICON_PASTE: {                 /* a clipboard with a metal clip, a sheet with text lying on it */
-        int bw = s * 70 / 100, bh = s - 3, bx = x + 1, by = y + 2, r = s / 8 + 1;
-        int cw = bw / 2, ch = s / 5 + 1, cx = bx + (bw - cw) / 2;
-        int px = x + s * 40 / 100, py = y + s * 36 / 100, pw = x + s - 1 - px, ph = y + s - 1 - py;
-        c_round_rect(win, bx, by, bw, bh, r, C_RGB(214, 158, 96));            /* the board */
-        c_round_outline(win, bx, by, bw, bh, r, C_RGB(168, 112, 58));
-        c_round_rect(win, cx, by - 1, cw, ch, 2, C_RGB(122, 128, 142));        /* the clip */
-        c_round_rect(win, cx + cw / 2 - 2, by - 2, 4, 3, 1, C_RGB(160, 166, 180));
-        c_round_rect(win, px, py, pw, ph, 2, C_RGB(255, 255, 255));            /* the sheet */
-        c_round_outline(win, px, py, pw, ph, 2, C_RGB(150, 156, 170));
-        for (int i = 0, step = s >= 28 ? 4 : 3; i < 3 && (i + 1) * step + 2 <= ph - 3; i++)    /* its text */
-            c_fill(win, px + 3, py + 3 + i * step, i == 2 ? (pw - 6) * 2 / 3 : pw - 6, 2, C_RGB(150, 156, 172));
-        break;
-    }
+    case C_OFFICE_ICON_PASTE: icon_paste(win, x, y, s); break;
     case C_OFFICE_ICON_CUT: c_text(win, x + 2, y, "\xE2\x9C\x82", of->font_small_bold, c); break;      /* scissors */
     case C_OFFICE_ICON_BOLD: c_text(win, x + m - 5, y + 2, "B", C_FONT_BOLD, c); break;
-    case C_OFFICE_ICON_ITALIC: {                /* a slanted I */
-        int S = win->scale, n = 4;
-        float p[8] = {(x + m - 1.f) * S, (y + 4.f) * S, (x + m + 3.f) * S, (y + 4.f) * S,
-                      (x + m - 1.f) * S, (y + s - 4.f) * S, (x + m - 5.f) * S, (y + s - 4.f) * S};
-        c_office_polygon(win, p, &n, 1, c, 0);
-        break;
-    }
+    case C_OFFICE_ICON_ITALIC: icon_italic(win, x, y, s, c); break;
     case C_OFFICE_ICON_UNDERLINE:
         c_text(win, x + m - 5, y + 1, "U", C_FONT_NORMAL, c);
         c_fill(win, x + m - 6, y + s - 4, 12, 2, c);
@@ -230,26 +257,14 @@ void c_office_icon(COffice *of, int id, int x, int y, int s, CColor c) {
         c_text(win, x + m - 5, y + 1, "S", C_FONT_NORMAL, c);
         c_fill(win, x + m - 7, y + m, 14, 2, c);
         break;
-    case C_OFFICE_ICON_LEFT: case C_OFFICE_ICON_CENTER: case C_OFFICE_ICON_RIGHT: case C_OFFICE_ICON_JUSTIFY:
-        for (int i = 0; i < 4; i++) {
-            int w = id == C_OFFICE_ICON_JUSTIFY ? s - 4 : (i & 1) ? s - 10 : s - 4;
-            int lx = id == C_OFFICE_ICON_RIGHT ? x + s - 2 - w : id == C_OFFICE_ICON_CENTER ? x + (s - w) / 2 : x + 2;
-            c_fill(win, lx, y + 4 + i * 4, w, 2, c);
-        }
-        break;
+    case C_OFFICE_ICON_LEFT: case C_OFFICE_ICON_CENTER: case C_OFFICE_ICON_RIGHT: case C_OFFICE_ICON_JUSTIFY: icon_lines(win, id, x, y, s, c); break;
     case C_OFFICE_ICON_BULLETS:
         for (int i = 0; i < 3; i++) {
             c_circle(win, x + 4, y + 5 + i * 5, 2, c);
             c_fill(win, x + 8, y + 4 + i * 5, s - 10, 2, c);
         }
         break;
-    case C_OFFICE_ICON_VTOP: case C_OFFICE_ICON_VMID: case C_OFFICE_ICON_VBOT: {
-        int ly = id == C_OFFICE_ICON_VTOP ? y + 4 : id == C_OFFICE_ICON_VMID ? y + m - 3 : y + s - 10;
-        c_round_outline(win, x + 1, y + 1, s - 2, s - 2, 2, (c & 0xFFFFFF) | 0x60000000u);
-        c_fill(win, x + 4, ly, s - 8, 2, c);
-        c_fill(win, x + 6, ly + 4, s - 12, 2, c);
-        break;
-    }
+    case C_OFFICE_ICON_VTOP: case C_OFFICE_ICON_VMID: case C_OFFICE_ICON_VBOT: icon_vertical(win, id, x, y, s, c); break;
     case C_OFFICE_ICON_FILL: c_round_rect(win, x + 3, y + 3, s - 6, s - 6, 3, c); break;
     case C_OFFICE_ICON_OUTLINE:
         c_round_outline(win, x + 3, y + 3, s - 6, s - 6, 3, c);
@@ -265,25 +280,14 @@ void c_office_icon(COffice *of, int id, int x, int y, int s, CColor c) {
         c_round_outline(win, x + 2, y + 3, s - 4, s - 6, 2, c);
         c_text(win, x + m - 5, y + m - 9, "A", C_FONT_BOLD, c_theme.accent);
         break;
-    case C_OFFICE_ICON_PICTURE:
-        c_round_rect(win, x + 2, y + 4, s - 4, s - 8, 3, C_RGB(120, 190, 255));
-        tri(win, x + 4 + s / 4.f, y + m - 1.f, x + 4 + s / 2.f, y + m - 1.f + s / 2 - 3, x + 4.f, y + m - 1.f + s / 2 - 3, C_RGB(60, 140, 70));
-        tri(win, x + m - 2 + s / 4.f, y + m - 4.f, x + m - 2 + s / 2.f, y + m - 4.f + s / 2, x + m - 2.f, y + m - 4.f + s / 2, C_RGB(40, 110, 60));
-        c_circle(win, x + s - 9, y + 10, 3, C_RGB(255, 220, 80));
-        break;
+    case C_OFFICE_ICON_PICTURE: icon_picture(win, x, y, s); break;
     case C_OFFICE_ICON_PLAY: case C_OFFICE_ICON_PLAY_HERE: case C_OFFICE_ICON_PREVIEW:
         tri(win, x + 6.f, y + 3.f, x + s - 3.f, (float)(y + m), x + 6.f, y + s - 3.f, id == C_OFFICE_ICON_PREVIEW ? c : C_RGB(52, 199, 89));
         if (id == C_OFFICE_ICON_PLAY_HERE) c_round_outline(win, x, y, s, s, 3, c);
         break;
     case C_OFFICE_ICON_UNDO: c_text(win, x, y - 3, "\xE2\x86\xB6", C_FONT_LARGE, c); break;
     case C_OFFICE_ICON_REDO: c_text(win, x, y - 3, "\xE2\x86\xB7", C_FONT_LARGE, c); break;
-    case C_OFFICE_ICON_SAVE: {
-        CColor hole = c_theme.dark ? C_RGB(40, 44, 54) : C_RGB(255, 255, 255);
-        c_round_rect(win, x + 2, y + 2, s - 4, s - 4, 3, c);
-        c_fill(win, x + 5, y + 4, s - 10, 5, hole);
-        c_fill(win, x + 6, y + s - 9, s - 12, 5, hole);
-        break;
-    }
+    case C_OFFICE_ICON_SAVE: icon_save(win, x, y, s, c); break;
     case C_OFFICE_ICON_GROW: case C_OFFICE_ICON_SHRINK: {
         int grow = id == C_OFFICE_ICON_GROW;
         c_text(win, x + 2, y + 2, "A", grow ? C_FONT_BOLD : of->font_small_bold, c);

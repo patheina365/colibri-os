@@ -1,5 +1,6 @@
 {
   "name": "Streamer",
+  "group": "Tools",
   "version": "1.0",
   "author": "Toobad Studios",
   "description": "Shows this PC's screen on your Mac, live and encrypted. You are asked every time, and can end it any time."

@@ -51,3 +51,23 @@ no apps folder
 = %d Apps
 built in
 = eingebaut
+
+# --- privacy
+No network for:
+= Kein Netz für:
+Every program may use the network.
+= Jedes Programm darf ins Netz.
+Change it with: sudo privacy block NAME / sudo privacy allow NAME
+= Ändern mit: sudo privacy block NAME / sudo privacy allow NAME
+usage: privacy | sudo privacy block NAME | sudo privacy allow NAME
+= so geht's: privacy | sudo privacy block NAME | sudo privacy allow NAME
+%s: no such app or program
+= %s: diese App oder dieses Programm gibt es nicht
+only with sudo: sudo privacy ...
+= nur mit sudo: sudo privacy ...
+could not change the list
+= konnte die Liste nicht ändern
+%s gets no network any more (from its next connection on).
+= %s bekommt kein Netz mehr (ab der nächsten Verbindung).
+%s may use the network again.
+= %s darf wieder ins Netz.

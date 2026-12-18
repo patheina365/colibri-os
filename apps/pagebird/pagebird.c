@@ -796,30 +796,71 @@ static int row(int i, int h, int *x, int *y, int *w, int on, CColor *fg) {
     return c_office_clicked(&of, *x, *y, *w, h);
 }
 
+/* the File menu: new, open (with the last files), save, export, close */
+static void file_menu(int fresh) {
+    int h = 34, i = 0;
+    if (fresh) load_recent();
+    c_office_popup_frame(&of, nrecent ? 320 : 250, (6 + nrecent) * h + 12);
+    if (c_office_menu_item(&of, i++, h, "New", "Ctrl+N", 0)) { close_popup(); command(C_NEW); }
+    if (c_office_menu_item(&of, i++, h, "Open...", "Ctrl+O", 0)) { close_popup(); command(C_OPEN); }
+    for (int r = 0; r < nrecent; r++) {
+        if (c_office_menu_item(&of, i++, h, c_path_name(recent[r]), "", 0)) {
+            close_popup();
+            snprintf(open_later, sizeof(open_later), "%s", recent[r]);
+            ask_or_do(A_RECENT);
+        }
+    }
+    if (nrecent) c_office_menu_line(&of, i, h);
+    if (c_office_menu_item(&of, i++, h, "Save", "Ctrl+S", 0)) { close_popup(); command(C_SAVE); }
+    if (c_office_menu_item(&of, i++, h, "Save As...", "Ctrl+Shift+S", 0)) { close_popup(); command(C_SAVEAS); }
+    if (c_office_menu_item(&of, i++, h, "Export as Text...", "", 0)) { close_popup(); command(C_EXPORT); }
+    if (c_office_menu_item(&of, i++, h, "Close", "Ctrl+W", 0)) { close_popup(); command(C_CLOSE); }
+}
+
+/* a grid of special characters; a click types one */
+static void symbol_popup(void) {
+    static const char *const sym[20] = {"\xE2\x80\x94", "\xE2\x80\x93", "\xE2\x82\xAC", "\xC2\xA3", "\xC2\xA9",
+        "\xC2\xAE", "\xE2\x84\xA2", "\xC2\xB0", "\xC2\xB1", "\xC3\x97", "\xC3\xB7", "\xE2\x86\x92", "\xE2\x86\x90",
+        "\xE2\x80\xA2", "\xE2\x80\xA6", "\xC2\xA7", "\xC2\xBD", "\xC2\xBC", "\xC2\xBE", "\xE2\x9C\x93"};
+    int cs = 40, f = font_get(FAM_INTER, 0, 20);
+    c_office_popup_frame(&of, 5 * cs + 12, 4 * cs + 12);
+    for (int i = 0; i < 20; i++) {
+        int cx = of.popup_x + 6 + (i % 5) * cs, cy = of.popup_y + 6 + (i / 5) * cs, hov = c_office_hover(&of, cx, cy, cs, cs);
+        if (hov) c_round_rect(&win, cx, cy, cs, cs, 6, c_theme.accent);
+        c_text(&win, cx + (cs - c_text_width(sym[i], f)) / 2, cy + (cs - c_font_height(f)) / 2, sym[i], f,
+               hov ? C_RGB(255, 255, 255) : c_theme.text);
+        if (c_office_clicked(&of, cx, cy, cs, cs)) { close_popup(); insert_text(sym[i]); undo_break(); after_change(); }
+    }
+}
+
+/* the right-click menu (another one on a picture) */
+static void context_menu(int st) {
+    int h = 30, i = 0, pic = paras[cur.p].pic && !has_sel(), sel = has_sel();
+    c_office_popup_frame(&of, 230, (pic ? 6 : 7) * h + 12);
+    if (pic) {
+        if (c_office_menu_item(&of, i++, h, "Picture Bigger", "Ctrl+]", 0)) { close_popup(); command(C_BIGGER); }
+        if (c_office_menu_item(&of, i++, h, "Picture Smaller", "Ctrl+[", 0)) { close_popup(); command(C_SMALLER); }
+        if (c_office_menu_item(&of, i++, h, "Remove Picture", "Del", 0)) { close_popup(); delete_fwd(0); after_change(); }
+        c_office_menu_line(&of, i, h);
+    } else {
+        if (c_office_menu_item(&of, i++, h, "Cut", "Ctrl+X", 0) && sel) { close_popup(); command(C_CUT); }
+        if (c_office_menu_item(&of, i++, h, "Copy", "Ctrl+C", 0) && sel) { close_popup(); command(C_COPY); }
+    }
+    if (c_office_menu_item(&of, i++, h, "Paste", "Ctrl+V", 0)) { close_popup(); command(C_PASTE); }
+    c_office_menu_line(&of, i, h);
+    if (c_office_menu_item(&of, i++, h, "Select All", "Ctrl+A", 0)) { close_popup(); command(C_SELALL); }
+    if (!pic) {
+        if (c_office_menu_item(&of, i++, h, "Bold", "Ctrl+B", (styles[st].flags & ST_BOLD) != 0)) { close_popup(); command(C_BOLD); }
+        if (c_office_menu_item(&of, i++, h, "Italic", "Ctrl+I", (styles[st].flags & ST_ITALIC) != 0)) { close_popup(); command(C_ITALIC); }
+        if (c_office_menu_item(&of, i++, h, "Underline", "Ctrl+U", (styles[st].flags & ST_UNDER) != 0)) { close_popup(); command(C_UNDER); }
+    } else if (c_office_menu_item(&of, i++, h, "Insert Picture...", "", 0)) { close_popup(); command(C_PICTURE); }
+}
+
 static void draw_popup(void) {
     int fresh = of.popup_fresh, x, y, w, chosen = 0, st = cur_style();
     CColor fg, out = 0;
     switch (c_office_popup(&of, &ui)) {
-    case P_FILE: {
-        int h = 34, i = 0;
-        if (fresh) load_recent();
-        c_office_popup_frame(&of, nrecent ? 320 : 250, (6 + nrecent) * h + 12);
-        if (c_office_menu_item(&of, i++, h, "New", "Ctrl+N", 0)) { close_popup(); command(C_NEW); }
-        if (c_office_menu_item(&of, i++, h, "Open...", "Ctrl+O", 0)) { close_popup(); command(C_OPEN); }
-        for (int r = 0; r < nrecent; r++) {
-            if (c_office_menu_item(&of, i++, h, c_path_name(recent[r]), "", 0)) {
-                close_popup();
-                snprintf(open_later, sizeof(open_later), "%s", recent[r]);
-                ask_or_do(A_RECENT);
-            }
-        }
-        if (nrecent) c_office_menu_line(&of, i, h);
-        if (c_office_menu_item(&of, i++, h, "Save", "Ctrl+S", 0)) { close_popup(); command(C_SAVE); }
-        if (c_office_menu_item(&of, i++, h, "Save As...", "Ctrl+Shift+S", 0)) { close_popup(); command(C_SAVEAS); }
-        if (c_office_menu_item(&of, i++, h, "Export as Text...", "", 0)) { close_popup(); command(C_EXPORT); }
-        if (c_office_menu_item(&of, i++, h, "Close", "Ctrl+W", 0)) { close_popup(); command(C_CLOSE); }
-        break;
-    }
+    case P_FILE: file_menu(fresh); break;
     case P_STYLE:
         c_office_popup_frame(&of, 220, PK_COUNT * 38 + 12);
         for (int i = 0; i < PK_COUNT; i++) {
@@ -896,43 +937,8 @@ static void draw_popup(void) {
             after_change();
         }
         break;
-    case P_SYMBOL: {
-        static const char *const sym[20] = {"\xE2\x80\x94", "\xE2\x80\x93", "\xE2\x82\xAC", "\xC2\xA3", "\xC2\xA9",
-            "\xC2\xAE", "\xE2\x84\xA2", "\xC2\xB0", "\xC2\xB1", "\xC3\x97", "\xC3\xB7", "\xE2\x86\x92", "\xE2\x86\x90",
-            "\xE2\x80\xA2", "\xE2\x80\xA6", "\xC2\xA7", "\xC2\xBD", "\xC2\xBC", "\xC2\xBE", "\xE2\x9C\x93"};
-        int cs = 40, f = font_get(FAM_INTER, 0, 20);
-        c_office_popup_frame(&of, 5 * cs + 12, 4 * cs + 12);
-        for (int i = 0; i < 20; i++) {
-            int cx = of.popup_x + 6 + (i % 5) * cs, cy = of.popup_y + 6 + (i / 5) * cs, hov = c_office_hover(&of, cx, cy, cs, cs);
-            if (hov) c_round_rect(&win, cx, cy, cs, cs, 6, c_theme.accent);
-            c_text(&win, cx + (cs - c_text_width(sym[i], f)) / 2, cy + (cs - c_font_height(f)) / 2, sym[i], f,
-                   hov ? C_RGB(255, 255, 255) : c_theme.text);
-            if (c_office_clicked(&of, cx, cy, cs, cs)) { close_popup(); insert_text(sym[i]); undo_break(); after_change(); }
-        }
-        break;
-    }
-    case P_CONTEXT: {
-        int h = 30, i = 0, pic = paras[cur.p].pic && !has_sel(), sel = has_sel();
-        c_office_popup_frame(&of, 230, (pic ? 6 : 7) * h + 12);
-        if (pic) {
-            if (c_office_menu_item(&of, i++, h, "Picture Bigger", "Ctrl+]", 0)) { close_popup(); command(C_BIGGER); }
-            if (c_office_menu_item(&of, i++, h, "Picture Smaller", "Ctrl+[", 0)) { close_popup(); command(C_SMALLER); }
-            if (c_office_menu_item(&of, i++, h, "Remove Picture", "Del", 0)) { close_popup(); delete_fwd(0); after_change(); }
-            c_office_menu_line(&of, i, h);
-        } else {
-            if (c_office_menu_item(&of, i++, h, "Cut", "Ctrl+X", 0) && sel) { close_popup(); command(C_CUT); }
-            if (c_office_menu_item(&of, i++, h, "Copy", "Ctrl+C", 0) && sel) { close_popup(); command(C_COPY); }
-        }
-        if (c_office_menu_item(&of, i++, h, "Paste", "Ctrl+V", 0)) { close_popup(); command(C_PASTE); }
-        c_office_menu_line(&of, i, h);
-        if (c_office_menu_item(&of, i++, h, "Select All", "Ctrl+A", 0)) { close_popup(); command(C_SELALL); }
-        if (!pic) {
-            if (c_office_menu_item(&of, i++, h, "Bold", "Ctrl+B", (styles[st].flags & ST_BOLD) != 0)) { close_popup(); command(C_BOLD); }
-            if (c_office_menu_item(&of, i++, h, "Italic", "Ctrl+I", (styles[st].flags & ST_ITALIC) != 0)) { close_popup(); command(C_ITALIC); }
-            if (c_office_menu_item(&of, i++, h, "Underline", "Ctrl+U", (styles[st].flags & ST_UNDER) != 0)) { close_popup(); command(C_UNDER); }
-        } else if (c_office_menu_item(&of, i++, h, "Insert Picture...", "", 0)) { close_popup(); command(C_PICTURE); }
-        break;
-    }
+    case P_SYMBOL: symbol_popup(); break;
+    case P_CONTEXT: context_menu(st); break;
     }
     c_office_popup_end(&of, &ui);           /* a click outside closes it */
 }

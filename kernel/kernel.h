@@ -628,6 +628,7 @@ int net_ping_start_ttl(u32 ip, int ttl);                      /* traceroute: onl
 int net_ping_result_ex(int seq, u32 *from, int *kind);        /* + who answered, and how (0 / 11 / 3) */
 int net_tcp_open(int pid, u32 ip, int port);
 int net_tcp_status(int pid, int h);
+int net_tcp_readable(int pid, int h);
 int net_tcp_send(int pid, int h, const u8 *data, int len);
 int net_tcp_recv(int pid, int h, u8 *out, int max);
 void net_tcp_close(int pid, int h);

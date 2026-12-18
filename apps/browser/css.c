@@ -280,6 +280,113 @@ static int parse_nth(const char *s, short *a, short *b) {
 
 static int parse_compound_list(Arena *a, const char *s, const char *e, Compound **out, int *n, int *spec);
 
+/* [name], [name=value], [name^="value" i] ...; p is at the '[' */
+static const char *parse_attr_sel(Arena *a, const char *p, AttrSel *as) {
+    p++;
+    while (isspace((unsigned char)*p)) p++;
+    const char *nm;
+    p = read_ident(a, p, &nm);
+    str_lower((char *)nm);
+    as->name = nm;
+    while (isspace((unsigned char)*p)) p++;
+    if (*p == '=' || ((*p == '~' || *p == '|' || *p == '^' || *p == '$' || *p == '*') && p[1] == '=')) {
+        as->op = *p;
+        p += *p == '=' ? 1 : 2;
+        while (isspace((unsigned char)*p)) p++;
+        if (*p == '"' || *p == '\'') {
+            char q = *p++;
+            const char *vs = p;
+            while (*p && *p != q) p++;
+            as->value = arena_strndup(a, vs, p - vs);
+            if (*p) p++;
+        } else {
+            const char *v;
+            p = read_ident(a, p, &v);
+            as->value = v;
+        }
+        while (isspace((unsigned char)*p)) p++;
+        if (*p == 'i' || *p == 'I') { as->icase = 1; p++; }
+        else if (*p == 's' || *p == 'S') p++;
+    }
+    while (*p && *p != ']') p++;
+    if (*p == ']') p++;
+    return p;
+}
+
+/* pseudo-classes that only set a flag (0: always true) */
+static const struct { const char *name; unsigned flag; } simple_pseudos[] = {
+    {"first-child", PS_FIRST_CHILD}, {"last-child", PS_LAST_CHILD}, {"only-child", PS_ONLY_CHILD},
+    {"first-of-type", PS_FIRST_TYPE}, {"last-of-type", PS_LAST_TYPE}, {"link", PS_LINK}, {"any-link", PS_LINK},
+    {"root", PS_ROOT}, {"empty", PS_EMPTY}, {"checked", PS_CHECKED}, {"disabled", PS_DISABLED},
+    {"enabled", 0}, {"defined", 0}, {"scope", 0},
+};
+
+/* :nth-child(an+b) and its kin; arg..arge is what stands in the brackets */
+static void parse_nth_pseudo(Compound *c, const char *nm, const char *arg, const char *arge, int *ok) {
+    char tmp[64];
+    size_t L = arge - arg < 63 ? (size_t)(arge - arg) : 63;
+    memcpy(tmp, arg, L);
+    tmp[L] = 0;
+    if (strstr(tmp, " of ")) *ok = 0;
+    if (!parse_nth(tmp, &c->nth_a, &c->nth_b)) *ok = 0;
+    c->nth_set = 1;
+    c->nth_type = str_istr(nm, "of-type") != 0;
+    c->nth_last = str_istr(nm, "last") != 0;
+}
+
+/* ::before / ::after (other pseudo-elements: never); p is after the "::" */
+static const char *parse_pseudo_element(Arena *a, const char *p, Compound *c, int *spec) {
+    const char *nm;
+    p = read_ident(a, p, &nm);
+    if (*p == '(') { int d = 0; while (*p) { if (*p == '(') d++; if (*p == ')' && --d == 0) { p++; break; } p++; } }
+    if (str_ieq(nm, "before") && !c->pseudo_el) { c->pseudo_el = 1; *spec += 1; }
+    else if (str_ieq(nm, "after") && !c->pseudo_el) { c->pseudo_el = 2; *spec += 1; }
+    else c->pseudo |= PS_NEVER;
+    return p;
+}
+
+/* one ":name" or ":name(...)" of a compound; p is after the ':'. :not()/:is() go into subs */
+static const char *parse_pseudo(Arena *a, const char *p, Compound *c, int *spec, int *ok, SubSel *subs, int *ns) {
+    if (*p == ':') return parse_pseudo_element(a, p + 1, c, spec);
+    const char *nm;
+    p = read_ident(a, p, &nm);
+    if ((str_ieq(nm, "before") || str_ieq(nm, "after")) && *p != '(') {   /* the old one-colon spelling */
+        if (!c->pseudo_el) { c->pseudo_el = str_ieq(nm, "before") ? 1 : 2; *spec += 1; }
+        else c->pseudo |= PS_NEVER;
+        return p;
+    }
+    const char *arg = 0, *arge = 0;
+    if (*p == '(') {
+        int d = 0;
+        arg = p + 1;
+        while (*p) {
+            if (*p == '(') d++;
+            if (*p == ')' && --d == 0) { arge = p; p++; break; }
+            p++;
+        }
+        if (!arge) arge = p;
+    }
+    for (size_t i = 0; i < sizeof(simple_pseudos) / sizeof(simple_pseudos[0]); i++)
+        if (str_ieq(nm, simple_pseudos[i].name)) { c->pseudo |= simple_pseudos[i].flag; *spec += 256; return p; }
+    if ((str_ieq(nm, "nth-child") || str_ieq(nm, "nth-of-type") || str_ieq(nm, "nth-last-child") ||
+         str_ieq(nm, "nth-last-of-type")) && arg) {
+        parse_nth_pseudo(c, nm, arg, arge, ok);
+        *spec += 256;
+    } else if ((str_ieq(nm, "not") || str_ieq(nm, "is") || str_ieq(nm, "where") || str_ieq(nm, "matches") ||
+                str_ieq(nm, "-webkit-any")) && arg) {
+        SubSel ss = {0};
+        int sp = 0;
+        ss.is_not = str_ieq(nm, "not");
+        if (!parse_compound_list(a, arg, arge, &ss.alts, &ss.nalts, &sp)) *ok = 0;
+        if (*ns < 8) subs[(*ns)++] = ss;
+        if (!str_ieq(nm, "where")) *spec += sp;
+    } else {
+        /* :hover, :focus, :visited, :has() ... never true here (no mouse states, no JS) */
+        c->pseudo |= PS_NEVER;
+    }
+    return p;
+}
+
 /* one compound selector, e.g. div.note#x[lang]:first-child. Returns 0 if not understood */
 static const char *parse_compound(Arena *a, const char *p, Compound *c, int *spec, int *ok) {
     const char *classes[32];
@@ -306,102 +413,12 @@ static const char *parse_compound(Arena *a, const char *p, Compound *c, int *spe
             p = read_ident(a, p + 1, &c->id);
             *spec += 65536;
         } else if (*p == '[') {
-            p++;
-            while (isspace((unsigned char)*p)) p++;
             AttrSel as = {0};
-            const char *nm;
-            p = read_ident(a, p, &nm);
-            str_lower((char *)nm);
-            as.name = nm;
-            while (isspace((unsigned char)*p)) p++;
-            if (*p == '=' || ((*p == '~' || *p == '|' || *p == '^' || *p == '$' || *p == '*') && p[1] == '=')) {
-                as.op = *p;
-                p += *p == '=' ? 1 : 2;
-                while (isspace((unsigned char)*p)) p++;
-                if (*p == '"' || *p == '\'') {
-                    char q = *p++;
-                    const char *vs = p;
-                    while (*p && *p != q) p++;
-                    as.value = arena_strndup(a, vs, p - vs);
-                    if (*p) p++;
-                } else {
-                    const char *v;
-                    p = read_ident(a, p, &v);
-                    as.value = v;
-                }
-                while (isspace((unsigned char)*p)) p++;
-                if (*p == 'i' || *p == 'I') { as.icase = 1; p++; }
-                else if (*p == 's' || *p == 'S') p++;
-            }
-            while (*p && *p != ']') p++;
-            if (*p == ']') p++;
+            p = parse_attr_sel(a, p, &as);
             if (na < 16) attrs[na++] = as;
             *spec += 256;
         } else if (*p == ':') {
-            p++;
-            if (*p == ':') {                             /* ::before, ::after (others: never) */
-                p++;
-                const char *nm;
-                p = read_ident(a, p, &nm);
-                if (*p == '(') { int d = 0; while (*p) { if (*p == '(') d++; if (*p == ')' && --d == 0) { p++; break; } p++; } }
-                if (str_ieq(nm, "before") && !c->pseudo_el) { c->pseudo_el = 1; *spec += 1; }
-                else if (str_ieq(nm, "after") && !c->pseudo_el) { c->pseudo_el = 2; *spec += 1; }
-                else c->pseudo |= PS_NEVER;
-                continue;
-            }
-            const char *nm;
-            p = read_ident(a, p, &nm);
-            if ((str_ieq(nm, "before") || str_ieq(nm, "after")) && *p != '(') {   /* the old one-colon spelling */
-                if (!c->pseudo_el) { c->pseudo_el = str_ieq(nm, "before") ? 1 : 2; *spec += 1; }
-                else c->pseudo |= PS_NEVER;
-                continue;
-            }
-            const char *arg = 0, *arge = 0;
-            if (*p == '(') {
-                int d = 0;
-                arg = p + 1;
-                while (*p) {
-                    if (*p == '(') d++;
-                    if (*p == ')' && --d == 0) { arge = p; p++; break; }
-                    p++;
-                }
-                if (!arge) arge = p;
-            }
-            if (str_ieq(nm, "first-child")) { c->pseudo |= PS_FIRST_CHILD; *spec += 256; }
-            else if (str_ieq(nm, "last-child")) { c->pseudo |= PS_LAST_CHILD; *spec += 256; }
-            else if (str_ieq(nm, "only-child")) { c->pseudo |= PS_ONLY_CHILD; *spec += 256; }
-            else if (str_ieq(nm, "first-of-type")) { c->pseudo |= PS_FIRST_TYPE; *spec += 256; }
-            else if (str_ieq(nm, "last-of-type")) { c->pseudo |= PS_LAST_TYPE; *spec += 256; }
-            else if (str_ieq(nm, "link") || str_ieq(nm, "any-link")) { c->pseudo |= PS_LINK; *spec += 256; }
-            else if (str_ieq(nm, "root")) { c->pseudo |= PS_ROOT; *spec += 256; }
-            else if (str_ieq(nm, "empty")) { c->pseudo |= PS_EMPTY; *spec += 256; }
-            else if (str_ieq(nm, "checked")) { c->pseudo |= PS_CHECKED; *spec += 256; }
-            else if (str_ieq(nm, "disabled")) { c->pseudo |= PS_DISABLED; *spec += 256; }
-            else if (str_ieq(nm, "enabled") || str_ieq(nm, "defined") || str_ieq(nm, "scope")) { *spec += 256; }
-            else if ((str_ieq(nm, "nth-child") || str_ieq(nm, "nth-of-type") || str_ieq(nm, "nth-last-child") ||
-                      str_ieq(nm, "nth-last-of-type")) && arg) {
-                char tmp[64];
-                size_t L = arge - arg < 63 ? (size_t)(arge - arg) : 63;
-                memcpy(tmp, arg, L);
-                tmp[L] = 0;
-                if (strstr(tmp, " of ")) *ok = 0;
-                if (!parse_nth(tmp, &c->nth_a, &c->nth_b)) *ok = 0;
-                c->nth_set = 1;
-                c->nth_type = str_istr(nm, "of-type") != 0;
-                c->nth_last = str_istr(nm, "last") != 0;
-                *spec += 256;
-            } else if ((str_ieq(nm, "not") || str_ieq(nm, "is") || str_ieq(nm, "where") || str_ieq(nm, "matches") ||
-                        str_ieq(nm, "-webkit-any")) && arg) {
-                SubSel ss = {0};
-                int sp = 0;
-                ss.is_not = str_ieq(nm, "not");
-                if (!parse_compound_list(a, arg, arge, &ss.alts, &ss.nalts, &sp)) *ok = 0;
-                if (ns < 8) subs[ns++] = ss;
-                if (!str_ieq(nm, "where")) *spec += sp;
-            } else {
-                /* :hover, :focus, :visited, :has() ... never true here (no mouse states, no JS) */
-                c->pseudo |= PS_NEVER;
-            }
+            p = parse_pseudo(a, p + 1, c, spec, ok, subs, &ns);
         } else break;
     }
     if (nc) {
@@ -1239,19 +1256,167 @@ static void set_border_side(Spec *sp, int side, const char *value) {
     set_long(sp, P_BTC + side, color);
 }
 
+/* inherit, initial, unset, revert on a shorthand: the same keyword for each of its parts */
+static void shorthand_keyword(Spec *sp, int p, const char *v) {
+    int list[16], k = 0;
+    switch (p) {
+    case P_MARGIN: for (int i = 0; i < 4; i++) list[k++] = P_MARGIN_TOP + i; break;
+    case P_PADDING: for (int i = 0; i < 4; i++) list[k++] = P_PADDING_TOP + i; break;
+    case P_BORDER: for (int i = 0; i < 12; i++) list[k++] = P_BTW + i; break;
+    case P_BACKGROUND: list[k++] = P_BACKGROUND_COLOR; list[k++] = P_BACKGROUND_IMAGE; break;
+    case P_FONT: list[k++] = P_FONT_SIZE; list[k++] = P_FONT_FAMILY; list[k++] = P_FONT_WEIGHT; list[k++] = P_LINE_HEIGHT; break;
+    }
+    for (int i = 0; i < k; i++) set_long(sp, list[i], v);
+}
+
+/* margin-inline, padding-block ...: "start end" on the two sides of one direction */
+static void shorthand_logical(Spec *sp, int p, const char *v) {
+    char w[8][128];
+    int n = split_words(v, w, 2);
+    if (!n) return;
+    const char *a = arena_strdup(sp->arena, w[0]), *b = n > 1 ? arena_strdup(sp->arena, w[1]) : a;
+    int base = (p == P_MARGIN_INLINE || p == P_MARGIN_BLOCK) ? P_MARGIN_TOP : P_PADDING_TOP;
+    if (p == P_MARGIN_INLINE || p == P_PADDING_INLINE) { set_long(sp, base + 3, a); set_long(sp, base + 1, b); }
+    else { set_long(sp, base, a); set_long(sp, base + 2, b); }
+}
+
+/* background: only its colour and picture */
+static void shorthand_background(Spec *sp, const char *v) {
+    char w[8][128];
+    int n = split_words(v, w, 8);
+    const char *color = "transparent", *image = "none";
+    for (int i = 0; i < n; i++) {
+        int ok;
+        css_parse_color(w[i], &ok);
+        if (ok && !str_ieqn(w[i], "url(", 4)) color = arena_strdup(sp->arena, w[i]);
+        else if (str_ieqn(w[i], "url(", 4) || str_istr(w[i], "gradient(")) image = arena_strdup(sp->arena, w[i]);
+    }
+    set_long(sp, P_BACKGROUND_COLOR, color);
+    set_long(sp, P_BACKGROUND_IMAGE, image);
+}
+
+/* font: [style] [weight] size[/line-height] family */
+static void shorthand_font(Spec *sp, const char *v) {
+    char w[8][128];
+    int n = split_words(v, w, 8);
+    if (n == 1) return;                /* "font: menu" etc. */
+    int i = 0;
+    set_long(sp, P_FONT_WEIGHT, "normal");
+    set_long(sp, P_FONT_STYLE, "normal");
+    for (; i < n; i++) {
+        if (str_ieq(w[i], "italic") || str_ieq(w[i], "oblique")) set_long(sp, P_FONT_STYLE, "italic");
+        else if (str_ieq(w[i], "bold") || str_ieq(w[i], "bolder") || (isdigit((unsigned char)w[i][0]) && !w[i][strspn(w[i], "0123456789")] && atoi(w[i]) >= 100))
+            set_long(sp, P_FONT_WEIGHT, arena_strdup(sp->arena, w[i]));
+        else if (str_ieq(w[i], "normal") || str_ieq(w[i], "small-caps") || str_ieq(w[i], "lighter") ||
+                 str_istr(w[i], "condensed") || str_istr(w[i], "expanded")) continue;
+        else break;
+    }
+    if (i < n) {
+        char *slash = strchr(w[i], '/');
+        if (slash) {
+            *slash = 0;
+            if (slash[1]) set_long(sp, P_LINE_HEIGHT, arena_strdup(sp->arena, slash + 1));
+            else if (i + 1 < n) { set_long(sp, P_LINE_HEIGHT, arena_strdup(sp->arena, w[i + 1])); i++; }
+        } else if (i + 1 < n && w[i + 1][0] == '/') {
+            set_long(sp, P_LINE_HEIGHT, arena_strdup(sp->arena, w[i + 1][1] ? w[i + 1] + 1 : (i + 2 < n ? w[i + 2] : "normal")));
+            i += w[i + 1][1] ? 1 : 2;
+        } else set_long(sp, P_LINE_HEIGHT, "normal");
+        set_long(sp, P_FONT_SIZE, arena_strdup(sp->arena, w[i == n ? n - 1 : i]));
+        /* the rest is the family */
+        const char *fam = v;
+        for (int k = 0; k <= i && *fam; k++) {
+            while (isspace((unsigned char)*fam)) fam++;
+            int depth = 0;
+            while (*fam && (depth || !isspace((unsigned char)*fam))) { if (*fam == '(') depth++; if (*fam == ')') depth--; fam++; }
+        }
+        while (isspace((unsigned char)*fam) || *fam == '/') fam++;
+        if (*fam) set_long(sp, P_FONT_FAMILY, arena_strdup(sp->arena, fam));
+    }
+}
+
+/* flex: none | auto | grow [shrink] [basis] | basis */
+static void shorthand_flex(Spec *sp, const char *v) {
+    char w[8][128];
+    int n = split_words(v, w, 3);
+    if (n == 1 && str_ieq(w[0], "none")) { set_long(sp, P_FLEX_GROW, "0"); set_long(sp, P_FLEX_SHRINK, "0"); set_long(sp, P_FLEX_BASIS, "auto"); }
+    else if (n == 1 && str_ieq(w[0], "auto")) { set_long(sp, P_FLEX_GROW, "1"); set_long(sp, P_FLEX_SHRINK, "1"); set_long(sp, P_FLEX_BASIS, "auto"); }
+    else if (n >= 1) {
+        char *e;
+        strtof(w[0], &e);
+        if (*e == 0) {
+            set_long(sp, P_FLEX_GROW, arena_strdup(sp->arena, w[0]));
+            set_long(sp, P_FLEX_SHRINK, "1");
+            set_long(sp, P_FLEX_BASIS, "0%");
+            int k = 1;
+            if (n > k) { strtof(w[k], &e); if (*e == 0) { set_long(sp, P_FLEX_SHRINK, arena_strdup(sp->arena, w[k])); k++; } }
+            if (n > k) set_long(sp, P_FLEX_BASIS, arena_strdup(sp->arena, w[k]));
+        } else {
+            set_long(sp, P_FLEX_GROW, "1");
+            set_long(sp, P_FLEX_SHRINK, "1");
+            set_long(sp, P_FLEX_BASIS, arena_strdup(sp->arena, w[0]));
+        }
+    }
+}
+
+/* grid-column, grid-row: "a / b"; grid-area: "rs / cs / re / ce"; a lone name fills every part */
+static void shorthand_grid_lines(Spec *sp, int p, const char *v) {
+    char part[4][128];
+    int np = 0;
+    const char *q = v;
+    while (np < 4) {
+        const char *sl = strchr(q, '/');
+        size_t len = sl ? (size_t)(sl - q) : strlen(q);
+        if (len > 127) len = 127;
+        memcpy(part[np], q, len); part[np][len] = 0;
+        char *t = str_trim(part[np]);
+        memmove(part[np], t, strlen(t) + 1);
+        np++;
+        if (!sl) break;
+        q = sl + 1;
+    }
+    int lone_name = np == 1 && isalpha((unsigned char)part[0][0]) && !str_ieqn(part[0], "span", 4) && !str_ieq(part[0], "auto");
+    if (p == P_GRID_AREA) {
+        static const int order[4] = {P_GRS, P_GCS, P_GRE, P_GCE};
+        for (int i = 0; i < 4; i++) {
+            const char *val = i < np ? part[i] : lone_name ? part[0] : (i >= 2 && np > i - 2 && isalpha((unsigned char)part[i - 2][0]) && !str_ieqn(part[i - 2], "span", 4)) ? part[i - 2] : "auto";
+            set_long(sp, order[i], arena_strdup(sp->arena, val));
+        }
+    } else {
+        int a = p == P_GRID_COLUMN ? P_GCS : P_GRS;
+        set_long(sp, a, arena_strdup(sp->arena, part[0]));
+        set_long(sp, a + 1, arena_strdup(sp->arena, np > 1 ? part[1] : lone_name ? part[0] : "auto"));
+    }
+}
+
+/* grid-template: "rows / columns", or with area strings: "\"a a\" auto \"b c\" 1fr / 200px 1fr" */
+static void shorthand_grid_template(Spec *sp, const char *v) {
+    if (str_ieq(v, "none")) { set_long(sp, P_GRID_AREAS, "none"); set_long(sp, P_GRID_COLUMNS, "none"); set_long(sp, P_GRID_ROWS, "none"); return; }
+    const char *sl = 0;
+    int inq = 0;
+    for (const char *k = v; *k; k++) { if (*k == '"' || *k == '\'') inq = !inq; else if (*k == '/' && !inq) { sl = k; break; } }
+    size_t rl = sl ? (size_t)(sl - v) : strlen(v);
+    Buf areas = {0}, rows = {0};
+    for (size_t i = 0; i < rl; i++) {
+        if (v[i] == '"' || v[i] == '\'') {
+            char qch = v[i++];
+            buf_addc(&areas, '"');
+            while (i < rl && v[i] != qch) buf_addc(&areas, v[i++]);
+            buf_adds(&areas, "\" ");
+        } else buf_addc(&rows, v[i]);
+    }
+    buf_addc(&areas, 0); buf_addc(&rows, 0);
+    if (areas.len > 1) set_long(sp, P_GRID_AREAS, arena_strdup(sp->arena, areas.data));
+    char *rt = str_trim(rows.data);
+    if (*rt) set_long(sp, P_GRID_ROWS, arena_strdup(sp->arena, rt));
+    if (sl) set_long(sp, P_GRID_COLUMNS, arena_strdup(sp->arena, str_trim((char *)arena_strdup(sp->arena, sl + 1))));
+    buf_free(&areas); buf_free(&rows);
+}
+
 static void apply_shorthand(Spec *sp, int p, const char *v) {
     char w[8][128];
     int n;
     if (str_ieq(v, "inherit") || str_ieq(v, "initial") || str_ieq(v, "unset") || str_ieq(v, "revert")) {
-        int list[16], k = 0;
-        switch (p) {
-        case P_MARGIN: for (int i = 0; i < 4; i++) list[k++] = P_MARGIN_TOP + i; break;
-        case P_PADDING: for (int i = 0; i < 4; i++) list[k++] = P_PADDING_TOP + i; break;
-        case P_BORDER: for (int i = 0; i < 12; i++) list[k++] = P_BTW + i; break;
-        case P_BACKGROUND: list[k++] = P_BACKGROUND_COLOR; list[k++] = P_BACKGROUND_IMAGE; break;
-        case P_FONT: list[k++] = P_FONT_SIZE; list[k++] = P_FONT_FAMILY; list[k++] = P_FONT_WEIGHT; list[k++] = P_LINE_HEIGHT; break;
-        }
-        for (int i = 0; i < k; i++) set_long(sp, list[i], v);
+        shorthand_keyword(sp, p, v);
         return;
     }
     switch (p) {
@@ -1265,15 +1430,9 @@ static void apply_shorthand(Spec *sp, int p, const char *v) {
     case P_BORDER_TOP: case P_BORDER_RIGHT: case P_BORDER_BOTTOM: case P_BORDER_LEFT:
         set_border_side(sp, p - P_BORDER_TOP, v);
         break;
-    case P_MARGIN_INLINE: case P_PADDING_INLINE: case P_MARGIN_BLOCK: case P_PADDING_BLOCK: {
-        n = split_words(v, w, 2);
-        if (!n) break;
-        const char *a = arena_strdup(sp->arena, w[0]), *b = n > 1 ? arena_strdup(sp->arena, w[1]) : a;
-        int base = (p == P_MARGIN_INLINE || p == P_MARGIN_BLOCK) ? P_MARGIN_TOP : P_PADDING_TOP;
-        if (p == P_MARGIN_INLINE || p == P_PADDING_INLINE) { set_long(sp, base + 3, a); set_long(sp, base + 1, b); }
-        else { set_long(sp, base, a); set_long(sp, base + 2, b); }
+    case P_MARGIN_INLINE: case P_PADDING_INLINE: case P_MARGIN_BLOCK: case P_PADDING_BLOCK:
+        shorthand_logical(sp, p, v);
         break;
-    }
     case P_GAP:
         n = split_words(v, w, 2);
         if (n) {
@@ -1281,56 +1440,8 @@ static void apply_shorthand(Spec *sp, int p, const char *v) {
             set_long(sp, P_COLUMN_GAP, arena_strdup(sp->arena, n > 1 ? w[1] : w[0]));
         }
         break;
-    case P_BACKGROUND: {
-        n = split_words(v, w, 8);
-        const char *color = "transparent", *image = "none";
-        for (int i = 0; i < n; i++) {
-            int ok;
-            css_parse_color(w[i], &ok);
-            if (ok && !str_ieqn(w[i], "url(", 4)) color = arena_strdup(sp->arena, w[i]);
-            else if (str_ieqn(w[i], "url(", 4) || str_istr(w[i], "gradient(")) image = arena_strdup(sp->arena, w[i]);
-        }
-        set_long(sp, P_BACKGROUND_COLOR, color);
-        set_long(sp, P_BACKGROUND_IMAGE, image);
-        break;
-    }
-    case P_FONT: {
-        n = split_words(v, w, 8);
-        if (n == 1) break;                 /* "font: menu" etc. */
-        int i = 0;
-        set_long(sp, P_FONT_WEIGHT, "normal");
-        set_long(sp, P_FONT_STYLE, "normal");
-        for (; i < n; i++) {
-            if (str_ieq(w[i], "italic") || str_ieq(w[i], "oblique")) set_long(sp, P_FONT_STYLE, "italic");
-            else if (str_ieq(w[i], "bold") || str_ieq(w[i], "bolder") || (isdigit((unsigned char)w[i][0]) && !w[i][strspn(w[i], "0123456789")] && atoi(w[i]) >= 100))
-                set_long(sp, P_FONT_WEIGHT, arena_strdup(sp->arena, w[i]));
-            else if (str_ieq(w[i], "normal") || str_ieq(w[i], "small-caps") || str_ieq(w[i], "lighter") ||
-                     str_istr(w[i], "condensed") || str_istr(w[i], "expanded")) continue;
-            else break;
-        }
-        if (i < n) {
-            char *slash = strchr(w[i], '/');
-            if (slash) {
-                *slash = 0;
-                if (slash[1]) set_long(sp, P_LINE_HEIGHT, arena_strdup(sp->arena, slash + 1));
-                else if (i + 1 < n) { set_long(sp, P_LINE_HEIGHT, arena_strdup(sp->arena, w[i + 1])); i++; }
-            } else if (i + 1 < n && w[i + 1][0] == '/') {
-                set_long(sp, P_LINE_HEIGHT, arena_strdup(sp->arena, w[i + 1][1] ? w[i + 1] + 1 : (i + 2 < n ? w[i + 2] : "normal")));
-                i += w[i + 1][1] ? 1 : 2;
-            } else set_long(sp, P_LINE_HEIGHT, "normal");
-            set_long(sp, P_FONT_SIZE, arena_strdup(sp->arena, w[i == n ? n - 1 : i]));
-            /* the rest is the family */
-            const char *fam = v;
-            for (int k = 0; k <= i && *fam; k++) {
-                while (isspace((unsigned char)*fam)) fam++;
-                int depth = 0;
-                while (*fam && (depth || !isspace((unsigned char)*fam))) { if (*fam == '(') depth++; if (*fam == ')') depth--; fam++; }
-            }
-            while (isspace((unsigned char)*fam) || *fam == '/') fam++;
-            if (*fam) set_long(sp, P_FONT_FAMILY, arena_strdup(sp->arena, fam));
-        }
-        break;
-    }
+    case P_BACKGROUND: shorthand_background(sp, v); break;
+    case P_FONT: shorthand_font(sp, v); break;
     case P_LIST_STYLE:
         n = split_words(v, w, 4);
         for (int i = 0; i < n; i++) {
@@ -1338,27 +1449,7 @@ static void apply_shorthand(Spec *sp, int p, const char *v) {
             else if (!str_ieqn(w[i], "url(", 4)) set_long(sp, P_LIST_STYLE_TYPE, arena_strdup(sp->arena, w[i]));
         }
         break;
-    case P_FLEX:
-        n = split_words(v, w, 3);
-        if (n == 1 && str_ieq(w[0], "none")) { set_long(sp, P_FLEX_GROW, "0"); set_long(sp, P_FLEX_SHRINK, "0"); set_long(sp, P_FLEX_BASIS, "auto"); }
-        else if (n == 1 && str_ieq(w[0], "auto")) { set_long(sp, P_FLEX_GROW, "1"); set_long(sp, P_FLEX_SHRINK, "1"); set_long(sp, P_FLEX_BASIS, "auto"); }
-        else if (n >= 1) {
-            char *e;
-            strtof(w[0], &e);
-            if (*e == 0) {
-                set_long(sp, P_FLEX_GROW, arena_strdup(sp->arena, w[0]));
-                set_long(sp, P_FLEX_SHRINK, "1");
-                set_long(sp, P_FLEX_BASIS, "0%");
-                int k = 1;
-                if (n > k) { strtof(w[k], &e); if (*e == 0) { set_long(sp, P_FLEX_SHRINK, arena_strdup(sp->arena, w[k])); k++; } }
-                if (n > k) set_long(sp, P_FLEX_BASIS, arena_strdup(sp->arena, w[k]));
-            } else {
-                set_long(sp, P_FLEX_GROW, "1");
-                set_long(sp, P_FLEX_SHRINK, "1");
-                set_long(sp, P_FLEX_BASIS, arena_strdup(sp->arena, w[0]));
-            }
-        }
-        break;
+    case P_FLEX: shorthand_flex(sp, v); break;
     case P_FLEX_FLOW:
         n = split_words(v, w, 2);
         for (int i = 0; i < n; i++) {
@@ -1376,60 +1467,8 @@ static void apply_shorthand(Spec *sp, int p, const char *v) {
         if (n) set_long(sp, P_ALIGN_SELF, arena_strdup(sp->arena, w[0]));
         if (n) set_long(sp, P_JUSTIFY_SELF, arena_strdup(sp->arena, w[n > 1]));
         break;
-    case P_GRID_COLUMN: case P_GRID_ROW: case P_GRID_AREA: {
-        /* "a / b" (column, row) or "rs / cs / re / ce" (area); a lone name fills every part */
-        char part[4][128];
-        int np = 0;
-        const char *q = v;
-        while (np < 4) {
-            const char *sl = strchr(q, '/');
-            size_t len = sl ? (size_t)(sl - q) : strlen(q);
-            if (len > 127) len = 127;
-            memcpy(part[np], q, len); part[np][len] = 0;
-            char *t = str_trim(part[np]);
-            memmove(part[np], t, strlen(t) + 1);
-            np++;
-            if (!sl) break;
-            q = sl + 1;
-        }
-        int lone_name = np == 1 && isalpha((unsigned char)part[0][0]) && !str_ieqn(part[0], "span", 4) && !str_ieq(part[0], "auto");
-        if (p == P_GRID_AREA) {
-            static const int order[4] = {P_GRS, P_GCS, P_GRE, P_GCE};
-            for (int i = 0; i < 4; i++) {
-                const char *val = i < np ? part[i] : lone_name ? part[0] : (i >= 2 && np > i - 2 && isalpha((unsigned char)part[i - 2][0]) && !str_ieqn(part[i - 2], "span", 4)) ? part[i - 2] : "auto";
-                set_long(sp, order[i], arena_strdup(sp->arena, val));
-            }
-        } else {
-            int a = p == P_GRID_COLUMN ? P_GCS : P_GRS;
-            set_long(sp, a, arena_strdup(sp->arena, part[0]));
-            set_long(sp, a + 1, arena_strdup(sp->arena, np > 1 ? part[1] : lone_name ? part[0] : "auto"));
-        }
-        break;
-    }
-    case P_GRID_TEMPLATE: {
-        /* "rows / columns", or with area strings: "\"a a\" auto \"b c\" 1fr / 200px 1fr" */
-        if (str_ieq(v, "none")) { set_long(sp, P_GRID_AREAS, "none"); set_long(sp, P_GRID_COLUMNS, "none"); set_long(sp, P_GRID_ROWS, "none"); break; }
-        const char *sl = 0;
-        int inq = 0;
-        for (const char *k = v; *k; k++) { if (*k == '"' || *k == '\'') inq = !inq; else if (*k == '/' && !inq) { sl = k; break; } }
-        size_t rl = sl ? (size_t)(sl - v) : strlen(v);
-        Buf areas = {0}, rows = {0};
-        for (size_t i = 0; i < rl; i++) {
-            if (v[i] == '"' || v[i] == '\'') {
-                char qch = v[i++];
-                buf_addc(&areas, '"');
-                while (i < rl && v[i] != qch) buf_addc(&areas, v[i++]);
-                buf_adds(&areas, "\" ");
-            } else buf_addc(&rows, v[i]);
-        }
-        buf_addc(&areas, 0); buf_addc(&rows, 0);
-        if (areas.len > 1) set_long(sp, P_GRID_AREAS, arena_strdup(sp->arena, areas.data));
-        char *rt = str_trim(rows.data);
-        if (*rt) set_long(sp, P_GRID_ROWS, arena_strdup(sp->arena, rt));
-        if (sl) set_long(sp, P_GRID_COLUMNS, arena_strdup(sp->arena, str_trim((char *)arena_strdup(sp->arena, sl + 1))));
-        buf_free(&areas); buf_free(&rows);
-        break;
-    }
+    case P_GRID_COLUMN: case P_GRID_ROW: case P_GRID_AREA: shorthand_grid_lines(sp, p, v); break;
+    case P_GRID_TEMPLATE: shorthand_grid_template(sp, v); break;
     }
 }
 
@@ -1603,8 +1642,11 @@ static short parse_tracks(const char *v, const LenCtx *c, Len *tracks) {
     return (short)nt;
 }
 
-static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, const LenCtx *base) {
-    /* inherit / initial / unset: resolve to the parent's or the initial value */
+#define INH(p) (V(p) && V(p)[0] == '\x01')
+#define INI(p) (V(p) && V(p)[0] == '\x02')
+
+/* inherit / initial / unset: resolve to the parent's or the initial value (as markers \x01 and \x02) */
+static void resolve_keywords(Spec *sp) {
     for (int p = 0; p < P_LONGHANDS; p++) {
         const char *v = sp->val[p];
         if (!v) continue;
@@ -1612,8 +1654,11 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
         else if (str_ieq(v, "initial") || str_ieq(v, "revert") || str_ieq(v, "revert-layer")) sp->val[p] = "\x02";
         else if (str_ieq(v, "unset")) sp->val[p] = inherited(p) ? "\x01" : "\x02";
     }
+}
+
+/* the initial style, with the inherited properties taken from the parent */
+static void start_from_parent(const Spec *sp, const Style *parent, Style *s) {
     *s = initial_style;
-    /* inherited properties start from the parent */
     s->color = parent->color;
     s->font_size = parent->font_size;
     s->line_height = parent->line_height;
@@ -1633,12 +1678,11 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
     s->text_indent = parent->text_indent;
     s->decoration = parent->decoration;
     s->vars = sp->vars;
-#define INH(p) (V(p) && V(p)[0] == '\x01')
-#define INI(p) (V(p) && V(p)[0] == '\x02')
+}
 
-    /* font-size first: em values depend on it */
-    LenCtx c = *base;
-    c.font_size = parent->font_size;
+/* font-size first (em values depend on it), then line-height; c gets the new font size */
+static void compute_font_size(const Node *n, Spec *sp, const Style *parent, Style *s, LenCtx *c) {
+    c->font_size = parent->font_size;
     if (V(P_FONT_SIZE) && !INH(P_FONT_SIZE)) {
         const char *v = V(P_FONT_SIZE);
         static const char *const kw[] = {"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"};
@@ -1649,15 +1693,15 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
         else if (k >= 0) s->font_size = px[k];
         else if (str_ieq(v, "smaller")) s->font_size = (short)(parent->font_size / 1.2f + 0.5f);
         else if (str_ieq(v, "larger")) s->font_size = (short)(parent->font_size * 1.2f + 0.5f);
-        else if (parse_len(v, &c, &l)) {
+        else if (parse_len(v, c, &l)) {
             float f = l.u == U_PCT ? parent->font_size * l.v / 100 + l.add : l.v + l.add;
             if (f > 0) s->font_size = (short)(f + 0.5f);
         }
         if (s->font_size < 1) s->font_size = 1;
         if (s->font_size > 400) s->font_size = 400;
     }
-    c.font_size = s->font_size;
-    if (n->tag == T_HTML) c.root_size = s->font_size;
+    c->font_size = s->font_size;
+    if (n->tag == T_HTML) c->root_size = s->font_size;
 
     if (V(P_LINE_HEIGHT) && !INH(P_LINE_HEIGHT)) {
         const char *v = V(P_LINE_HEIGHT);
@@ -1666,13 +1710,16 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
         float f = strtof(v, &e);
         if (INI(P_LINE_HEIGHT) || str_ieq(v, "normal")) { s->line_height = 0; s->lh_factor = 0; }
         else if (e != v && (*e == 0 || isspace((unsigned char)*e))) { s->lh_factor = (short)(f * 100 + 0.5f); }
-        else if (parse_len(v, &c, &l)) {
+        else if (parse_len(v, c, &l)) {
             s->lh_factor = 0;
             s->line_height = (short)(l.u == U_PCT ? s->font_size * l.v / 100 : l.v);
         }
     }
     if (s->lh_factor) s->line_height = (short)(s->font_size * s->lh_factor / 100 + 0.5f);
+}
 
+/* color, font family, weight and style */
+static void compute_font_look(Spec *sp, const Style *parent, Style *s) {
     if (V(P_COLOR) && !INH(P_COLOR)) {
         int ok;
         if (INI(P_COLOR)) s->color = C_RGB(0, 0, 0);
@@ -1689,7 +1736,10 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
         else if (isdigit((unsigned char)v[0])) s->bold = atoi(v) >= 600;
     }
     if (V(P_FONT_STYLE) && !INH(P_FONT_STYLE)) s->italic = str_ieq(V(P_FONT_STYLE), "italic") || str_ieq(V(P_FONT_STYLE), "oblique");
+}
 
+/* display, position, float, clear */
+static void compute_display(Spec *sp, const Style *parent, Style *s) {
     if (V(P_DISPLAY)) {
         static const char *const kw[] = {"none", "inline", "block", "inline-block", "list-item", "table",
             "inline-table", "table-row", "table-cell", "table-row-group", "table-caption", "table-column", "flex",
@@ -1721,6 +1771,10 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
         static const char *const kw[] = {"none", "left", "right", "both"};
         s->clear = (unsigned char)keyword(V(P_CLEAR), kw, 4, 0);
     }
+}
+
+/* white-space, text-align, decoration, list style, visibility, text-transform */
+static void compute_text(Spec *sp, Style *s) {
     if (V(P_WHITE_SPACE) && !INH(P_WHITE_SPACE)) {
         static const char *const kw[] = {"normal", "pre", "nowrap", "pre-wrap", "pre-line"};
         s->white_space = (unsigned char)keyword(V(P_WHITE_SPACE), kw, 5, INI(P_WHITE_SPACE) ? 0 : s->white_space);
@@ -1764,6 +1818,10 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
         static const char *const kw[] = {"none", "uppercase", "lowercase", "capitalize"};
         s->text_transform = (unsigned char)keyword(V(P_TEXT_TRANSFORM), kw, 4, 0);
     }
+}
+
+/* box-sizing, flex direction and alignment, vertical-align, overflow, table keywords */
+static void compute_arrangement(Spec *sp, Style *s) {
     if (V(P_BOX_SIZING)) s->border_box = str_ieq(V(P_BOX_SIZING), "border-box");
     if (V(P_FLEX_DIRECTION)) {
         s->flex_row = !str_istr(V(P_FLEX_DIRECTION), "column");
@@ -1814,6 +1872,10 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
     }
     if (V(P_BORDER_COLLAPSE) && !INH(P_BORDER_COLLAPSE)) s->border_collapse = str_ieq(V(P_BORDER_COLLAPSE), "collapse");
     if (V(P_TABLE_LAYOUT)) s->table_fixed = str_ieq(V(P_TABLE_LAYOUT), "fixed");
+}
+
+/* background colour and picture */
+static void compute_background(Spec *sp, const Style *parent, Style *s) {
     if (V(P_BACKGROUND_COLOR) && !INI(P_BACKGROUND_COLOR)) {
         int ok;
         if (INH(P_BACKGROUND_COLOR)) s->bg = parent->bg;
@@ -1842,43 +1904,51 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
             s->bg_url = arena_strndup(sp->arena, p, e - p);
         }
     }
+}
+
+/* sizes, margins, paddings, insets, borders, gaps, spacing and the flex numbers */
+static void compute_sizes(Spec *sp, Style *s, const LenCtx *c) {
     Len zero = {0, 0, U_PX}, autol = {0, 0, U_AUTO}, nonel = {0, 0, U_NONE};
-    len_or(V(P_WIDTH), &c, &s->width, autol);
-    len_or(V(P_HEIGHT), &c, &s->height, autol);
-    len_or(V(P_MIN_WIDTH), &c, &s->min_w, autol);         /* auto: flex items keep their min-content */
-    len_or(V(P_MAX_WIDTH), &c, &s->max_w, nonel);
-    len_or(V(P_MIN_HEIGHT), &c, &s->min_h, zero);
-    len_or(V(P_MAX_HEIGHT), &c, &s->max_h, nonel);
+    len_or(V(P_WIDTH), c, &s->width, autol);
+    len_or(V(P_HEIGHT), c, &s->height, autol);
+    len_or(V(P_MIN_WIDTH), c, &s->min_w, autol);         /* auto: flex items keep their min-content */
+    len_or(V(P_MAX_WIDTH), c, &s->max_w, nonel);
+    len_or(V(P_MIN_HEIGHT), c, &s->min_h, zero);
+    len_or(V(P_MAX_HEIGHT), c, &s->max_h, nonel);
     if (s->min_h.u == U_AUTO) s->min_h = zero;
     for (int i = 0; i < 4; i++) {
-        len_or(V(P_MARGIN_TOP + i), &c, &s->margin[i], zero);
-        len_or(V(P_PADDING_TOP + i), &c, &s->padding[i], zero);
+        len_or(V(P_MARGIN_TOP + i), c, &s->margin[i], zero);
+        len_or(V(P_PADDING_TOP + i), c, &s->padding[i], zero);
         if (s->padding[i].u == U_AUTO || (s->padding[i].u == U_PX && s->padding[i].v < 0)) s->padding[i] = zero;
-        len_or(V(P_TOP + i), &c, &s->inset[i], autol);
+        len_or(V(P_TOP + i), c, &s->inset[i], autol);
         const char *bs = V(P_BTS + i);
         s->border_s[i] = bs && !INI(P_BTS + i) ? (unsigned char)(border_style_of(bs) > 0) : 0;
-        s->border_w[i] = s->border_s[i] ? border_width_of(V(P_BTW + i) && !INI(P_BTW + i) ? V(P_BTW + i) : "medium", &c) : 0;
+        s->border_w[i] = s->border_s[i] ? border_width_of(V(P_BTW + i) && !INI(P_BTW + i) ? V(P_BTW + i) : "medium", c) : 0;
         s->border_c[i] = s->color;
         const char *bc = V(P_BTC + i);
         if (bc && !INI(P_BTC + i) && !str_ieq(bc, "currentcolor")) { int ok; uint32_t col = css_parse_color(bc, &ok); if (ok) s->border_c[i] = col; }
     }
     if (V(P_BORDER_RADIUS)) {
         Len l;
-        if (parse_len(V(P_BORDER_RADIUS), &c, &l)) s->radius = (short)(l.u == U_PCT ? (l.v >= 50 ? 9999 : l.v / 4) : l.v);
+        if (parse_len(V(P_BORDER_RADIUS), c, &l)) s->radius = (short)(l.u == U_PCT ? (l.v >= 50 ? 9999 : l.v / 4) : l.v);
     }
     Len l;
-    if (V(P_ROW_GAP) && parse_len(V(P_ROW_GAP), &c, &l) && l.u == U_PX) s->gap_row = (short)l.v;
-    if (V(P_COLUMN_GAP) && parse_len(V(P_COLUMN_GAP), &c, &l) && l.u == U_PX) s->gap_col = (short)l.v;
-    if (V(P_LETTER_SPACING) && !INH(P_LETTER_SPACING)) s->letter_spacing = parse_len(V(P_LETTER_SPACING), &c, &l) && l.u == U_PX ? (short)l.v : 0;
-    if (V(P_TEXT_INDENT) && !INH(P_TEXT_INDENT)) s->text_indent = parse_len(V(P_TEXT_INDENT), &c, &l) && l.u == U_PX ? (short)l.v : 0;
-    if (V(P_BORDER_SPACING) && !INH(P_BORDER_SPACING) && parse_len(V(P_BORDER_SPACING), &c, &l) && l.u == U_PX) s->border_spacing = (short)l.v;
+    if (V(P_ROW_GAP) && parse_len(V(P_ROW_GAP), c, &l) && l.u == U_PX) s->gap_row = (short)l.v;
+    if (V(P_COLUMN_GAP) && parse_len(V(P_COLUMN_GAP), c, &l) && l.u == U_PX) s->gap_col = (short)l.v;
+    if (V(P_LETTER_SPACING) && !INH(P_LETTER_SPACING)) s->letter_spacing = parse_len(V(P_LETTER_SPACING), c, &l) && l.u == U_PX ? (short)l.v : 0;
+    if (V(P_TEXT_INDENT) && !INH(P_TEXT_INDENT)) s->text_indent = parse_len(V(P_TEXT_INDENT), c, &l) && l.u == U_PX ? (short)l.v : 0;
+    if (V(P_BORDER_SPACING) && !INH(P_BORDER_SPACING) && parse_len(V(P_BORDER_SPACING), c, &l) && l.u == U_PX) s->border_spacing = (short)l.v;
     if (V(P_ORDER)) s->order = (short)atoi(V(P_ORDER));
     if (V(P_FLEX_GROW)) s->grow = strtof(V(P_FLEX_GROW), 0);
     if (V(P_FLEX_SHRINK)) s->shrink = strtof(V(P_FLEX_SHRINK), 0);
-    len_or(V(P_FLEX_BASIS), &c, &s->basis, autol);
+    len_or(V(P_FLEX_BASIS), c, &s->basis, autol);
     if (V(P_FLEX_BASIS) && str_ieq(V(P_FLEX_BASIS), "content")) s->basis = autol;
-    if (V(P_GRID_COLUMNS) && !INI(P_GRID_COLUMNS)) s->grid_cols = parse_tracks(V(P_GRID_COLUMNS), &c, s->grid_track);
-    if (V(P_GRID_ROWS) && !INI(P_GRID_ROWS)) s->grid_rows = parse_tracks(V(P_GRID_ROWS), &c, s->grid_row_track);
+}
+
+/* grid tracks, areas, lines and justify-self/-items */
+static void compute_grid(Spec *sp, Style *s, const LenCtx *c) {
+    if (V(P_GRID_COLUMNS) && !INI(P_GRID_COLUMNS)) s->grid_cols = parse_tracks(V(P_GRID_COLUMNS), c, s->grid_track);
+    if (V(P_GRID_ROWS) && !INI(P_GRID_ROWS)) s->grid_rows = parse_tracks(V(P_GRID_ROWS), c, s->grid_row_track);
     if (V(P_GRID_AREAS) && !INI(P_GRID_AREAS) && has_any(V(P_GRID_AREAS), "\"'")) {
         const char *v = V(P_GRID_AREAS);
         if (strchr(v, '\'')) {
@@ -1913,6 +1983,10 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
         if (V(P_JUSTIFY_SELF) && (k = keyword(V(P_JUSTIFY_SELF), kw, 12, -1)) >= 0) s->justify_self = map[k];
         if (V(P_JUSTIFY_ITEMS) && (k = keyword(V(P_JUSTIFY_ITEMS), kw, 12, -1)) >= 0) s->justify_items = map[k];
     }
+}
+
+/* aspect-ratio, z-index, opacity and the clip tricks that hide a box */
+static void compute_effects(Spec *sp, Style *s) {
     if (V(P_ASPECT_RATIO) && !INI(P_ASPECT_RATIO)) {
         /* "16 / 9", "1.5", "auto 4 / 3" */
         const char *v = V(P_ASPECT_RATIO);
@@ -1950,6 +2024,10 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
         if (str_istr(v, "inset(50%") || str_istr(v, "inset(100%") || str_istr(v, "circle(0") ||
             (str_istr(v, "polygon(") && !has_any(v, "123456789"))) s->sr_only = 1;
     }
+}
+
+/* transform: translate() moves the box, scale(0) hides it */
+static void compute_transform(Spec *sp, Style *s, const LenCtx *c) {
     if (V(P_TRANSFORM) && !INI(P_TRANSFORM) && !str_ieq(V(P_TRANSFORM), "none")) {
         const char *v = V(P_TRANSFORM);
         Len zero_l = {0, 0, U_PX};
@@ -1964,19 +2042,22 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
             if (len > 255) len = 255;
             memcpy(inner, q, len); inner[len] = 0;
             int nw = split_words(inner, w, 3);
-            if (nw > 0) parse_len(w[0], &c, &s->tx);
-            if (nw > 1) parse_len(w[1], &c, &s->ty);
+            if (nw > 0) parse_len(w[0], c, &s->tx);
+            if (nw > 1) parse_len(w[1], c, &s->ty);
             s->has_transform = 1;
         }
-        if ((q = str_istr(v, "translateX("))) { parse_len(q + 11, &c, &s->tx); s->has_transform = 1; }
-        if ((q = str_istr(v, "translateY("))) { parse_len(q + 11, &c, &s->ty); s->has_transform = 1; }
+        if ((q = str_istr(v, "translateX("))) { parse_len(q + 11, c, &s->tx); s->has_transform = 1; }
+        if ((q = str_istr(v, "translateY("))) { parse_len(q + 11, c, &s->ty); s->has_transform = 1; }
         if (s->tx.u != U_PX && s->tx.u != U_PCT) s->tx = zero_l;
         if (s->ty.u != U_PX && s->ty.u != U_PCT) s->ty = zero_l;
         if ((q = str_istr(v, "scale(")) && strtof(q + 6, 0) == 0 && (q[6] == '0' || q[6] == '.')) s->transparent = 1;
         if ((q = str_istr(v, "scaleY(")) && strtof(q + 7, 0) == 0 && (q[7] == '0' || q[7] == '.')) s->transparent = 1;
         if ((q = str_istr(v, "scaleX(")) && strtof(q + 7, 0) == 0 && (q[7] == '0' || q[7] == '.')) s->transparent = 1;
     }
-    /* special cases */
+}
+
+/* special cases: floated and positioned boxes are blocks; <html> is never inline */
+static void fix_display(const Node *n, Style *s) {
     if (s->position == POS_ABSOLUTE || s->position == POS_FIXED || s->floating) {
         if (s->display == D_INLINE || s->display == D_INLINE_BLOCK || s->display == D_TABLE_CELL ||
             s->display == D_TABLE_ROW || s->display == D_TABLE_ROW_GROUP) s->display = D_BLOCK;
@@ -1984,6 +2065,24 @@ static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, cons
         else if (s->display == D_INLINE_TABLE) s->display = D_TABLE;
     }
     if (n->tag == T_HTML && s->display == D_INLINE) s->display = D_BLOCK;
+}
+
+/* the computed style of n from its specified values (sp) and its parent's style */
+static void compute_style(Node *n, Spec *sp, const Style *parent, Style *s, const LenCtx *base) {
+    resolve_keywords(sp);
+    start_from_parent(sp, parent, s);
+    LenCtx c = *base;
+    compute_font_size(n, sp, parent, s, &c);
+    compute_font_look(sp, parent, s);
+    compute_display(sp, parent, s);
+    compute_text(sp, s);
+    compute_arrangement(sp, s);
+    compute_background(sp, parent, s);
+    compute_sizes(sp, s, &c);
+    compute_grid(sp, s, &c);
+    compute_effects(sp, s);
+    compute_transform(sp, s, &c);
+    fix_display(n, s);
 }
 
 /* --- Presentational HTML attributes (width=, bgcolor=, align= ...) -------------------------- */
@@ -2175,7 +2274,7 @@ static int pseudo_content(const Node *n, const char *v, char *out, int max) {
     if (!*v || str_ieq(v, "none") || str_ieq(v, "normal")) return -1;
     int len = 0;
     const char *p = v;
-#define PUT(ch) do { if (len < max - 1) out[len++] = (char)(ch); } while (0)
+#define PUT(ch) do { char put_ = (char)(ch); if (len < max - 1) out[len++] = put_; } while (0)   /* (ch once, also when full: PUT(*p++) must move on) */
     while (*p) {
         if (*p == '"' || *p == '\'') {
             char q = *p++;

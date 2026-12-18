@@ -48,8 +48,12 @@ def check_app_versions():
         folder = package.parent.relative_to(ROOT).as_posix()
         old = git("show", f"{last}:{folder}/package.json")
         new = git("show", f"HEAD:{folder}/package.json")        # what is saved: that is what gets built
-        if old and new and git("diff", "--name-only", last, "HEAD", "--", folder) and \
-           json.loads(old)["version"] == json.loads(new)["version"]:
+        changed = git("diff", "--name-only", last, "HEAD", "--", folder).split()
+        shelf = ("group", "public")                     # where it is listed changes nothing in the app
+        if old and new and changed == [f"{folder}/package.json"] and \
+           {k: v for k, v in json.loads(old).items() if k not in shelf} == {k: v for k, v in json.loads(new).items() if k not in shelf}:
+            continue
+        if old and new and changed and json.loads(old)["version"] == json.loads(new)["version"]:
             forgotten.append(f"  {folder}: still {json.loads(new)['version']}")
     if forgotten:
         sys.exit(f"Changed since {last}, but the number in package.json was not counted up:\n" + "\n".join(forgotten))

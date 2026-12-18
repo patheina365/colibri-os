@@ -1,5 +1,6 @@
 /* Colibri OS -- small C library for programs.
    Talks to the kernel through system calls (like Linux). */
+#include "decimal.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
@@ -9,6 +10,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <time.h>
+#include <math.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <dirent.h>
@@ -214,7 +216,7 @@ struct tm *gmtime(const time_t *t) {
     tm_buf.tm_year = (int)(y + (m <= 2) - 1900);
     tm_buf.tm_mon = (int)m - 1;
     tm_buf.tm_mday = (int)d;
-    tm_buf.tm_yday = 0;
+    tm_buf.tm_yday = (int)(days - ((365 * (y + (m <= 2) - 1) + (y + (m <= 2) - 1) / 4 - (y + (m <= 2) - 1) / 100 + (y + (m <= 2) - 1) / 400) - 719162));
     tm_buf.tm_isdst = 0;
     return &tm_buf;
 }
@@ -244,7 +246,20 @@ size_t strftime(char *s, size_t max, const char *f, const struct tm *t) {
         case 'A': snprintf(tmp, 64, "%s", days[t->tm_wday % 7]); break;
         case 'B': snprintf(tmp, 64, "%s", mon[t->tm_mon % 12]); break;
         case 'a': snprintf(tmp, 64, "%.3s", days[t->tm_wday % 7]); break;
-        case 'b': snprintf(tmp, 64, "%.3s", mon[t->tm_mon % 12]); break;
+        case 'b': case 'h': snprintf(tmp, 64, "%.3s", mon[t->tm_mon % 12]); break;
+        case 'y': snprintf(tmp, 64, "%02d", (t->tm_year + 1900) % 100); break;
+        case 'j': snprintf(tmp, 64, "%03d", t->tm_yday + 1); break;
+        case 'e': snprintf(tmp, 64, "%2d", t->tm_mday); break;
+        case 'I': snprintf(tmp, 64, "%02d", t->tm_hour % 12 ? t->tm_hour % 12 : 12); break;
+        case 'p': snprintf(tmp, 64, "%s", t->tm_hour < 12 ? "AM" : "PM"); break;
+        case 'u': snprintf(tmp, 64, "%d", t->tm_wday ? t->tm_wday : 7); break;
+        case 'w': snprintf(tmp, 64, "%d", t->tm_wday); break;
+        case 'F': snprintf(tmp, 64, "%04d-%02d-%02d", t->tm_year + 1900, t->tm_mon + 1, t->tm_mday); break;
+        case 'T': snprintf(tmp, 64, "%02d:%02d:%02d", t->tm_hour, t->tm_min, t->tm_sec); break;
+        case 'R': snprintf(tmp, 64, "%02d:%02d", t->tm_hour, t->tm_min); break;
+        case 'D': snprintf(tmp, 64, "%02d/%02d/%02d", t->tm_mon + 1, t->tm_mday, (t->tm_year + 1900) % 100); break;
+        case 'n': tmp[0] = '\n'; tmp[1] = 0; break;
+        case 't': tmp[0] = '\t'; tmp[1] = 0; break;
         case '%': tmp[0] = '%'; tmp[1] = 0; break;
         }
         if (*f) f++;
@@ -503,63 +518,135 @@ int toupper(int c) { return islower(c) ? c - 32 : c; }
 int tolower(int c) { return isupper(c) ? c + 32 : c; }
 
 /* --- Numbers -------------------------------------------------------------- */
-unsigned long long strtoull(const char *s, char **end, int base) {
+/* Whole numbers from text: base 2..36 (0: "0x.." 16, "0.." 8, else 10). Too big: the biggest there is, and
+   errno = ERANGE. No digits: 0, and *end is where it started. */
+static unsigned long long read_whole(const char *s, char **end, int base, int *neg, int *over) {
+    const char *start = s;
     unsigned long long w = 0;
+    int any = 0;
+    *neg = *over = 0;
+    if (base < 0 || base == 1 || base > 36) { if (end) *end = (char *)start; errno = EINVAL; return 0; }
     while (isspace((unsigned char)*s)) s++;
-    if (*s == '+') s++;
-    if ((base == 0 || base == 16) && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { s += 2; base = 16; }
+    if (*s == '-' || *s == '+') *neg = *s++ == '-';
+    if ((base == 0 || base == 16) && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') && isxdigit((unsigned char)s[2])) { s += 2; base = 16; }
     if (base == 0) base = s[0] == '0' ? 8 : 10;
     for (;; s++) {
         int d;
         if (isdigit((unsigned char)*s)) d = *s - '0';
-        else if (isalpha((unsigned char)*s)) d = tolower(*s) - 'a' + 10;
+        else if (isalpha((unsigned char)*s)) d = tolower((unsigned char)*s) - 'a' + 10;
         else break;
         if (d >= base) break;
-        w = w * base + d;
+        any = 1;
+        if (w > (~0ull - (unsigned)d) / (unsigned)base) *over = 1;
+        else w = w * (unsigned)base + (unsigned)d;
     }
-    if (end) *end = (char *)s;
+    if (end) *end = (char *)(any ? s : start);
     return w;
 }
+unsigned long long strtoull(const char *s, char **end, int base) {
+    int neg, over;
+    unsigned long long w = read_whole(s, end, base, &neg, &over);
+    if (over) { errno = ERANGE; return ~0ull; }
+    return neg ? -w : w;
+}
 long long strtoll(const char *s, char **end, int base) {
-    int neg = 0;
-    while (isspace((unsigned char)*s)) s++;
-    if (*s == '-') { neg = 1; s++; }
-    else if (*s == '+') s++;
-    {
-        long long w = (long long)strtoull(s, end, base);
-        return neg ? -w : w;
-    }
+    int neg, over;
+    unsigned long long w = read_whole(s, end, base, &neg, &over), most = neg ? 1ull << 63 : (1ull << 63) - 1;
+    if (over || w > most) { errno = ERANGE; return neg ? (long long)(1ull << 63) : (long long)most; }
+    return neg ? (long long)-w : (long long)w;
 }
 long strtol(const char *s, char **e, int b) { return (long)strtoll(s, e, b); }
 unsigned long strtoul(const char *s, char **e, int b) { return (unsigned long)strtoull(s, e, b); }
 int atoi(const char *s) { return (int)strtol(s, 0, 10); }
 long atol(const char *s) { return strtol(s, 0, 10); }
 long long atoll(const char *s) { return strtoll(s, 0, 10); }
+
+/* Numbers with a point from text: exactly the nearest double (sdk/lib/decimal.c), also "inf" and "nan".
+   Only the point counts ("1,2" is two numbers; a German 1,5 is changed first). */
+#define KEEP_DIGITS 768
 double strtod(const char *s, char **end) {
-    double w = 0, frac = 1;
-    int neg = 0, ex = 0, exneg = 0;
-    const char *start;
+    char dig[KEEP_DIGITS];
+    int n = 0, point = 0, sticky = 0, neg = 0, any = 0, seen_point = 0;
+    long ex = 0;
+    long double guess = 0;
+    const char *start = s;
     while (isspace((unsigned char)*s)) s++;
-    if (*s == '-') { neg = 1; s++; }
-    else if (*s == '+') s++;
-    start = s;
-    while (isdigit((unsigned char)*s)) w = w * 10 + (*s++ - '0');
-    if (*s == '.') {                                    /* (only the point: "1,2" is two numbers; a German 1,5 is changed first) */
-        s++;
-        while (isdigit((unsigned char)*s)) { frac /= 10; w += (*s++ - '0') * frac; }
+    if (*s == '-' || *s == '+') neg = *s++ == '-';
+    if (!strncasecmp(s, "inf", 3) || !strncasecmp(s, "nan", 3)) {
+        int inf = tolower((unsigned char)*s) == 'i';
+        s += 3;
+        if (inf && !strncasecmp(s, "inity", 5)) s += 5;
+        if (end) *end = (char *)s;
+        return inf ? (neg ? -__builtin_inf() : __builtin_inf()) : (neg ? -__builtin_nan("") : __builtin_nan(""));
     }
-    if (s != start && (*s == 'e' || *s == 'E')) {
-        const char *e = s + 1;
-        if (*e == '-') { exneg = 1; e++; }
-        else if (*e == '+') e++;
-        if (isdigit((unsigned char)*e)) {
-            while (isdigit((unsigned char)*e)) { if (ex < 1000) ex = ex * 10 + (*e - '0'); e++; }   /* (1e999999999 must not count for ever) */
-            s = e;
-            while (ex--) w = exneg ? w / 10 : w * 10;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X') && (isxdigit((unsigned char)s[2]) || (s[2] == '.' && isxdigit((unsigned char)s[3])))) {
+        unsigned long long m = 0;                       /* C99's hex numbers: 0x1.8p3 = 12 */
+        long two = 0, pe = 0;
+        int lost = 0;
+        for (s += 2;; s++) {
+            int d;
+            if (*s == '.' && !seen_point) { seen_point = 1; continue; }
+            if (!isxdigit((unsigned char)*s)) break;
+            d = isdigit((unsigned char)*s) ? *s - '0' : tolower((unsigned char)*s) - 'a' + 10;
+            if (m >> 60) { lost |= d != 0; if (!seen_point) two += 4; }
+            else { m = m << 4 | (unsigned)d; if (seen_point) two -= 4; }
+        }
+        if ((*s == 'p' || *s == 'P') && (isdigit((unsigned char)s[1]) || ((s[1] == '-' || s[1] == '+') && isdigit((unsigned char)s[2])))) {
+            int pneg = *++s == '-';
+            if (*s == '-' || *s == '+') s++;
+            while (isdigit((unsigned char)*s)) { if (pe < 100000) pe = pe * 10 + (*s - '0'); s++; }
+            two += pneg ? -pe : pe;
+        }
+        if (end) *end = (char *)s;
+        {
+            double r = ldexp((double)(m | (unsigned)lost), (int)(two < -3000 ? -3000 : two > 3000 ? 3000 : two));
+            return neg ? -r : r;
         }
     }
-    if (end) *end = (char *)(s == start ? start - neg : s);
-    return neg ? -w : w;
+    for (;; s++) {
+        if (*s == '.' && !seen_point) { seen_point = 1; continue; }
+        if (!isdigit((unsigned char)*s)) break;
+        any = 1;
+        if (*s == '0' && !n) { if (seen_point) point--; continue; }    /* zeros in front count only for the point */
+        if (n < KEEP_DIGITS) dig[n++] = *s; else if (*s != '0') sticky = 1;
+        if (!seen_point) point++;
+    }
+    if (!any) { if (end) *end = (char *)start; return 0; }
+    if (*s == 'e' || *s == 'E') {
+        const char *e = s + 1;
+        int eneg = 0;
+        if (*e == '-' || *e == '+') eneg = *e++ == '-';
+        if (isdigit((unsigned char)*e)) {
+            while (isdigit((unsigned char)*e)) { if (ex < 100000) ex = ex * 10 + (*e - '0'); e++; }   /* (1e999999999 must not count for ever) */
+            s = e;
+            if (eneg) ex = -ex;
+        }
+    }
+    if (end) *end = (char *)s;
+    while (n && dig[n - 1] == '0') n--;
+    if (!n) return neg ? -0.0 : 0.0;
+    point += (int)ex;
+    if (point > 310) { errno = ERANGE; return neg ? -__builtin_inf() : __builtin_inf(); }
+    if (point < -330) { errno = ERANGE; return neg ? -0.0 : 0.0; }
+    {   /* a guess from the first 19 digits, then exactly */
+        unsigned long long m = 0;
+        int k = n < 19 ? n : 19, p = point - k;
+        long double ten = 10;
+        for (int i = 0; i < k; i++) m = m * 10 + (unsigned)(dig[i] - '0');
+        guess = (long double)m;
+        for (int a = p < 0 ? -p : p; a; a >>= 1, ten *= ten) if (a & 1) guess = p < 0 ? guess / ten : guess * ten;
+        if (k == n && !sticky && m < (1ull << 53) && p >= -22 && p <= 22) {     /* the quick way is exact here */
+            static const double tens[] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+                                          1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+            double v = p < 0 ? (double)m / tens[-p] : (double)m * tens[p];
+            return neg ? -v : v;
+        }
+    }
+    {
+        double v = decimal_double(dig, n, point, sticky, guess);
+        if (v == 0 || v > 1.7976931348623157e308) errno = ERANGE;
+        return neg ? -v : v;
+    }
 }
 float strtof(const char *s, char **e) { return (float)strtod(s, e); }
 double atof(const char *s) { return strtod(s, 0); }

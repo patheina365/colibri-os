@@ -59,7 +59,7 @@ def build_sdk():
     folder = os.path.join(BUILD, "sdk")
     os.makedirs(folder, exist_ok=True)
     for o in glob.glob(os.path.join(folder, "*.o")):      # parts that left the SDK (tests/build_tests.py takes all of them)
-        if not os.path.exists(os.path.join(HERE, "sdk", "lib", os.path.basename(o)[:-2] + ".c")):
+        if not os.path.basename(o).startswith("crypto-") and not os.path.exists(os.path.join(HERE, "sdk", "lib", os.path.basename(o)[:-2] + ".c")):
             os.remove(o)
     objects = []
     for f in sorted(os.listdir(os.path.join(HERE, "sdk", "lib"))):
@@ -67,6 +67,10 @@ def build_sdk():
             o = os.path.join(folder, f[:-2] + ".o")
             run(APP_FLAGS + ["-c", "-o", o, os.path.join(HERE, "sdk", "lib", f)])
             objects.append(o)
+    for f in ("monocypher.c", "monocypher-ed25519.c"):  # signatures (sign.c: packages; the SSH programs)
+        o = os.path.join(folder, "crypto-" + f[:-2] + ".o")
+        run(APP_FLAGS + ["-Wno-all", "-c", "-o", o, os.path.join(HERE, "crypto", f)])
+        objects.append(o)
     return objects
 
 
@@ -113,11 +117,25 @@ def make_package(manifest, app_id, folder, dst, kind=0):
               + struct.pack("<Q", len(data)) + bytes(16))
     assert len(header) == 448
     open(dst, "wb").write(header + body)
-    return len(header) + len(body)
+    if signing_ok():                      # Colibri's signature at its end (tools/signing.py): the installer checks it
+        signing.sign(dst)
+    return os.path.getsize(dst)
+
+
+_signing = None
+def signing_ok():
+    """Is Colibri's secret key on this Mac, and the one the SDK checks with? (Once per build.)"""
+    global _signing
+    if _signing is None:
+        _signing = signing.have_key() and signing.public_key() == signing.built_in_key()
+        if not _signing:
+            print("  (packages are not signed: no key in ~/.colibri, or not the one in sdk/lib/sign.c)")
+    return _signing
 
 
 left_out = []                             # programs that did not build (main says so at the end)
 sys.path.insert(0, os.path.join(HERE, "tools"))
+import signing                            # (tools/signing.py)
 import lang                               # the translations (tools/lang.py, sdk/langtab.h)
 
 
@@ -306,6 +324,8 @@ def build_runtimes():
         dst = os.path.join(out, rid.upper() + ".COLIBRI")
         newest = max([os.path.getmtime(f) for _, f in sources] + [os.path.getmtime(desc)])
         if os.path.exists(dst) and os.path.getmtime(dst) >= newest:
+            if signing_ok() and signing.check(dst) != 0:          # (made before packages were signed)
+                signing.sign(dst)
             print("  Runtime    %-14s %d MB  (unchanged)" % (rid, os.path.getsize(dst) >> 20))
             continue
         shutil.rmtree(stage, ignore_errors=True)
@@ -337,8 +357,8 @@ def build_commands(sdk):
                "wifi": ["wlan"], "ip": ["ifconfig", "net"], "traceroute": ["tracert"], "nslookup": ["host"], "curl": ["wget"],
                "disks": ["disk"], "sensors": ["temp", "battery"], "hardware": ["lsdev"], "version": ["ver"], "date": ["time"],
                "settings": ["defaults"], "shutdown": ["poweroff", "reboot", "crash"], "language": ["lang"]}
-    crypto = []                                         # only for the SSH programs (bin/sshproto.h)
-    for f in ("monocypher.c", "monocypher-ed25519.c", "sha256.c"):
+    crypto = []                                         # only for the SSH programs (bin/sshproto.h; Monocypher is in the SDK)
+    for f in ("sha256.c",):
         o = os.path.join(obj_dir, f[:-2] + ".o")
         run(APP_FLAGS + ["-Wno-all", "-c", "-o", o, os.path.join(HERE, "crypto", f)])
         crypto.append(o)

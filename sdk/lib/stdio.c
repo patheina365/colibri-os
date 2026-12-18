@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "colibri.h"
+#include "decimal.h"
 
 struct CFile { int fd, error, eof, unget; int rpos, rlen; char rbuf[512]; };   /* rbuf: read ahead (one read for many fgetc) */
 static FILE std_in = {0, 0, 0, -1}, std_out = {1, 0, 0, -1}, std_err = {2, 0, 0, -1};
@@ -60,57 +61,96 @@ static void put_int(Out *o, unsigned long long w, int base, int upper, int neg, 
     len = n + (neg || plus);
     if (!left && !zero) for (i = len; i < width; i++) put(o, ' ');
     if (neg) put(o, '-');
-    else if (plus) put(o, '+');
+    else if (plus) put(o, plus == 2 ? ' ' : '+');        /* (2: the space flag) */
     if (!left && zero) for (i = len; i < width; i++) put(o, '0');
     while (n) put(o, t[--n]);
     if (left) for (i = len; i < width; i++) put(o, ' ');
 }
 
-static void put_float(Out *o, double w, int prec, int width, int left, int plus, int compact) {
-    char t[64];
-    int n = 0, i, neg = 0;
-    unsigned long long whole;
-    double frac;
-    if (prec < 0) prec = 6;
-    if (prec > 17) prec = 17;
-    if (w != w) { const char *s = "nan"; while (*s) put(o, *s++); return; }
-    if (w < 0) { neg = 1; w = -w; }
-    if (w > 1e18) { const char *s = neg ? "-big" : "big"; while (*s) put(o, *s++); return; }
-    {
-        double r = 0.5;
-        for (i = 0; i < prec; i++) r /= 10;
-        w += r;
+/* Numbers with a point: %f, %e, %g as in C, from the exact digits of the double (sdk/lib/decimal.c),
+   rounded half to even like the big systems (2.5 with %.0f is "2", 3.5 is "4") */
+static int round_digits(char *d, int n, int keep, int *point) {     /* keep the first keep digits -> how many there are now */
+    int up;
+    if (keep < 0) return 0;
+    if (keep >= n) return n;
+    up = d[keep] > '5' || (d[keep] == '5' && (keep + 1 < n || (keep > 0 && (d[keep - 1] - '0') % 2)));
+    n = keep;
+    if (up) {
+        int i = n - 1;
+        while (i >= 0 && d[i] == '9') d[i--] = '0';
+        if (i >= 0) d[i]++;
+        else { memmove(d + 1, d, (size_t)n); d[0] = '1'; n++; (*point)++; }   /* 9.99 -> 10.0 */
     }
-    whole = (unsigned long long)w;
-    frac = w - (double)whole;
-    do { t[n++] = '0' + whole % 10; whole /= 10; } while (whole);
-    {
-        char frac_digits[20];
-        int k = 0;
-        for (i = 0; i < prec; i++) { frac *= 10; int d = (int)frac; frac_digits[k++] = '0' + d; frac -= d; }
-        if (compact) while (k > 0 && frac_digits[k - 1] == '0') k--;
-        {
-            int len = n + (k ? k + 1 : 0) + (neg || plus);
-            if (!left) for (i = len; i < width; i++) put(o, ' ');
-            if (neg) put(o, '-');
-            else if (plus) put(o, '+');
-            while (n) put(o, t[--n]);
-            if (k) { put(o, '.'); for (i = 0; i < k; i++) put(o, frac_digits[i]); }
-            if (left) for (i = len; i < width; i++) put(o, ' ');
+    while (n > 0 && d[n - 1] == '0') n--;
+    return n;
+}
+static void put_float(Out *o, double w, int prec, int width, int left, int zero, int plus, int space, char kind) {
+    char d[800], body[1100];
+    int n, point, len = 0, neg = w < 0 || (w == 0 && 1 / w < 0), upper = kind == 'F' || kind == 'E' || kind == 'G', e = 0, i, sign;
+    if (neg) w = -w;
+    if (prec < 0) prec = 6;
+    if (prec > 700) prec = 700;
+    if (w != w || w > 1.7976931348623157e308) {          /* not a number, infinite */
+        const char *t = w != w ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+        memcpy(body, t, 4);
+        len = 3;
+        zero = 0;
+    } else {
+        int exp_form = kind == 'e' || kind == 'E', trim = 0;
+        n = w == 0 ? 0 : decimal_digits(w, d, sizeof(d), &point);
+        if (w == 0) point = 1;
+        if (kind == 'g' || kind == 'G') {               /* the shorter of the two, without zeros at the end */
+            char probe[800];
+            int p = prec ? prec : 1, x, pt = point;
+            memcpy(probe, d, (size_t)n);
+            round_digits(probe, n, p, &pt);             /* (on a copy: the exponent after rounding decides) */
+            x = (w == 0 ? 1 : pt) - 1;
+            if (p > x && x >= -4) prec = p - 1 - x; else { exp_form = 1; prec = p - 1; }
+            trim = 1;
+        }
+        if (exp_form) {
+            n = round_digits(d, n, prec + 1, &point);
+            e = w == 0 ? 0 : point - 1;
+            body[len++] = n ? d[0] : '0';
+            if (prec) body[len++] = '.';
+            for (i = 1; i <= prec; i++) body[len++] = i < n ? d[i] : '0';
+        } else {
+            n = round_digits(d, n, point + prec, &point);
+            if (n == 0) point = 1;
+            if (point <= 0) body[len++] = '0';
+            for (i = 0; i < point; i++) body[len++] = i < n ? d[i] : '0';
+            if (prec) body[len++] = '.';
+            for (i = 0; i < prec; i++) { int at = point + i; body[len++] = at >= 0 && at < n ? d[at] : '0'; }
+        }
+        if (trim && memchr(body, '.', (size_t)len)) { while (body[len - 1] == '0') len--; if (body[len - 1] == '.') len--; }
+        if (exp_form) {
+            body[len++] = upper ? 'E' : 'e';
+            body[len++] = e < 0 ? '-' : '+';
+            if (e < 0) e = -e;
+            if (e >= 100) body[len++] = (char)('0' + e / 100);
+            body[len++] = (char)('0' + e / 10 % 10);
+            body[len++] = (char)('0' + e % 10);
         }
     }
+    sign = neg || plus || space;
+    if (!left && !zero) for (i = len + sign; i < width; i++) put(o, ' ');
+    if (neg) put(o, '-'); else if (plus) put(o, '+'); else if (space) put(o, ' ');
+    if (!left && zero) for (i = len + sign; i < width; i++) put(o, '0');
+    for (i = 0; i < len; i++) put(o, body[i]);
+    if (left) for (i = len + sign; i < width; i++) put(o, ' ');
 }
 
 static int format(Out *o, const char *f, va_list va) {
     for (; *f; f++) {
-        int left = 0, zero = 0, plus = 0, width = 0, prec = -1, longs = 0;
+        int left = 0, zero = 0, plus = 0, space = 0, width = 0, prec = -1, longs = 0;
         if (*f != '%') { put(o, *f); continue; }
         f++;
         for (;; f++) {
             if (*f == '-') left = 1;
             else if (*f == '0') zero = 1;
             else if (*f == '+') plus = 1;
-            else if (*f == ' ' || *f == '#') ;
+            else if (*f == ' ') space = 1;
+            else if (*f == '#') ;
             else break;
         }
         if (*f == '*') { width = va_arg(va, int); f++; if (width < 0) { left = 1; width = -width; } }
@@ -125,7 +165,7 @@ static int format(Out *o, const char *f, va_list va) {
         switch (*f) {
         case 'd': case 'i': {
             long long v = longs ? va_arg(va, long long) : va_arg(va, int);
-            put_int(o, v < 0 ? -(unsigned long long)v : (unsigned long long)v, 10, 0, v < 0, width, prec, left, zero, plus);
+            put_int(o, v < 0 ? -(unsigned long long)v : (unsigned long long)v, 10, 0, v < 0, width, prec, left, zero && prec < 0, plus ? 1 : space ? 2 : 0);
             break;
         }
         case 'u': case 'x': case 'X': case 'o': {
@@ -149,8 +189,9 @@ static int format(Out *o, const char *f, va_list va) {
             if (left) for (i = n; i < width; i++) put(o, ' ');
             break;
         }
-        case 'f': case 'F': put_float(o, va_arg(va, double), prec, width, left, plus, 0); break;
-        case 'g': case 'G': case 'e': put_float(o, va_arg(va, double), prec < 0 ? 6 : prec, width, left, plus, 1); break;
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G':
+            put_float(o, va_arg(va, double), prec, width, left, zero, plus, space, *f);
+            break;
         case '%': put(o, '%'); break;
         case 0: f--; break;
         default: put(o, '%'); put(o, *f); break;
@@ -218,7 +259,7 @@ int sscanf(const char *s, const char *f, ...) {
         while (*f == 'l' || *f == 'h' || *f == 'z' || *f == 'j') { if (*f == 'l' || *f == 'z' || *f == 'j') longs++; f++; }
         if (*f == 'n') { if (!skip) *va_arg(va, int *) = (int)(s - start); continue; }
         if (*f != 'c' && *f != '[') while (isspace((unsigned char)*s)) s++;
-        if (!*s) break;
+        if (!*s) { if (!n) n = -1; break; }             /* (the text ended before the first number: EOF) */
         if (*f == 'd' || *f == 'u' || *f == 'x' || *f == 'X' || *f == 'i') {
             char tmp[64], *e;
             const char *src = s;

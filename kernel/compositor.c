@@ -2692,51 +2692,111 @@ static int power_frame_wait(void) {
     return 0;
 }
 
-void compositor_loop(void) {
+/* One mouse message: move the pointer, buttons, wheel. ax, ay: where it was at the start of the round */
+static void mouse_event(const InputEvent *e, int ax, int ay, int *moved) {
+    int old_buttons = mouse_buttons;
+    mx += e->dx;
+    my += e->dy;
+    if (mx < 0) mx = 0;
+    if (my < 0) my = 0;
+    if (mx >= screen_w) mx = screen_w - 1;
+    if (my >= screen_h) my = screen_h - 1;
+    mouse_buttons = e->buttons;
+    mouse_mods = (e->shift ? MOD_SHIFT : 0) | (e->ctrl ? MOD_CTRL : 0) | (e->alt ? MOD_ALT : 0);
+    if (e->dx || e->dy) { mouse_moved(ax, ay); *moved = 1; }
+    if ((mouse_buttons & 1) && !(old_buttons & 1)) mouse_down();
+    if (!(mouse_buttons & 1) && (old_buttons & 1)) mouse_up();
+    if ((mouse_buttons & 2) && !(old_buttons & 2) && !(mouse_buttons & 1)) right_down();
+    if (e->wheel && !locked) {
+        int id = window_at(mx, my);
+        if (id >= 0) {
+            CEvent c;
+            memset(&c, 0, sizeof(c));
+            c.type = EV_WHEEL;
+            c.window = id;
+            c.wheel = e->wheel;
+            c.mods = mouse_mods;
+            c.x = mx - windows[id].x;
+            c.y = my - windows[id].y - top_h(&windows[id]);
+            process_post_event(windows[id].pid, &c);
+        }
+    }
+}
+
+/* Every input message that waits: mouse, keys */
+static void input_round(int ax, int ay, int *moved) {
     InputEvent e;
+    while (input_poll(&e)) {
+        if (e.type == IN_MOUSE) {
+            mouse_event(&e, ax, ay, moved);
+        } else if (e.type == IN_KEY) {
+            handle_key(&e);
+        } else if (e.type == IN_KEY_UP && e.key == K_SUPER) {   /* Win let go: alone, it opens the start panel */
+            int alone = super_down && !super_used;
+            super_down = 0;
+            if (alone && !locked) { e.type = IN_KEY; e.key = K_SUPER_OPEN; handle_key(&e); }
+        } else if ((e.type == IN_KEY_UP || e.type == IN_MODS) && !locked) {   /* games: what is held */
+            key_to_window(&e, e.type == IN_KEY_UP ? EV_KEY_UP : EV_MODS);
+        }
+    }
+}
+
+/* A new minute: the clock (and the lock screen) is drawn again */
+static void clock_step(void) {
     Time t;
+    rtc_read(&t);
+    if (t.minute != clock_last_minute) {           /* (the taskbar draws its own clock) */
+        clock_last_minute = t.minute;
+        mark_dirty(screen_w - 300, 0, 300, BAR_H);
+        if (locked) mark_dirty(0, 0, screen_w, screen_h / 2);
+    }
+}
+
+/* the "no keyboard" box: appear, and keep its USB lines fresh */
+static void help_box_step(void) {
+    static int was;
+    static u64 next;
+    int now = help_showing();
+    if (now != was || (now && time_ms() > next)) {
+        was = now;
+        next = time_ms() + 2000;
+        mark_over((screen_w - HELP_W) / 2 - 40, screen_h - HELP_H - 64, HELP_W + 80, HELP_H + 64);
+    }
+}
+
+/* windows came or went: tell the taskbar */
+static void taskbar_tell(void) {
+    int i;
+    CEvent c;
+    windows_changed = 0;
+    memset(&c, 0, sizeof(c));
+    c.type = EV_WINDOWS;
+    for (i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].used && (windows[i].flags & WINDOW_PANEL)) { c.window = i; process_post_event(windows[i].pid, &c); }
+    mark_dirty(0, 0, screen_w, BAR_H);
+}
+
+/* Draw the picture. Slow pictures are the first suspect when typing feels late:
+   every 10 s with slow pictures, one line in the log */
+static void compose_timed(void) {
+    static u64 st_next, st_n, st_sum, st_max, st_slow;
+    u64 t0 = time_ms(), dt;
+    int had = dirty_x1 > dirty_x0;
+    compose();
+    dt = time_ms() - t0;
+    if (had) { st_n++; st_sum += dt; if (dt > st_max) st_max = dt; if (dt > 25) st_slow++; }
+    if (t0 >= st_next) {
+        if (st_slow) klog("Screen: %lu pictures, %lu slow, average %lu ms, slowest %lu ms", st_n, st_slow, st_sum / st_n, st_max);
+        st_n = st_sum = st_max = st_slow = 0;
+        st_next = t0 + 10000;
+    }
+}
+
+void compositor_loop(void) {
     for (;;) {
         int moved = 0, ax = mx, ay = my, frame_wait;
         cli();
-        while (input_poll(&e)) {
-            if (e.type == IN_MOUSE) {
-                int old_buttons = mouse_buttons;
-                mx += e.dx;
-                my += e.dy;
-                if (mx < 0) mx = 0;
-                if (my < 0) my = 0;
-                if (mx >= screen_w) mx = screen_w - 1;
-                if (my >= screen_h) my = screen_h - 1;
-                mouse_buttons = e.buttons;
-                mouse_mods = (e.shift ? MOD_SHIFT : 0) | (e.ctrl ? MOD_CTRL : 0) | (e.alt ? MOD_ALT : 0);
-                if (e.dx || e.dy) { mouse_moved(ax, ay); moved = 1; }
-                if ((mouse_buttons & 1) && !(old_buttons & 1)) mouse_down();
-                if (!(mouse_buttons & 1) && (old_buttons & 1)) mouse_up();
-                if ((mouse_buttons & 2) && !(old_buttons & 2) && !(mouse_buttons & 1)) right_down();
-                if (e.wheel && !locked) {
-                    int id = window_at(mx, my);
-                    if (id >= 0) {
-                        CEvent c;
-                        memset(&c, 0, sizeof(c));
-                        c.type = EV_WHEEL;
-                        c.window = id;
-                        c.wheel = e.wheel;
-                        c.mods = mouse_mods;
-                        c.x = mx - windows[id].x;
-                        c.y = my - windows[id].y - top_h(&windows[id]);
-                        process_post_event(windows[id].pid, &c);
-                    }
-                }
-            } else if (e.type == IN_KEY) {
-                handle_key(&e);
-            } else if (e.type == IN_KEY_UP && e.key == K_SUPER) {   /* Win let go: alone, it opens the start panel */
-                int alone = super_down && !super_used;
-                super_down = 0;
-                if (alone && !locked) { e.type = IN_KEY; e.key = K_SUPER_OPEN; handle_key(&e); }
-            } else if ((e.type == IN_KEY_UP || e.type == IN_MODS) && !locked) {   /* games: what is held */
-                key_to_window(&e, e.type == IN_KEY_UP ? EV_KEY_UP : EV_MODS);
-            }
-        }
+        input_round(ax, ay, &moved);
         game_check();
         if (redraw_all_wanted) {
             redraw_all_wanted = 0;
@@ -2751,12 +2811,7 @@ void compositor_loop(void) {
         light_step();
         power_check();
         windows_waiting_check();
-        rtc_read(&t);
-        if (t.minute != clock_last_minute) {           /* (the taskbar draws its own clock) */
-            clock_last_minute = t.minute;
-            mark_dirty(screen_w - 300, 0, 300, BAR_H);
-            if (locked) mark_dirty(0, 0, screen_w, screen_h / 2);
-        }
+        clock_step();
         if (locked && lock_msg_until && ticks > lock_msg_until) { lock_msg_until = 0; lock_dirty(); }
         if (locked && (sudo_wait_seconds() != lock_wait_shown)) lock_dirty();         /* the countdown */
         usb_service();
@@ -2766,16 +2821,7 @@ void compositor_loop(void) {
         update_service();
         gpu_service();
         guard_heartbeat();                              /* the watchdog: the kernel loop is alive */
-        {   /* the "no keyboard" box: appear, and keep its USB lines fresh */
-            static int was;
-            static u64 next;
-            int now = help_showing();
-            if (now != was || (now && time_ms() > next)) {
-                was = now;
-                next = time_ms() + 2000;
-                mark_over((screen_w - HELP_W) / 2 - 40, screen_h - HELP_H - 64, HELP_W + 80, HELP_H + 64);
-            }
-        }
+        help_box_step();
         if (dnd.state == 2 && time_ms() > dnd.until) dnd_finish(0);   /* dropped, but no answer */
         if (apps_changed && time_ms() - apps_changed_at > 400) {   /* installed / removed: everyone looks again */
             apps_changed = 0;
@@ -2785,33 +2831,11 @@ void compositor_loop(void) {
         process_reap();
         shell_keep_alive();
         anim_step();
-        if (windows_changed) {                          /* tell the taskbar */
-            int i;
-            CEvent c;
-            windows_changed = 0;
-            memset(&c, 0, sizeof(c));
-            c.type = EV_WINDOWS;
-            for (i = 0; i < MAX_WINDOWS; i++)
-                if (windows[i].used && (windows[i].flags & WINDOW_PANEL)) { c.window = i; process_post_event(windows[i].pid, &c); }
-            mark_dirty(0, 0, screen_w, BAR_H);
-        }
+        if (windows_changed) taskbar_tell();
         fs_step();
         dock_step();
         frame_wait = power_frame_wait();
-        if (!frame_wait) {   /* slow pictures are the first suspect when typing feels late:
-               every 10 s with slow pictures, one line in the log */
-            static u64 st_next, st_n, st_sum, st_max, st_slow;
-            u64 t0 = time_ms(), dt;
-            int had = dirty_x1 > dirty_x0;
-            compose();
-            dt = time_ms() - t0;
-            if (had) { st_n++; st_sum += dt; if (dt > st_max) st_max = dt; if (dt > 25) st_slow++; }
-            if (t0 >= st_next) {
-                if (st_slow) klog("Screen: %lu pictures, %lu slow, average %lu ms, slowest %lu ms", st_n, st_slow, st_sum / st_n, st_max);
-                st_n = st_sum = st_max = st_slow = 0;
-                st_next = t0 + 10000;
-            }
-        }
+        if (!frame_wait) compose_timed();
         cursor_check();
         if (!screen_held) cursor_set(mx, my);
         (void)moved;

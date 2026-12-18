@@ -28,3 +28,19 @@ int c_dialog_kept_event(CEvent *e) { (void)e; return 0; }
 /* pictures: in Colibri c_image_decode asks the file reader (sdk/lib/read.c); here its decoder does it right away */
 uint32_t *picture_decode(const unsigned char *data, size_t len, int *w, int *h, int *has_alpha);
 uint32_t *c_image_decode(const unsigned char *data, size_t len, int *w, int *h, int *has_alpha) { return picture_decode(data, len, w, h, has_alpha); }
+
+/* file types: in Colibri the file reader answers (sdk/lib/read.c); here nobody does */
+void *read_common(const char *question, const void *data, size_t n, const char *name, size_t *out_n, char *why, int max) {
+    (void)question; (void)data; (void)n; (void)name; (void)out_n; (void)why; (void)max;
+    return 0;
+}
+
+/* fonts: the SDK reads them from c_fonts_folder; here from $COLIBRI_ROOT/system/fonts */
+extern const char *c_fonts_folder;
+__attribute__((constructor)) static void host_fonts(void) {
+    static char dir[1024];
+    const char *root = getenv("COLIBRI_ROOT");
+    if (!root) return;
+    snprintf(dir, sizeof(dir), "%s/system/fonts", root);
+    c_fonts_folder = dir;
+}

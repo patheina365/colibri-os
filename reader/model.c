@@ -442,47 +442,120 @@ static int ply_value(Reader *r, int type, double *v) {     /* 0 = the file ends 
     }
 }
 
+/* the head, up to end_header: the kinds of parts and their values, the format, a picture's name. 0 = broken */
+static int ply_head(B *b, Text *t, Element *el, int *ne, Reader *r, char *texture_file, int texture_max) {
+    char w[64];
+    next_line(t);                                           /* "ply" */
+    for (; t->s < t->e; next_line(t)) {
+        if (!word(t, w, sizeof(w))) continue;
+        if (!strcmp(w, "format")) {
+            word(t, w, sizeof(w));
+            r->text = !strcmp(w, "ascii");
+            r->big = !strcmp(w, "binary_big_endian");
+            if (!r->text && !r->big && strcmp(w, "binary_little_endian")) return fail(b, "This kind of PLY file is not known.");
+        } else if (!strcmp(w, "element")) {
+            float c;
+            if (*ne == 16) return fail(b, "The PLY file has too many kinds of parts.");
+            memset(&el[*ne], 0, sizeof(el[0]));
+            word(t, el[*ne].name, sizeof(el[0].name));
+            if (!number(t, &c) || c < 0 || c > 1e9) return fail(b, "A count in the PLY file is broken.");
+            el[(*ne)++].count = (uint64_t)c;
+        } else if (!strcmp(w, "property") && *ne) {
+            Element *e = &el[*ne - 1];
+            Prop *p;
+            if (e->np == 32) return fail(b, "A part of the PLY file has too many values.");
+            p = &e->p[e->np++];
+            word(t, w, sizeof(w));
+            if (!strcmp(w, "list")) {
+                word(t, w, sizeof(w)); p->count_type = ply_type(w);
+                word(t, w, sizeof(w)); p->type = ply_type(w);
+                word(t, w, sizeof(w));
+                p->what = !strcmp(w, "vertex_indices") || !strcmp(w, "vertex_index") ? P_LIST : P_OTHER;
+                if (!p->count_type || p->count_type == 5 || p->count_type == 9) return fail(b, "A list in the PLY file is broken.");
+            } else { p->type = ply_type(w); word(t, w, sizeof(w)); p->what = ply_what(w); p->count_type = 0; }
+            if (!p->type) return fail(b, "A value in the PLY file has an unknown kind.");
+        } else if (!strcmp(w, "comment") && (word(t, w, sizeof(w)), !strcasecmp(w, "TextureFile"))) rest(t, texture_file, texture_max);
+    }
+    return 1;
+}
+
+/* one row of an element: its values into v (by what they are), a face's corners. 0 = broken */
+static int ply_row(B *b, Reader *r, const Element *e, double *v, int *corners, int *nc, int *float_color) {
+    if (!r->text && (size_t)(r->e - r->s) < (size_t)e->np) return fail(b, "The file is cut off.");
+    for (int j = 0; j < e->np; j++) {
+        const Prop *p = &e->p[j];
+        if (p->count_type) {
+            double c, x;
+            if (!ply_value(r, p->count_type, &c) || c < 0 || c > 1e6) return fail(b, "The file is cut off, or a list in it is broken.");
+            for (int q = 0; q < (int)c; q++) {
+                if (!ply_value(r, p->type, &x)) return fail(b, "The file is cut off.");
+                if (p->what == P_LIST && *nc < 256) corners[(*nc)++] = x >= 0 && x < 1e9 ? (int)x : -1;   /* (nonsense: -1, refused below) */
+            }
+        } else {
+            double x;
+            if (!ply_value(r, p->type, &x)) return fail(b, "The file is cut off.");
+            if (p->what < P_LIST) v[p->what] = x;
+            if (p->what >= P_R && p->what <= P_A && (p->type == 5 || p->type == 9)) *float_color = 1;
+        }
+    }
+    return 1;
+}
+
+/* a point with what it has (normal, picture place, colour). 0 = no room */
+static int ply_point(B *b, double *v, int normals, int uv, int colors, int float_color) {
+    int o = point(b, (float)v[P_X], (float)v[P_Y], (float)v[P_Z]);
+    if (o < 0) return 0;
+    if (normals) set_normal(b->m, o, (float)v[P_NX], (float)v[P_NY], (float)v[P_NZ]);
+    if (uv) set_uv(b->m, o, (float)v[P_U], 1 - (float)v[P_V]);
+    if (colors) {
+        double s = float_color ? 255 : 1;
+        if (float_color && v[P_A] == 255) v[P_A] = 1;
+        b->m->col[o] = rgb_float((float)(v[P_R] * s / 255), (float)(v[P_G] * s / 255), (float)(v[P_B] * s / 255)) & 0xFFFFFFu;
+        b->m->col[o] |= (uint32_t)byte_of((float)(v[P_A] * s / 255)) << 24;
+    }
+    return 1;
+}
+
+/* the elements after the head: points and faces (a face with more corners: a fan of triangles); other kinds are read over */
+static int ply_body(B *b, Reader *r, const Element *el, int ne, int mat) {
+    int first_point = b->m->nv, has_normals = 0, ok = 1;
+    for (int k = 0; k < ne && ok; k++) {
+        const Element *e = &el[k];
+        int vertex = !strcmp(e->name, "vertex"), face = !strcmp(e->name, "face");
+        int colors = 0, uv = 0, normals = 0;
+        for (int i = 0; i < e->np; i++) { colors |= e->p[i].what >= P_R && e->p[i].what <= P_A; uv |= e->p[i].what == P_U; normals |= e->p[i].what == P_NX; }
+        if (vertex && e->count > MOST_POINTS) return fail(b, "The model has too many points for Colibri.");
+        if (vertex && ((colors && !with(b, 2)) || (uv && !with(b, 1)) || (normals && !with(b, 0)))) return 0;
+        has_normals |= vertex && normals;
+        for (uint64_t i = 0; i < e->count && ok; i++) {
+            double v[14] = {0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0};
+            int corners[256], nc = 0, float_color = 0;
+            if (!ply_row(b, r, e, v, corners, &nc, &float_color)) return 0;
+            if (vertex) {
+                if (!ply_point(b, v, normals, uv, colors, float_color)) return 0;
+            } else if (face) {
+                for (int c = 2; c < nc && ok; c++) {
+                    int a = first_point + corners[0], q = first_point + corners[c - 1], z = first_point + corners[c];
+                    if (corners[0] < 0 || corners[c - 1] < 0 || corners[c] < 0) { ok = fail(b, "A face names a point that is not there."); break; }
+                    ok = triangle(b, a, q, z, (uint32_t)mat | (has_normals ? 0 : FLAT));
+                }
+            }
+        }
+    }
+    return ok;
+}
+
 static int read_ply(B *b, const unsigned char *d, size_t n) {
     Element el[16];
-    int ne = 0, ok = 1, mat;
+    int ne = 0, ok, mat;
     Reader r = {0};
     Text t = {(const char *)d, (const char *)d + n};
-    char w[64], texture_file[300] = "";
+    char texture_file[300] = "";
     const char *end = 0;
     for (size_t i = 0; i + 10 <= n && i < 65536; i++) if (!memcmp(d + i, "end_header", 10)) { end = (const char *)d + i; break; }
     if (!end) return fail(b, "The file is cut off, or it is not a PLY model.");
     t.e = end;
-    next_line(&t);                                          /* "ply" */
-    for (; t.s < t.e; next_line(&t)) {
-        if (!word(&t, w, sizeof(w))) continue;
-        if (!strcmp(w, "format")) {
-            word(&t, w, sizeof(w));
-            r.text = !strcmp(w, "ascii");
-            r.big = !strcmp(w, "binary_big_endian");
-            if (!r.text && !r.big && strcmp(w, "binary_little_endian")) return fail(b, "This kind of PLY file is not known.");
-        } else if (!strcmp(w, "element")) {
-            float c;
-            if (ne == 16) return fail(b, "The PLY file has too many kinds of parts.");
-            memset(&el[ne], 0, sizeof(el[0]));
-            word(&t, el[ne].name, sizeof(el[0].name));
-            if (!number(&t, &c) || c < 0 || c > 1e9) return fail(b, "A count in the PLY file is broken.");
-            el[ne++].count = (uint64_t)c;
-        } else if (!strcmp(w, "property") && ne) {
-            Element *e = &el[ne - 1];
-            Prop *p;
-            if (e->np == 32) return fail(b, "A part of the PLY file has too many values.");
-            p = &e->p[e->np++];
-            word(&t, w, sizeof(w));
-            if (!strcmp(w, "list")) {
-                word(&t, w, sizeof(w)); p->count_type = ply_type(w);
-                word(&t, w, sizeof(w)); p->type = ply_type(w);
-                word(&t, w, sizeof(w));
-                p->what = !strcmp(w, "vertex_indices") || !strcmp(w, "vertex_index") ? P_LIST : P_OTHER;
-                if (!p->count_type || p->count_type == 5 || p->count_type == 9) return fail(b, "A list in the PLY file is broken.");
-            } else { p->type = ply_type(w); word(&t, w, sizeof(w)); p->what = ply_what(w); p->count_type = 0; }
-            if (!p->type) return fail(b, "A value in the PLY file has an unknown kind.");
-        } else if (!strcmp(w, "comment") && (word(&t, w, sizeof(w)), !strcasecmp(w, "TextureFile"))) rest(&t, texture_file, sizeof(texture_file));
-    }
+    if (!ply_head(b, &t, el, &ne, &r, texture_file, sizeof(texture_file))) return 0;
     snprintf(b->m->format, sizeof(b->m->format), r.text ? "PLY (text)" : "PLY");
     {
         const char *body = end + 10;
@@ -498,57 +571,7 @@ static int read_ply(B *b, const unsigned char *d, size_t n) {
         if (pic) { b->m->mats[mat].tex = picture_from(b, pic, pn); free(pic); }
         else note(b, "A picture on the model is missing.");
     }
-    {
-        int first_point = b->m->nv, has_normals = 0;
-        for (int k = 0; k < ne && ok; k++) {
-            Element *e = &el[k];
-            int vertex = !strcmp(e->name, "vertex"), face = !strcmp(e->name, "face");
-            int colors = 0, uv = 0, normals = 0;
-            for (int i = 0; i < e->np; i++) { colors |= e->p[i].what >= P_R && e->p[i].what <= P_A; uv |= e->p[i].what == P_U; normals |= e->p[i].what == P_NX; }
-            if (vertex && e->count > MOST_POINTS) return fail(b, "The model has too many points for Colibri.");
-            if (vertex && ((colors && !with(b, 2)) || (uv && !with(b, 1)) || (normals && !with(b, 0)))) return 0;
-            has_normals |= vertex && normals;
-            for (uint64_t i = 0; i < e->count && ok; i++) {
-                double v[14] = {0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0};
-                int corners[256], nc = 0, float_color = 0;
-                if (!r.text && (size_t)(r.e - r.s) < (size_t)e->np) return fail(b, "The file is cut off.");
-                for (int j = 0; j < e->np; j++) {
-                    Prop *p = &e->p[j];
-                    if (p->count_type) {
-                        double c, x;
-                        if (!ply_value(&r, p->count_type, &c) || c < 0 || c > 1e6) return fail(b, "The file is cut off, or a list in it is broken.");
-                        for (int q = 0; q < (int)c; q++) {
-                            if (!ply_value(&r, p->type, &x)) return fail(b, "The file is cut off.");
-                            if (p->what == P_LIST && nc < 256) corners[nc++] = (int)x;
-                        }
-                    } else {
-                        double x;
-                        if (!ply_value(&r, p->type, &x)) return fail(b, "The file is cut off.");
-                        if (p->what < P_LIST) v[p->what] = x;
-                        if (p->what >= P_R && p->what <= P_A && (p->type == 5 || p->type == 9)) float_color = 1;
-                    }
-                }
-                if (vertex) {
-                    int o = point(b, (float)v[P_X], (float)v[P_Y], (float)v[P_Z]);
-                    if (o < 0) return 0;
-                    if (normals) set_normal(b->m, o, (float)v[P_NX], (float)v[P_NY], (float)v[P_NZ]);
-                    if (uv) set_uv(b->m, o, (float)v[P_U], 1 - (float)v[P_V]);
-                    if (colors) {
-                        double s = float_color ? 255 : 1;
-                        if (float_color && v[P_A] == 255) v[P_A] = 1;
-                        b->m->col[o] = rgb_float((float)(v[P_R] * s / 255), (float)(v[P_G] * s / 255), (float)(v[P_B] * s / 255)) & 0xFFFFFFu;
-                        b->m->col[o] |= (uint32_t)byte_of((float)(v[P_A] * s / 255)) << 24;
-                    }
-                } else if (face) {
-                    for (int c = 2; c < nc && ok; c++) {
-                        int a = first_point + corners[0], q = first_point + corners[c - 1], z = first_point + corners[c];
-                        if (corners[0] < 0 || corners[c - 1] < 0 || corners[c] < 0) { ok = fail(b, "A face names a point that is not there."); break; }
-                        ok = triangle(b, a, q, z, (uint32_t)mat | (has_normals ? 0 : FLAT));
-                    }
-                }
-            }
-        }
-    }
+    ok = ply_body(b, &r, el, ne, mat);
     if (ok && !b->m->nt) return fail(b, b->m->nv ? "The model has points, but no faces (Colibri shows only faces)." : "There is no model in this file.");
     return ok;
 }

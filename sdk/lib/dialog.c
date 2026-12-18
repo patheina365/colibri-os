@@ -102,238 +102,285 @@ static int exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
 #define ROW 30
 #define BOTTOM 64
 
-static int run_dialog(CWindow *parent, int save, const char *title, const char *types,
-                      const char *suggested, char *out, int max) {
+/* what the dialog knows while it is open */
+typedef struct {
     CWindow w;
     CUi ui;
-    CEvent e;
-    char dir[256] = "/documents", name[128] = "", folder_name[64] = "", msg[160] = "";
-    char ext[24] = "";
-    int sel = -1, scroll = 0, result = -1, confirm = 0, new_folder = 0, last_click_row = -1;
-    int fresh = 0;                      /* save: the name part is "selected", typing replaces it (like on the Mac) */
-    unsigned long long last_click = 0;
-    int was_transparent = parent ? (parent->flags & WINDOW_TRANSPARENT) : 0;
-    (void)was_transparent;
+    int save;                           /* the Save dialog, else Open */
+    const char *types;
+    char *out;
+    int max;
+    char dir[256], name[128], folder_name[64], msg[160], ext[24];
+    int sel, scroll, result, confirm, new_folder, last_click_row;
+    int fresh;                          /* save: the name part is "selected", typing replaces it (like on the Mac) */
+    unsigned long long last_click;
+} Dialog;
 
-    /* start where this app saved or opened last, else Documents (or the suggested folder) */
-    {
-        char last[256];
-        if (c_pref_text("dialog_folder", last, sizeof(last)) == 0 && exists(last)) snprintf(dir, sizeof(dir), "%s", last);
-    }
+/* start where this app saved or opened last, else Documents (or the suggested folder) */
+static void start_folder(Dialog *g, const char *suggested) {
+    char last[256];
+    if (c_pref_text("dialog_folder", last, sizeof(last)) == 0 && exists(last)) snprintf(g->dir, sizeof(g->dir), "%s", last);
     if (suggested && *suggested) {
         const char *slash = strrchr(suggested, '/');
         if (slash) {
             int n = (int)(slash - suggested);
-            if (n == 0) snprintf(dir, sizeof(dir), "/");
-            else if (n < (int)sizeof(dir)) { memcpy(dir, suggested, (size_t)n); dir[n] = 0; }
-            snprintf(name, sizeof(name), "%s", slash + 1);
-        } else snprintf(name, sizeof(name), "%s", suggested);
+            if (n == 0) snprintf(g->dir, sizeof(g->dir), "/");
+            else if (n < (int)sizeof(g->dir)) { memcpy(g->dir, suggested, (size_t)n); g->dir[n] = 0; }
+            snprintf(g->name, sizeof(g->name), "%s", slash + 1);
+        } else snprintf(g->name, sizeof(g->name), "%s", suggested);
     }
-    if (!exists(dir)) snprintf(dir, sizeof(dir), "/documents");
-    memset(&ui, 0, sizeof(ui));
-    if (c_dialog_open()) return 0;
-    if (c_window_open(&w, 680, 440, title ? title : (save ? "Save" : "Open"), WINDOW_TRANSPARENT | WINDOW_RESIZABLE) < 0) return 0;
-    if (save) { ui.focus = 1; fresh = name[0] != 0; }
-    c_dialog_begin();
-    read_dir(dir, save ? 0 : types);
+    if (!exists(g->dir)) snprintf(g->dir, sizeof(g->dir), "/documents");
+}
 
-    while (result < 0) {
-        int lx = C_SIDEBAR_W, top, list_top, list_h, i, right, ok_clicked = 0, place;
-        int chosen_row = -1;
-        CSidebarItem items[PLACES];
-        int active = -1;
+/* the places on the left, the folder's name and its buttons on top. -> where the list starts; *place: a place clicked */
+static int dialog_top(Dialog *g, int lx, int *place) {
+    CSidebarItem items[PLACES];
+    int active = -1, top, right;
+    for (int i = 0; i < PLACES; i++) {
+        items[i].label = places[i].name; items[i].symbol = places[i].sym; items[i].color = places[i].col;
+        if (!strcmp(g->dir, places[i].path)) active = i;
+    }
+    *place = (g->confirm || g->new_folder) ? -1 : c_sidebar(&g->w, &g->ui, "PLACES", items, PLACES, active);
+    {
+        const char *t = strrchr(g->dir, '/');
+        top = c_toolbar(&g->w, lx, !strcmp(g->dir, "/") ? "Whole PC" : (t ? t + 1 : g->dir));
+    }
+    right = g->w.w;
+    if (g->save && !g->confirm && !g->new_folder && c_toolbar_button(&g->w, &g->ui, &right, 110, "New Folder", 0)) {
+        g->new_folder = 1; g->folder_name[0] = 0; g->ui.focus = 2;
+    }
+    if (!g->confirm && !g->new_folder && strcmp(g->dir, "/") && c_toolbar_button(&g->w, &g->ui, &right, 44, "\xe2\x86\x91", 0)) {
+        char *s = strrchr(g->dir, '/');
+        if (s == g->dir) g->dir[1] = 0; else if (s) *s = 0;
+        read_dir(g->dir, g->save ? 0 : g->types); g->sel = -1; g->scroll = 0;
+    }
+    return top;
+}
 
-        /* --- draw --- */
-        c_fill(&w, 0, 0, w.w, w.h, c_theme.background);
-        for (i = 0; i < PLACES; i++) {
-            items[i].label = places[i].name; items[i].symbol = places[i].sym; items[i].color = places[i].col;
-            if (!strcmp(dir, places[i].path)) active = i;
+/* the files of the folder. -> the row clicked, -1 = none */
+static int dialog_list(Dialog *g, int lx, int list_top, int list_h) {
+    CWindow *w = &g->w;
+    int chosen_row = -1;
+    c_clip(w, lx, list_top, w->w - lx, list_h);
+    if (!ent_n) c_text(w, lx + (w->w - lx - c_text_width(c_tr("This folder is empty"), C_FONT_NORMAL)) / 2,
+                       list_top + 40, c_tr("This folder is empty"), C_FONT_NORMAL, c_theme.text_dim);
+    for (int i = 0; i < ent_n; i++) {
+        int ry = list_top + i * ROW - g->scroll, hover;
+        CColor tc = ents[i].ok ? c_theme.text : c_theme.text_dim;
+        if (ry + ROW < list_top || ry > list_top + list_h) continue;
+        hover = !g->confirm && !g->new_folder && ents[i].ok && c_ui_hover(&g->ui, lx + 8, ry, w->w - lx - 16, ROW - 2) &&
+                g->ui.my >= list_top && g->ui.my < list_top + list_h;
+        if (i == g->sel) { c_round_rect(w, lx + 8, ry, w->w - lx - 16, ROW - 2, 7, c_theme.accent); tc = c_theme.accent_text; }
+        else if (hover) c_round_rect(w, lx + 8, ry, w->w - lx - 16, ROW - 2, 7, c_theme.surface);
+        if (ents[i].dir) c_draw_folder_icon(w, lx + 18, ry + 4, 20);
+        else c_draw_file_icon(w, lx + 18, ry + 4, 20, ents[i].name);
+        c_text(w, lx + 48, ry + (ROW - 2 - c_font_height(C_FONT_NORMAL)) / 2, ents[i].name, C_FONT_NORMAL, tc);
+        if (!ents[i].dir) {
+            char sz[32];
+            if (ents[i].size >= 1048576) snprintf(sz, sizeof(sz), "%.1f MB", ents[i].size / 1048576.0);
+            else snprintf(sz, sizeof(sz), "%ld KB", (ents[i].size + 1023) / 1024);
+            c_text(w, w->w - 24 - c_text_width(sz, C_FONT_NORMAL), ry + (ROW - 2 - c_font_height(C_FONT_NORMAL)) / 2,
+                   sz, C_FONT_NORMAL, i == g->sel ? c_theme.accent_text : c_theme.text_dim);
         }
-        place = (confirm || new_folder) ? -1 : c_sidebar(&w, &ui, "PLACES", items, PLACES, active);
-        {
-            const char *t = strrchr(dir, '/');
-            top = c_toolbar(&w, lx, !strcmp(dir, "/") ? "Whole PC" : (t ? t + 1 : dir));
-        }
-        right = w.w;
-        if (save && !confirm && !new_folder && c_toolbar_button(&w, &ui, &right, 110, "New Folder", 0)) {
-            new_folder = 1; folder_name[0] = 0; ui.focus = 2;
-        }
-        if (!confirm && !new_folder && strcmp(dir, "/") && c_toolbar_button(&w, &ui, &right, 44, "\xe2\x86\x91", 0)) {
-            char *s = strrchr(dir, '/');
-            if (s == dir) dir[1] = 0; else if (s) *s = 0;
-            read_dir(dir, save ? 0 : types); sel = -1; scroll = 0;
-        }
+        if (hover && g->ui.clicked) chosen_row = i;
+    }
+    c_clip(w, 0, 0, 0, 0);
+    return chosen_row;
+}
 
-        /* the list */
-        list_top = top + 4;
-        list_h = w.h - BOTTOM - list_top;
-        c_clip(&w, lx, list_top, w.w - lx, list_h);
-        if (!ent_n) c_text(&w, lx + (w.w - lx - c_text_width(c_tr("This folder is empty"), C_FONT_NORMAL)) / 2,
-                           list_top + 40, c_tr("This folder is empty"), C_FONT_NORMAL, c_theme.text_dim);
-        for (i = 0; i < ent_n; i++) {
-            int ry = list_top + i * ROW - scroll, hover;
-            CColor tc = ents[i].ok ? c_theme.text : c_theme.text_dim;
-            if (ry + ROW < list_top || ry > list_top + list_h) continue;
-            hover = !confirm && !new_folder && ents[i].ok && c_ui_hover(&ui, lx + 8, ry, w.w - lx - 16, ROW - 2) &&
-                    ui.my >= list_top && ui.my < list_top + list_h;
-            if (i == sel) { c_round_rect(&w, lx + 8, ry, w.w - lx - 16, ROW - 2, 7, c_theme.accent); tc = c_theme.accent_text; }
-            else if (hover) c_round_rect(&w, lx + 8, ry, w.w - lx - 16, ROW - 2, 7, c_theme.surface);
-            if (ents[i].dir) c_draw_folder_icon(&w, lx + 18, ry + 4, 20);
-            else c_draw_file_icon(&w, lx + 18, ry + 4, 20, ents[i].name);
-            c_text(&w, lx + 48, ry + (ROW - 2 - c_font_height(C_FONT_NORMAL)) / 2, ents[i].name, C_FONT_NORMAL, tc);
-            if (!ents[i].dir) {
-                char sz[32];
-                if (ents[i].size >= 1048576) snprintf(sz, sizeof(sz), "%.1f MB", ents[i].size / 1048576.0);
-                else snprintf(sz, sizeof(sz), "%ld KB", (ents[i].size + 1023) / 1024);
-                c_text(&w, w.w - 24 - c_text_width(sz, C_FONT_NORMAL), ry + (ROW - 2 - c_font_height(C_FONT_NORMAL)) / 2,
-                       sz, C_FONT_NORMAL, i == sel ? c_theme.accent_text : c_theme.text_dim);
-            }
-            if (hover && ui.clicked) chosen_row = i;
-        }
-        c_clip(&w, 0, 0, 0, 0);
-        c_fill(&w, lx, w.h - BOTTOM, w.w - lx, 1, c_theme.line);
+/* the bottom bar while asking "already exists. Replace it?" */
+static void bar_confirm(Dialog *g, int lx, int bx, int by) {
+    snprintf(g->msg, sizeof(g->msg), c_tr("\xe2\x80\x9c%s\xe2\x80\x9d already exists. Replace it?"), g->name);
+    c_text(&g->w, lx + 16, by + 6, g->msg, C_FONT_BOLD, c_theme.text);
+    bx -= 96;
+    if (c_button(&g->w, &g->ui, bx, by, 96, C_BUTTON_H, "Replace", 1) || g->ui.key == K_ENTER) { g->result = 1; g->ui.key = 0; }
+    bx -= 96 + 8;
+    if (c_button(&g->w, &g->ui, bx, by, 96, C_BUTTON_H, "Cancel", 0) || g->ui.key == K_ESC) { g->confirm = 0; g->ui.key = 0; }
+}
 
-        /* bottom bar */
-        {
-            int by = w.h - BOTTOM + (BOTTOM - C_BUTTON_H) / 2, bx = w.w - 16;
-            const char *ok_label = save ? "Save" : "Open";
-            if (confirm) {
-                snprintf(msg, sizeof(msg), c_tr("\xe2\x80\x9c%s\xe2\x80\x9d already exists. Replace it?"), name);
-                c_text(&w, lx + 16, by + 6, msg, C_FONT_BOLD, c_theme.text);
-                bx -= 96;
-                if (c_button(&w, &ui, bx, by, 96, C_BUTTON_H, "Replace", 1) || ui.key == K_ENTER) { result = 1; ui.key = 0; }
-                bx -= 96 + 8;
-                if (c_button(&w, &ui, bx, by, 96, C_BUTTON_H, "Cancel", 0) || ui.key == K_ESC) { confirm = 0; ui.key = 0; }
-            } else if (new_folder) {
-                int fx = lx + 26 + c_text(&w, lx + 16, by + 6, c_tr("New folder:"), C_FONT_NORMAL, c_theme.text_dim);
-                if (c_textfield(&w, &ui, 2, fx, by, w.w - fx - 16 - 2 * 104, folder_name, sizeof(folder_name), "Name") ||
-                    c_button(&w, &ui, w.w - 16 - 96, by, 96, C_BUTTON_H, "Create", 1)) {
-                    if (folder_name[0] && !strchr(folder_name, '/')) {
-                        char p[400];
-                        join(p, sizeof(p), dir, folder_name);
-                        if (mkdir(p, 0755) == 0 || exists(p)) { snprintf(dir, sizeof(dir), "%s", p); read_dir(dir, 0); sel = -1; scroll = 0; }
-                        else c_notify("Could not create the folder");
-                    }
-                    new_folder = 0; ui.focus = 1;
-                }
-                if (c_button(&w, &ui, w.w - 16 - 96 - 8 - 96, by, 96, C_BUTTON_H, "Cancel", 0) || ui.key == K_ESC) { new_folder = 0; ui.focus = 1; ui.key = 0; }
-            } else {
-                int can = save ? name[0] != 0 : (sel >= 0 && !ents[sel].dir);
-                bx -= 96;
-                if (c_button(&w, &ui, bx, by, 96, C_BUTTON_H, ok_label, can ? 1 : 0) && can) ok_clicked = 1;
-                bx -= 96 + 8;
-                if (c_button(&w, &ui, bx, by, 96, C_BUTTON_H, "Cancel", 0)) result = 0;
-                if (save) {
-                    int fx = lx + 26 + c_text(&w, lx + 16, by + 6, c_tr("Save as:"), C_FONT_NORMAL, c_theme.text_dim);
-                    if (fresh && ui.focus == 1 && ui.key && ui.key != K_ENTER && ui.key != K_ESC) {
-                        const char *dot = strrchr(name, '.');           /* first key: replace the name, keep the ending */
-                        if (dot && dot != name) snprintf(ext, sizeof(ext), "%s", dot);
-                        name[0] = 0;
-                        fresh = 0;
-                        if (ui.key == K_BACKSPACE) ui.key = 0;
-                    }
-                    if (ui.clicked && ui.focus == 1) fresh = 0;
-                    if (c_textfield(&w, &ui, 1, fx, by, bx - 16 - fx, name, sizeof(name), "Name")) ok_clicked = 1;
-                    if (fresh && ui.focus == 1) {                       /* show the name part as selected */
-                        const char *dot = strrchr(name, '.');
-                        char stem[128];
-                        int n = dot && dot != name ? (int)(dot - name) : (int)strlen(name);
-                        memcpy(stem, name, (size_t)n); stem[n] = 0;
-                        c_round_rect(&w, fx + 10, by + 7, c_text_width(stem, C_FONT_NORMAL) + 4, C_BUTTON_H - 8, 4,
-                                     (c_theme.accent & 0xFFFFFF) | 0x50000000u);
-                    }
-                } else if (types && *types) {
-                    char t[96];
-                    snprintf(t, sizeof(t), c_tr("Files: %s"), types);
-                    c_text(&w, lx + 16, by + 6, t, C_FONT_NORMAL, c_theme.text_dim);
-                }
-                if (ui.key == K_ESC) { result = 0; ui.key = 0; }
-                if (ui.key == K_ENTER && !save && sel >= 0) {
-                    if (ents[sel].dir) chosen_row = sel, last_click_row = sel, last_click = c_millis();
-                    else ok_clicked = 1;
-                    ui.key = 0;
-                }
-            }
-        }
-
-        /* --- what happened --- */
-        if (place >= 0) { snprintf(dir, sizeof(dir), "%s", places[place].path); mkdir(dir, 0755); read_dir(dir, save ? 0 : types); sel = -1; scroll = 0; }
-        if (chosen_row >= 0) {
-            unsigned long long now = c_millis();
-            int twice = chosen_row == last_click_row && now - last_click < C_DOUBLE_CLICK;
-            last_click = now; last_click_row = chosen_row;
-            sel = chosen_row;
-            if (ents[sel].dir) {
-                if (twice || ui.key == K_ENTER) {
-                    char p[256];
-                    join(p, sizeof(p), dir, ents[sel].name);
-                    snprintf(dir, sizeof(dir), "%s", p);
-                    read_dir(dir, save ? 0 : types); sel = -1; scroll = 0; last_click_row = -1;
-                }
-            } else {
-                if (save) { snprintf(name, sizeof(name), "%s", ents[sel].name); fresh = 0; ext[0] = 0; }
-                else if (twice) ok_clicked = 1;
-            }
-        }
-        if (ok_clicked && result < 0) {
+/* the bottom bar while a new folder gets its name */
+static void bar_new_folder(Dialog *g, int lx, int by) {
+    CWindow *w = &g->w;
+    int fx = lx + 26 + c_text(w, lx + 16, by + 6, c_tr("New folder:"), C_FONT_NORMAL, c_theme.text_dim);
+    if (c_textfield(w, &g->ui, 2, fx, by, w->w - fx - 16 - 2 * 104, g->folder_name, sizeof(g->folder_name), "Name") ||
+        c_button(w, &g->ui, w->w - 16 - 96, by, 96, C_BUTTON_H, "Create", 1)) {
+        if (g->folder_name[0] && !strchr(g->folder_name, '/')) {
             char p[400];
-            if (save) {
-                if (strchr(name, '/')) { c_notify("A name cannot contain \"/\""); ok_clicked = 0; }
-                else {
-                    if (ext[0] && !strchr(name, '.') && strlen(name) + strlen(ext) < sizeof(name)) strcat(name, ext);
-                    join(p, sizeof(p), dir, name);
-                    if ((int)strlen(p) >= max) c_notify("That name is too long");
-                    else { snprintf(out, (size_t)max, "%s", p); if (exists(p)) confirm = 1; else result = 1; }
-                }
-            } else if (sel >= 0) {
-                join(p, sizeof(p), dir, ents[sel].name);
-                if ((int)strlen(p) >= max) c_notify("That path is too long");
-                else { snprintf(out, (size_t)max, "%s", p); result = 1; }
-            }
+            join(p, sizeof(p), g->dir, g->folder_name);
+            if (mkdir(p, 0755) == 0 || exists(p)) { snprintf(g->dir, sizeof(g->dir), "%s", p); read_dir(g->dir, 0); g->sel = -1; g->scroll = 0; }
+            else c_notify("Could not create the folder");
         }
-        c_ui_end(&ui);
-        c_present(&w);
-        if (result >= 0) break;
-
-        /* --- wait for the next event --- */
-        for (;;) {
-            if (!c_dialog_event(&w, &e, (ui.focus && !confirm) ? 530 : -1)) break;      /* (cursor blinks) */
-            if (e.type == EV_CLOSE) { result = 0; break; }
-            if (e.type == EV_RESIZE) c_window_resize(&w, e.x, e.y);
-            if (e.type == EV_WHEEL) {
-                int list_h2 = w.h - BOTTOM - (C_TOOLBAR_H + 4), maxs = ent_n * ROW - list_h2 + 8;
-                scroll -= e.wheel * ROW * 2;
-                if (scroll > maxs) scroll = maxs;
-                if (scroll < 0) scroll = 0;
-            }
-            if (e.type == EV_KEY && !confirm && !new_folder && !(save && ui.focus == 1 && e.key != K_UP && e.key != K_DOWN)) {
-                if (e.key == K_UP || e.key == K_DOWN) {
-                    int d = e.key == K_UP ? -1 : 1, n = sel;
-                    do n += d; while (n >= 0 && n < ent_n && !ents[n].ok);
-                    if (n >= 0 && n < ent_n) {
-                        sel = n;
-                        if (save && !ents[sel].dir) snprintf(name, sizeof(name), "%s", ents[sel].name);
-                        if (sel * ROW < scroll) scroll = sel * ROW;
-                        if ((sel + 1) * ROW > scroll + w.h - BOTTOM - C_TOOLBAR_H - 8) scroll = (sel + 1) * ROW - (w.h - BOTTOM - C_TOOLBAR_H - 8);
-                    }
-                    e.key = 0;
-                }
-            }
-            c_ui_event(&ui, &e);
-            break;
-        }
+        g->new_folder = 0; g->ui.focus = 1;
     }
-    c_window_close(&w);
+    if (c_button(w, &g->ui, w->w - 16 - 96 - 8 - 96, by, 96, C_BUTTON_H, "Cancel", 0) || g->ui.key == K_ESC) { g->new_folder = 0; g->ui.focus = 1; g->ui.key = 0; }
+}
+
+/* Save: the name field ("Save as:"). -> 1 = Enter in it */
+static int name_field(Dialog *g, int lx, int bx, int by) {
+    int fx = lx + 26 + c_text(&g->w, lx + 16, by + 6, c_tr("Save as:"), C_FONT_NORMAL, c_theme.text_dim), entered = 0;
+    if (g->fresh && g->ui.focus == 1 && g->ui.key && g->ui.key != K_ENTER && g->ui.key != K_ESC) {
+        const char *dot = strrchr(g->name, '.');           /* first key: replace the name, keep the ending */
+        if (dot && dot != g->name) snprintf(g->ext, sizeof(g->ext), "%s", dot);
+        g->name[0] = 0;
+        g->fresh = 0;
+        if (g->ui.key == K_BACKSPACE) g->ui.key = 0;
+    }
+    if (g->ui.clicked && g->ui.focus == 1) g->fresh = 0;
+    if (c_textfield(&g->w, &g->ui, 1, fx, by, bx - 16 - fx, g->name, sizeof(g->name), "Name")) entered = 1;
+    if (g->fresh && g->ui.focus == 1) {                       /* show the name part as selected */
+        const char *dot = strrchr(g->name, '.');
+        char stem[128];
+        int n = dot && dot != g->name ? (int)(dot - g->name) : (int)strlen(g->name);
+        memcpy(stem, g->name, (size_t)n); stem[n] = 0;
+        c_round_rect(&g->w, fx + 10, by + 7, c_text_width(stem, C_FONT_NORMAL) + 4, C_BUTTON_H - 8, 4,
+                     (c_theme.accent & 0xFFFFFF) | 0x50000000u);
+    }
+    return entered;
+}
+
+/* the bottom bar as usual: Open or Save, Cancel, the name or the kinds of files. -> 1 = Open / Save asked for */
+static int bar_normal(Dialog *g, int lx, int bx, int by, int *chosen_row) {
+    int ok_clicked = 0, can = g->save ? g->name[0] != 0 : (g->sel >= 0 && !ents[g->sel].dir);
+    bx -= 96;
+    if (c_button(&g->w, &g->ui, bx, by, 96, C_BUTTON_H, g->save ? "Save" : "Open", can ? 1 : 0) && can) ok_clicked = 1;
+    bx -= 96 + 8;
+    if (c_button(&g->w, &g->ui, bx, by, 96, C_BUTTON_H, "Cancel", 0)) g->result = 0;
+    if (g->save) { if (name_field(g, lx, bx, by)) ok_clicked = 1; }
+    else if (g->types && *g->types) {
+        char t[96];
+        snprintf(t, sizeof(t), c_tr("Files: %s"), g->types);
+        c_text(&g->w, lx + 16, by + 6, t, C_FONT_NORMAL, c_theme.text_dim);
+    }
+    if (g->ui.key == K_ESC) { g->result = 0; g->ui.key = 0; }
+    if (g->ui.key == K_ENTER && !g->save && g->sel >= 0) {
+        if (ents[g->sel].dir) *chosen_row = g->sel, g->last_click_row = g->sel, g->last_click = c_millis();
+        else ok_clicked = 1;
+        g->ui.key = 0;
+    }
+    return ok_clicked;
+}
+
+/* a row was clicked: chosen; twice: into the folder, or (Open) the file is taken */
+static int row_clicked(Dialog *g, int chosen_row) {
+    unsigned long long now = c_millis();
+    int twice = chosen_row == g->last_click_row && now - g->last_click < C_DOUBLE_CLICK;
+    g->last_click = now; g->last_click_row = chosen_row;
+    g->sel = chosen_row;
+    if (ents[g->sel].dir) {
+        if (twice || g->ui.key == K_ENTER) {
+            char p[256];
+            join(p, sizeof(p), g->dir, ents[g->sel].name);
+            snprintf(g->dir, sizeof(g->dir), "%s", p);
+            read_dir(g->dir, g->save ? 0 : g->types); g->sel = -1; g->scroll = 0; g->last_click_row = -1;
+        }
+    } else {
+        if (g->save) { snprintf(g->name, sizeof(g->name), "%s", ents[g->sel].name); g->fresh = 0; g->ext[0] = 0; }
+        else if (twice) return 1;
+    }
+    return 0;
+}
+
+/* Open or Save asked for: the path into out (Save: asks first when the file is there) */
+static void take(Dialog *g) {
+    char p[400];
+    if (g->save) {
+        if (strchr(g->name, '/')) c_notify("A name cannot contain \"/\"");
+        else {
+            if (g->ext[0] && !strchr(g->name, '.') && strlen(g->name) + strlen(g->ext) < sizeof(g->name)) strcat(g->name, g->ext);
+            join(p, sizeof(p), g->dir, g->name);
+            if ((int)strlen(p) >= g->max) c_notify("That name is too long");
+            else { snprintf(g->out, (size_t)g->max, "%s", p); if (exists(p)) g->confirm = 1; else g->result = 1; }
+        }
+    } else if (g->sel >= 0) {
+        join(p, sizeof(p), g->dir, ents[g->sel].name);
+        if ((int)strlen(p) >= g->max) c_notify("That path is too long");
+        else { snprintf(g->out, (size_t)g->max, "%s", p); g->result = 1; }
+    }
+}
+
+/* wait for the next event and take it in */
+static void dialog_wait(Dialog *g) {
+    CEvent e;
+    for (;;) {
+        if (!c_dialog_event(&g->w, &e, (g->ui.focus && !g->confirm) ? 530 : -1)) break;      /* (cursor blinks) */
+        if (e.type == EV_CLOSE) { g->result = 0; break; }
+        if (e.type == EV_RESIZE) c_window_resize(&g->w, e.x, e.y);
+        if (e.type == EV_WHEEL) {
+            int list_h2 = g->w.h - BOTTOM - (C_TOOLBAR_H + 4), maxs = ent_n * ROW - list_h2 + 8;
+            g->scroll -= e.wheel * ROW * 2;
+            if (g->scroll > maxs) g->scroll = maxs;
+            if (g->scroll < 0) g->scroll = 0;
+        }
+        if (e.type == EV_KEY && !g->confirm && !g->new_folder && !(g->save && g->ui.focus == 1 && e.key != K_UP && e.key != K_DOWN)) {
+            if (e.key == K_UP || e.key == K_DOWN) {
+                int d = e.key == K_UP ? -1 : 1, n = g->sel;
+                do n += d; while (n >= 0 && n < ent_n && !ents[n].ok);
+                if (n >= 0 && n < ent_n) {
+                    g->sel = n;
+                    if (g->save && !ents[g->sel].dir) snprintf(g->name, sizeof(g->name), "%s", ents[g->sel].name);
+                    if (g->sel * ROW < g->scroll) g->scroll = g->sel * ROW;
+                    if ((g->sel + 1) * ROW > g->scroll + g->w.h - BOTTOM - C_TOOLBAR_H - 8) g->scroll = (g->sel + 1) * ROW - (g->w.h - BOTTOM - C_TOOLBAR_H - 8);
+                }
+                e.key = 0;
+            }
+        }
+        c_ui_event(&g->ui, &e);
+        break;
+    }
+}
+
+/* one frame: drawn, then what happened */
+static void dialog_frame(Dialog *g) {
+    int lx = C_SIDEBAR_W, top, list_top, ok_clicked = 0, place, chosen_row;
+    c_fill(&g->w, 0, 0, g->w.w, g->w.h, c_theme.background);
+    top = dialog_top(g, lx, &place);
+    list_top = top + 4;
+    chosen_row = dialog_list(g, lx, list_top, g->w.h - BOTTOM - list_top);
+    c_fill(&g->w, lx, g->w.h - BOTTOM, g->w.w - lx, 1, c_theme.line);
+    {
+        int by = g->w.h - BOTTOM + (BOTTOM - C_BUTTON_H) / 2, bx = g->w.w - 16;
+        if (g->confirm) bar_confirm(g, lx, bx, by);
+        else if (g->new_folder) bar_new_folder(g, lx, by);
+        else ok_clicked = bar_normal(g, lx, bx, by, &chosen_row);
+    }
+    if (place >= 0) { snprintf(g->dir, sizeof(g->dir), "%s", places[place].path); mkdir(g->dir, 0755); read_dir(g->dir, g->save ? 0 : g->types); g->sel = -1; g->scroll = 0; }
+    if (chosen_row >= 0 && row_clicked(g, chosen_row)) ok_clicked = 1;
+    if (ok_clicked && g->result < 0) take(g);
+}
+
+static int run_dialog(CWindow *parent, int save, const char *title, const char *types,
+                      const char *suggested, char *out, int max) {
+    Dialog g;
+    int was_transparent = parent ? (parent->flags & WINDOW_TRANSPARENT) : 0;
+    (void)was_transparent;
+    memset(&g, 0, sizeof(g));
+    g.save = save; g.types = types; g.out = out; g.max = max;
+    snprintf(g.dir, sizeof(g.dir), "/documents");
+    g.sel = -1; g.result = -1; g.last_click_row = -1;
+    start_folder(&g, suggested);
+    if (c_dialog_open()) return 0;
+    if (c_window_open(&g.w, 680, 440, title ? title : (save ? "Save" : "Open"), WINDOW_TRANSPARENT | WINDOW_RESIZABLE) < 0) return 0;
+    if (save) { g.ui.focus = 1; g.fresh = g.name[0] != 0; }
+    c_dialog_begin();
+    read_dir(g.dir, save ? 0 : types);
+    while (g.result < 0) {
+        dialog_frame(&g);
+        c_ui_end(&g.ui);
+        c_present(&g.w);
+        if (g.result >= 0) break;
+        dialog_wait(&g);
+    }
+    c_window_close(&g.w);
     c_dialog_end();
     c_theme_load();
-    if (result == 1) {
+    if (g.result == 1) {
         char d[256];
         const char *s = strrchr(out, '/');
         int n = s ? (int)(s - out) : 0;
         if (n > 0 && n < (int)sizeof(d)) { memcpy(d, out, (size_t)n); d[n] = 0; c_pref_set_text("dialog_folder", d); }
     }
     if (parent) c_present(parent);
-    return result == 1;
+    return g.result == 1;
 }
 
 int c_open_dialog(CWindow *parent, const char *title, const char *types, char *out, int max) {

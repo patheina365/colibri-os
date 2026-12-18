@@ -1,6 +1,7 @@
 {
   "name": "PowerBird",
-  "version": "2.7",
+  "group": "Bird Office",
+  "version": "2.8",
   "author": "Toobad Studios",
   "description": "Make presentations like the real thing: slides, text, shapes and pictures, 7 designs, 14 transitions, animations and a Designer - and show them full screen."
 }

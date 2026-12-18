@@ -232,6 +232,86 @@ static void mkv_walk(CMediaInfo *m, const unsigned char *d, size_t n, int depth,
 }
 
 /* --- All of them --------------------------------------------------------------------------------------- */
+static void wav(CMediaInfo *m, const unsigned char *d, size_t n, uint64_t size) {
+    uint32_t byte_rate = 0;
+    snprintf(m->kind, sizeof(m->kind), "WAV");
+    for (size_t at = 12; at + 8 <= n;) {
+        uint32_t cs = le32(d + at + 4);
+        if (!memcmp(d + at, "fmt ", 4) && cs >= 16 && at + 24 <= n) {
+            unsigned fmt = le16(d + at + 8);
+            m->channels = (int)le16(d + at + 10); m->rate = (int)le32(d + at + 12); byte_rate = le32(d + at + 16); m->bits = (int)le16(d + at + 22);
+            snprintf(m->codec, sizeof(m->codec), "%s", fmt == 1 ? "PCM" : fmt == 3 ? "PCM (float)" : fmt == 0xFFFE ? "PCM (extensible)" : fmt == 0x55 ? "MP3" : "other");
+        } else if (!memcmp(d + at, "data", 4) && byte_rate) { m->seconds = (double)(cs > size - at - 8 ? size - at - 8 : cs) / byte_rate; break; }
+        if (cs > size) break;
+        at += 8 + cs + (cs & 1);
+    }
+}
+
+static void avi(CMediaInfo *m, const unsigned char *d, size_t n) {
+    snprintf(m->kind, sizeof(m->kind), "AVI");
+    for (size_t at = 12; at + 8 <= n; at++) {
+        if (!memcmp(d + at, "avih", 4) && at + 8 + 40 <= n) {
+            const unsigned char *h = d + at + 8;
+            uint32_t us = le32(h), frames = le32(h + 16);
+            m->width = (int)le32(h + 32); m->height = (int)le32(h + 36);
+            m->seconds = (double)frames * us / 1e6;
+        }
+        if (!memcmp(d + at, "strh", 4) && at + 8 + 8 <= n) {
+            char c[5] = {(char)d[at + 12], (char)d[at + 13], (char)d[at + 14], (char)d[at + 15], 0};
+            if (!memcmp(d + at + 8, "vids", 4) && !m->codec2[0]) snprintf(m->codec2, sizeof(m->codec2), "%s", c);
+        }
+        if (!memcmp(d + at, "movi", 4)) break;
+    }
+}
+
+static void flac(CMediaInfo *m, const unsigned char *d, size_t n) {
+    snprintf(m->kind, sizeof(m->kind), "FLAC");
+    snprintf(m->codec, sizeof(m->codec), "FLAC");
+    for (size_t at = 4; at + 4 <= n;) {
+        int type = d[at] & 127, last = d[at] & 128;
+        size_t len = (size_t)d[at + 1] << 16 | (size_t)d[at + 2] << 8 | d[at + 3];
+        const unsigned char *b = d + at + 4;
+        if (len > n - at - 4) break;
+        if (type == 0 && len >= 18) {
+            uint64_t total = ((uint64_t)(b[13] & 15) << 32) | be32(b + 14);
+            m->rate = (int)((uint32_t)b[10] << 12 | (uint32_t)b[11] << 4 | b[12] >> 4);
+            m->channels = ((b[12] >> 1) & 7) + 1;
+            m->bits = (((b[12] & 1) << 4) | (b[13] >> 4)) + 1;
+            if (m->rate) m->seconds = (double)total / m->rate;
+        } else if (type == 4) comments(m, b, len);
+        at += 4 + len;
+        if (last) break;
+    }
+}
+
+static void ogg(CMediaInfo *m, int fd, const unsigned char *d, size_t n, uint64_t size) {
+    int opus = 0;
+    snprintf(m->kind, sizeof(m->kind), "Ogg");
+    for (size_t at = 0; at + 27 <= n && at < 200000;) {          /* the first pages: the heads */
+        int segs = d[at + 26];
+        size_t body = at + 27 + (size_t)segs, len = 0;
+        if (body > n) break;
+        for (int i = 0; i < segs; i++) len += d[at + 27 + (size_t)i];
+        if (body + len > n) break;
+        {
+            const unsigned char *p = d + body;
+            if (len >= 16 && !memcmp(p, "\001vorbis", 7)) { snprintf(m->codec, sizeof(m->codec), "Vorbis"); m->channels = p[11]; m->rate = (int)le32(p + 12); }
+            else if (len >= 16 && !memcmp(p, "OpusHead", 8)) { snprintf(m->codec, sizeof(m->codec), "Opus"); m->channels = p[9]; m->rate = (int)le32(p + 12); opus = 1; }
+            else if (len > 7 && !memcmp(p, "\003vorbis", 7)) comments(m, p + 7, len - 7);
+            else if (len > 8 && !memcmp(p, "OpusTags", 8)) comments(m, p + 8, len - 8);
+        }
+        at = body + len;
+    }
+    {   /* how long: the place of the last page (its "granule"), from the end of the file */
+        size_t tail = size < 65536 ? (size_t)size : 65536;
+        unsigned char *t = malloc(tail);
+        if (t && fd_get(fd, size - tail, t, tail) == (int)tail)
+            for (size_t i = tail >= 14 ? tail - 14 : 0; i > 0; i--)
+                if (!memcmp(t + i, "OggS", 4)) { uint64_t g = le64(t + i + 6); int r = opus ? 48000 : m->rate; if (r && g != ~0ull) m->seconds = (double)g / r; break; }
+        free(t);
+    }
+}
+
 int c_media_info(const char *path, CMediaInfo *m, char *why, int max) {
     int fd = open(path, O_RDONLY);
     off_t end;
@@ -243,79 +323,11 @@ int c_media_info(const char *path, CMediaInfo *m, char *why, int max) {
     size = (uint64_t)end;
     n = size < (2u << 20) ? (size_t)size : (2u << 20);
     if (!(d = malloc(n + 1)) || (size_t)fd_get(fd, 0, d, n) != n) { free(d); close(fd); if (why) snprintf(why, (size_t)max, "The file cannot be read."); return -1; }
-    if (n >= 12 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WAVE", 4)) {
-        uint32_t byte_rate = 0;
-        snprintf(m->kind, sizeof(m->kind), "WAV");
-        for (size_t at = 12; at + 8 <= n;) {
-            uint32_t cs = le32(d + at + 4);
-            if (!memcmp(d + at, "fmt ", 4) && cs >= 16 && at + 24 <= n) {
-                unsigned fmt = le16(d + at + 8);
-                m->channels = (int)le16(d + at + 10); m->rate = (int)le32(d + at + 12); byte_rate = le32(d + at + 16); m->bits = (int)le16(d + at + 22);
-                snprintf(m->codec, sizeof(m->codec), "%s", fmt == 1 ? "PCM" : fmt == 3 ? "PCM (float)" : fmt == 0xFFFE ? "PCM (extensible)" : fmt == 0x55 ? "MP3" : "other");
-            } else if (!memcmp(d + at, "data", 4) && byte_rate) { m->seconds = (double)(cs > size - at - 8 ? size - at - 8 : cs) / byte_rate; break; }
-            if (cs > size) break;
-            at += 8 + cs + (cs & 1);
-        }
-    } else if (n >= 12 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "AVI ", 4)) {
-        snprintf(m->kind, sizeof(m->kind), "AVI");
-        for (size_t at = 12; at + 8 <= n; at++) {
-            if (!memcmp(d + at, "avih", 4) && at + 8 + 40 <= n) {
-                const unsigned char *h = d + at + 8;
-                uint32_t us = le32(h), frames = le32(h + 16);
-                m->width = (int)le32(h + 32); m->height = (int)le32(h + 36);
-                m->seconds = (double)frames * us / 1e6;
-            }
-            if (!memcmp(d + at, "strh", 4) && at + 8 + 8 <= n) {
-                char c[5] = {(char)d[at + 12], (char)d[at + 13], (char)d[at + 14], (char)d[at + 15], 0};
-                if (!memcmp(d + at + 8, "vids", 4) && !m->codec2[0]) snprintf(m->codec2, sizeof(m->codec2), "%s", c);
-            }
-            if (!memcmp(d + at, "movi", 4)) break;
-        }
-    } else if (n >= 4 && !memcmp(d, "fLaC", 4)) {
-        snprintf(m->kind, sizeof(m->kind), "FLAC");
-        snprintf(m->codec, sizeof(m->codec), "FLAC");
-        for (size_t at = 4; at + 4 <= n;) {
-            int type = d[at] & 127, last = d[at] & 128;
-            size_t len = (size_t)d[at + 1] << 16 | (size_t)d[at + 2] << 8 | d[at + 3];
-            const unsigned char *b = d + at + 4;
-            if (len > n - at - 4) break;
-            if (type == 0 && len >= 18) {
-                uint64_t total = ((uint64_t)(b[13] & 15) << 32) | be32(b + 14);
-                m->rate = (int)((uint32_t)b[10] << 12 | (uint32_t)b[11] << 4 | b[12] >> 4);
-                m->channels = ((b[12] >> 1) & 7) + 1;
-                m->bits = (((b[12] & 1) << 4) | (b[13] >> 4)) + 1;
-                if (m->rate) m->seconds = (double)total / m->rate;
-            } else if (type == 4) comments(m, b, len);
-            at += 4 + len;
-            if (last) break;
-        }
-    } else if (n >= 4 && !memcmp(d, "OggS", 4)) {
-        int opus = 0;
-        snprintf(m->kind, sizeof(m->kind), "Ogg");
-        for (size_t at = 0; at + 27 <= n && at < 200000;) {          /* the first pages: the heads */
-            int segs = d[at + 26];
-            size_t body = at + 27 + (size_t)segs, len = 0;
-            if (body > n) break;
-            for (int i = 0; i < segs; i++) len += d[at + 27 + (size_t)i];
-            if (body + len > n) break;
-            {
-                const unsigned char *p = d + body;
-                if (len >= 16 && !memcmp(p, "\001vorbis", 7)) { snprintf(m->codec, sizeof(m->codec), "Vorbis"); m->channels = p[11]; m->rate = (int)le32(p + 12); }
-                else if (len >= 16 && !memcmp(p, "OpusHead", 8)) { snprintf(m->codec, sizeof(m->codec), "Opus"); m->channels = p[9]; m->rate = (int)le32(p + 12); opus = 1; }
-                else if (len > 7 && !memcmp(p, "\003vorbis", 7)) comments(m, p + 7, len - 7);
-                else if (len > 8 && !memcmp(p, "OpusTags", 8)) comments(m, p + 8, len - 8);
-            }
-            at = body + len;
-        }
-        {   /* how long: the place of the last page (its "granule"), from the end of the file */
-            size_t tail = size < 65536 ? (size_t)size : 65536;
-            unsigned char *t = malloc(tail);
-            if (t && fd_get(fd, size - tail, t, tail) == (int)tail)
-                for (size_t i = tail >= 14 ? tail - 14 : 0; i > 0; i--)
-                    if (!memcmp(t + i, "OggS", 4)) { uint64_t g = le64(t + i + 6); int r = opus ? 48000 : m->rate; if (r && g != ~0ull) m->seconds = (double)g / r; break; }
-            free(t);
-        }
-    } else if (n >= 14 && !memcmp(d, "MThd", 4)) {
+    if (n >= 12 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WAVE", 4)) wav(m, d, n, size);
+    else if (n >= 12 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "AVI ", 4)) avi(m, d, n);
+    else if (n >= 4 && !memcmp(d, "fLaC", 4)) flac(m, d, n);
+    else if (n >= 4 && !memcmp(d, "OggS", 4)) ogg(m, fd, d, n, size);
+    else if (n >= 14 && !memcmp(d, "MThd", 4)) {
         snprintf(m->kind, sizeof(m->kind), "MIDI");
         m->tracks = (int)be16(d + 10);
         m->format = (int)be16(d + 8);

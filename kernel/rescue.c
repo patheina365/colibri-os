@@ -331,6 +331,174 @@ static int r_protected(const char *cmd) {
     return r_word(cmd, "kill") || r_word(cmd, "restore") || r_word(cmd, "settings-reset") || r_word(cmd, "repair") || r_word(cmd, "reset");
 }
 
+/* help [all]: the commands */
+static void r_help(const char *cmd, int crashed) {
+    int all = !strcmp(r_arg(cmd), "all");
+    if (crashed) {
+        r_printf("  check      what broke, and can it be repaired?");
+        r_printf("  report     the whole crash report (where, registers, calls, log, ...)");
+        r_printf("  repair     end the guilty program, put back broken system apps, go on");
+    }
+    r_printf("  test ram   test the working memory   (also: test cpu, test gpu)");
+    r_printf("  log        the newest messages of the system");
+    r_printf("  ps         running programs (and who started them)   kill <nr>  end one");
+    r_printf("  users      who has an account, their rights, who is signed in");
+    r_printf("  files [path] / cat <file>   look at files on the stick");
+    r_printf("  restore    bring back deleted or broken system apps (taskbar, desktop, ...)");
+    r_printf("  reboot     restart the PC");
+    r_printf("  reset      erase everything of yours, like a new PC (asks first)");
+    r_printf("  %s", crashed ? "exit       back to the crash screen" : "exit       back to the desktop (or Esc)");
+    if (!all) { r_printf("  More: help all"); return; }
+    r_printf("  disk       the stick: size, free space, saving");
+    r_printf("  time       date, time and how long Colibri runs");
+    r_printf("  net        the network");
+    r_printf("  devices    every device in the PC and its driver");
+    r_printf("  Restarts while starting? On another computer put an empty file");
+    r_printf("  onecore.txt into \\COLIBRI\\SYSTEM on the stick: Colibri then uses one core.");
+    r_printf("  mem        working memory");
+    r_printf("  usb        what is plugged in");
+    r_printf("  health     machine checks, bad memory pages, watchdog, crash vault");
+    r_printf("  save       write all changes to the stick now");
+    r_printf("  settings-reset   all settings back to their start values");
+    r_printf("  clear      empty the screen");
+    if (!crashed) r_printf("  crash      show the crash screen (test)");
+    if (sudo_has_password()) r_printf("  (kill, restore, settings-reset, repair and reset need the sudo password after a crash)");
+}
+
+/* check (after a crash): what broke, and can it be repaired? */
+static void r_check(void) {
+    CProcess list[32];
+    int n = process_list(list, 32), desk = 0, bar = 0, i;
+    r_printf("  What happened:  %s", crash_reason);
+    if (guard_hw_text()) r_printf("  Broken part:    %s", guard_hw_text());
+    if (crash_rip) {
+        char w[140];
+        guard_where(crash_rip, w, sizeof(w));
+        r_printf("  Where:          %s", w);
+    }
+    if (crash_pid) {
+        r_printf("  Cause:          the kernel was working for \"%s\" (program %d) when it broke", crash_culprit, crash_pid);
+        if (process_user(crash_pid) >= 0) r_printf("  Started by:     user %s", users_name(process_user(crash_pid)));
+    }
+    else if (guard_hw_reason())
+        r_printf("  Cause:          a part of the PC itself (hardware)");
+    else
+        r_printf("  Cause:          a part of the kernel itself");
+    for (i = 0; i < n; i++) {
+        if (!strcmp(list[i].name, "desktop")) desk = 1;
+        if (!strcmp(list[i].name, "taskbar")) bar = 1;
+    }
+    r_printf("  Memory:         %lu MB free of %lu MB", memory_free() >> 20, memory_total() >> 20);
+    r_printf("  Desktop:        %s,  taskbar: %s", desk ? "ok" : "missing", bar ? "ok" : "missing");
+    r_printf("  Programs:       %d running", n);
+    {
+        int bad = r_restore(0);
+        if (bad < 0) r_printf("  System apps:    no rescue copy on the stick");
+        else if (bad) r_printf("  System apps:    %d files missing or broken -- repair puts them back", bad);
+        else r_printf("  System apps:    all fine");
+    }
+    if (crash_pid)
+        r_printf("  Verdict:        repairable -- type repair (ends \"%s\", everything else goes on)", crash_culprit);
+    else if (guard_hw_reason())
+        r_printf("  Verdict:        not repairable here -- the hardware broke. reboot; if it happens again, test ram / test cpu");
+    else
+        r_printf("  Verdict:        not repairable here -- type reboot");
+    r_printf("  More details:   report");
+}
+
+/* repair (after a crash): end the guilty program, put back broken system apps. 2 = repaired */
+static int r_repair(void) {
+    if (!crash_pid) { r_printf("This crash was inside the kernel itself (or the hardware): only reboot helps."); return 0; }
+    r_printf("Ending \"%s\" and going back to the desktop ...", crash_culprit);
+    {                                   /* and put back system apps that are missing or broken */
+        int fixed = r_restore(2);
+        if (fixed > 0) {
+            char t[96];
+            format(t, sizeof(t), tr("Repaired: %d system files were missing or broken and are back"), fixed);
+            toast(t);
+        } else toast(tr("Checked: all system apps are fine."));
+    }
+    return 2;
+}
+
+/* users: who has an account, their rights, who is signed in */
+static void r_users(void) {
+    if (!users_count()) { r_printf("  No accounts yet (the setup makes the first)."); return; }
+    r_printf("  NAME                     SUDO  SIGN IN  PASSWORD");
+    for (int i = 0; i < users_count(); i++)
+        r_printf("  %-24s %-5s %-8s %s%s", users_name(i), (users_rights(i) & C_RIGHT_SUDO) ? "yes" : "no",
+                 (users_rights(i) & C_RIGHT_LOGIN) ? "yes" : "off", users_has_pw(i) ? "yes" : "none",
+                 i == users_current() ? "   <- signed in" : "");
+}
+
+/* test ram | cpu | gpu */
+static void r_test(const char *cmd, int crashed) {
+    const char *what = r_arg(cmd);
+    r_crashed_now = crashed;
+    if (strcmp(what, "ram") && strcmp(what, "cpu") && strcmp(what, "gpu")) { r_printf("  test ram | test cpu | test gpu"); return; }
+    r_draw(crashed);
+    guard_test(what, r_say, r_busy);
+    r_status[0] = 0;
+}
+
+/* log: the newest messages of the system */
+static void r_log(void) {
+    static char buf[6000];
+    char *p, *line;
+    klog_read(buf, sizeof(buf));
+    p = buf;
+    while (*p && *p != '\n') p++;        /* the first line may be cut */
+    if (*p) p++;
+    for (line = p; *p; p++)
+        if (*p == '\n') { *p = 0; r_printf("%s", line); line = p + 1; }
+}
+
+/* ps: running programs (and who started them) */
+static void r_ps(void) {
+    CProcess list[32];
+    int n = process_list(list, 32), i;
+    r_printf("  NR   STATE     MEMORY   USER         NAME");
+    for (i = 0; i < n; i++)
+        r_printf("  %-4d %-9s %4lu MB  %-12s %s", list[i].pid, list[i].state == 2 ? "waiting" : "running",
+                 list[i].memory >> 20, process_user(list[i].pid) >= 0 ? users_name(process_user(list[i].pid)) : "-", list[i].name);
+}
+
+/* kill <nr> */
+static void r_kill(const char *cmd) {
+    int pid = 0;
+    const char *p = r_arg(cmd);
+    while (*p >= '0' && *p <= '9') pid = pid * 10 + (*p++ - '0');
+    if (pid <= 0) r_printf("Which one? e.g. kill 3 (numbers: ps)");
+    else { process_kill(pid, "ended in the emergency console"); r_printf("Program %d ended.", pid); }
+}
+
+/* usb: what is plugged in */
+static void r_usb(void) {
+    static char list[2048];
+    char *p = list, *nl;
+    if (!usb_list(list, sizeof(list))) r_printf("  nothing (or no USB chip of our own)");
+    for (; *p; p = nl + 1) {
+        nl = p;
+        while (*nl && *nl != '\n') nl++;
+        if (!*nl) { r_printf("  %s", p); break; }
+        *nl = 0;
+        r_printf("  %s", p);
+    }
+}
+
+/* reset [everything]: erase everything of the user's (asks first) */
+static void r_reset(const char *cmd, int crashed) {
+    if (strcmp(r_arg(cmd), "everything")) {
+        r_printf("  Reset the PC: erases EVERYTHING of yours -- files, installed apps, settings,");
+        r_printf("  the password and saved WiFi networks. Colibri itself stays; then the setup runs.");
+        r_printf("  This cannot be undone. To do it, type:  reset everything");
+    } else {
+        r_printf("  Erasing everything of yours ... the PC restarts by itself.");
+        r_draw(crashed);
+        system_reset();
+    }
+}
+
 /* 1 = leave the console, 2 = repaired */
 static int r_run(int crashed) {
     char *cmd = r_input;
@@ -349,124 +517,23 @@ static int r_run(int crashed) {
         return 0;
     }
     if (r_word(cmd, "help")) {
-        int all = !strcmp(r_arg(cmd), "all");
-        if (crashed) {
-            r_printf("  check      what broke, and can it be repaired?");
-            r_printf("  report     the whole crash report (where, registers, calls, log, ...)");
-            r_printf("  repair     end the guilty program, put back broken system apps, go on");
-        }
-        r_printf("  test ram   test the working memory   (also: test cpu, test gpu)");
-        r_printf("  log        the newest messages of the system");
-        r_printf("  ps         running programs (and who started them)   kill <nr>  end one");
-        r_printf("  users      who has an account, their rights, who is signed in");
-        r_printf("  files [path] / cat <file>   look at files on the stick");
-        r_printf("  restore    bring back deleted or broken system apps (taskbar, desktop, ...)");
-        r_printf("  reboot     restart the PC");
-        r_printf("  reset      erase everything of yours, like a new PC (asks first)");
-        r_printf("  %s", crashed ? "exit       back to the crash screen" : "exit       back to the desktop (or Esc)");
-        if (!all) { r_printf("  More: help all"); return 0; }
-        r_printf("  disk       the stick: size, free space, saving");
-        r_printf("  time       date, time and how long Colibri runs");
-        r_printf("  net        the network");
-        r_printf("  devices    every device in the PC and its driver");
-        r_printf("  Restarts while starting? On another computer put an empty file");
-        r_printf("  onecore.txt into \\COLIBRI\\SYSTEM on the stick: Colibri then uses one core.");
-        r_printf("  mem        working memory");
-        r_printf("  usb        what is plugged in");
-        r_printf("  health     machine checks, bad memory pages, watchdog, crash vault");
-        r_printf("  save       write all changes to the stick now");
-        r_printf("  settings-reset   all settings back to their start values");
-        r_printf("  clear      empty the screen");
-        if (!crashed) r_printf("  crash      show the crash screen (test)");
-        if (sudo_has_password()) r_printf("  (kill, restore, settings-reset, repair and reset need the sudo password after a crash)");
+        r_help(cmd, crashed);
     } else if (r_word(cmd, "check") && crashed) {
-        CProcess list[32];
-        int n = process_list(list, 32), desk = 0, bar = 0, i;
-        r_printf("  What happened:  %s", crash_reason);
-        if (guard_hw_text()) r_printf("  Broken part:    %s", guard_hw_text());
-        if (crash_rip) {
-            char w[140];
-            guard_where(crash_rip, w, sizeof(w));
-            r_printf("  Where:          %s", w);
-        }
-        if (crash_pid) {
-            r_printf("  Cause:          the kernel was working for \"%s\" (program %d) when it broke", crash_culprit, crash_pid);
-            if (process_user(crash_pid) >= 0) r_printf("  Started by:     user %s", users_name(process_user(crash_pid)));
-        }
-        else if (guard_hw_reason())
-            r_printf("  Cause:          a part of the PC itself (hardware)");
-        else
-            r_printf("  Cause:          a part of the kernel itself");
-        for (i = 0; i < n; i++) {
-            if (!strcmp(list[i].name, "desktop")) desk = 1;
-            if (!strcmp(list[i].name, "taskbar")) bar = 1;
-        }
-        r_printf("  Memory:         %lu MB free of %lu MB", memory_free() >> 20, memory_total() >> 20);
-        r_printf("  Desktop:        %s,  taskbar: %s", desk ? "ok" : "missing", bar ? "ok" : "missing");
-        r_printf("  Programs:       %d running", n);
-        {
-            int bad = r_restore(0);
-            if (bad < 0) r_printf("  System apps:    no rescue copy on the stick");
-            else if (bad) r_printf("  System apps:    %d files missing or broken -- repair puts them back", bad);
-            else r_printf("  System apps:    all fine");
-        }
-        if (crash_pid)
-            r_printf("  Verdict:        repairable -- type repair (ends \"%s\", everything else goes on)", crash_culprit);
-        else if (guard_hw_reason())
-            r_printf("  Verdict:        not repairable here -- the hardware broke. reboot; if it happens again, test ram / test cpu");
-        else
-            r_printf("  Verdict:        not repairable here -- type reboot");
-        r_printf("  More details:   report");
+        r_check();
     } else if (r_word(cmd, "repair") && crashed) {
-        if (!crash_pid) { r_printf("This crash was inside the kernel itself (or the hardware): only reboot helps."); return 0; }
-        r_printf("Ending \"%s\" and going back to the desktop ...", crash_culprit);
-        {                                   /* and put back system apps that are missing or broken */
-            int fixed = r_restore(2);
-            if (fixed > 0) {
-                char t[96];
-                format(t, sizeof(t), tr("Repaired: %d system files were missing or broken and are back"), fixed);
-                toast(t);
-            } else toast(tr("Checked: all system apps are fine."));
-        }
-        return 2;
+        return r_repair();
     } else if (r_word(cmd, "users")) {
-        if (!users_count()) { r_printf("  No accounts yet (the setup makes the first)."); return 0; }
-        r_printf("  NAME                     SUDO  SIGN IN  PASSWORD");
-        for (int i = 0; i < users_count(); i++)
-            r_printf("  %-24s %-5s %-8s %s%s", users_name(i), (users_rights(i) & C_RIGHT_SUDO) ? "yes" : "no",
-                     (users_rights(i) & C_RIGHT_LOGIN) ? "yes" : "off", users_has_pw(i) ? "yes" : "none",
-                     i == users_current() ? "   <- signed in" : "");
+        r_users();
     } else if (r_word(cmd, "report")) {
         r_report(crashed);
     } else if (r_word(cmd, "test")) {
-        const char *what = r_arg(cmd);
-        r_crashed_now = crashed;
-        if (strcmp(what, "ram") && strcmp(what, "cpu") && strcmp(what, "gpu")) { r_printf("  test ram | test cpu | test gpu"); return 0; }
-        r_draw(crashed);
-        guard_test(what, r_say, r_busy);
-        r_status[0] = 0;
+        r_test(cmd, crashed);
     } else if (r_word(cmd, "log")) {
-        static char buf[6000];
-        char *p, *line;
-        klog_read(buf, sizeof(buf));
-        p = buf;
-        while (*p && *p != '\n') p++;        /* the first line may be cut */
-        if (*p) p++;
-        for (line = p; *p; p++)
-            if (*p == '\n') { *p = 0; r_printf("%s", line); line = p + 1; }
+        r_log();
     } else if (r_word(cmd, "ps")) {
-        CProcess list[32];
-        int n = process_list(list, 32), i;
-        r_printf("  NR   STATE     MEMORY   USER         NAME");
-        for (i = 0; i < n; i++)
-            r_printf("  %-4d %-9s %4lu MB  %-12s %s", list[i].pid, list[i].state == 2 ? "waiting" : "running",
-                     list[i].memory >> 20, process_user(list[i].pid) >= 0 ? users_name(process_user(list[i].pid)) : "-", list[i].name);
+        r_ps();
     } else if (r_word(cmd, "kill")) {
-        int pid = 0;
-        const char *p = r_arg(cmd);
-        while (*p >= '0' && *p <= '9') pid = pid * 10 + (*p++ - '0');
-        if (pid <= 0) r_printf("Which one? e.g. kill 3 (numbers: ps)");
-        else { process_kill(pid, "ended in the emergency console"); r_printf("Program %d ended.", pid); }
+        r_kill(cmd);
     } else if (r_word(cmd, "mem")) {
         r_printf("  %lu MB free of %lu MB", memory_free() >> 20, memory_total() >> 20);
     } else if (r_word(cmd, "ls") || r_word(cmd, "files")) {
@@ -488,16 +555,7 @@ static int r_run(int crashed) {
         for (i = 0; i < R_LINES; i++) r_lines[i][0] = 0;
         r_count = 0;
     } else if (r_word(cmd, "usb")) {
-        static char list[2048];
-        char *p = list, *nl;
-        if (!usb_list(list, sizeof(list))) r_printf("  nothing (or no USB chip of our own)");
-        for (; *p; p = nl + 1) {
-            nl = p;
-            while (*nl && *nl != '\n') nl++;
-            if (!*nl) { r_printf("  %s", p); break; }
-            *nl = 0;
-            r_printf("  %s", p);
-        }
+        r_usb();
     } else if (r_word(cmd, "settings-reset")) {
         prefs_reset();
         r_printf("  Settings are back to their start values (after the next start).");
@@ -507,15 +565,7 @@ static int r_run(int crashed) {
         if (!fat_on) r_printf("  No stick to save to: changes only live in memory.");
         else r_printf(fat_flush() == 0 ? "  Everything is saved on the stick." : "  Saving FAILED -- see log");
     } else if (r_word(cmd, "reset")) {
-        if (strcmp(r_arg(cmd), "everything")) {
-            r_printf("  Reset the PC: erases EVERYTHING of yours -- files, installed apps, settings,");
-            r_printf("  the password and saved WiFi networks. Colibri itself stays; then the setup runs.");
-            r_printf("  This cannot be undone. To do it, type:  reset everything");
-        } else {
-            r_printf("  Erasing everything of yours ... the PC restarts by itself.");
-            r_draw(crashed);
-            system_reset();
-        }
+        r_reset(cmd, crashed);
     } else if (r_word(cmd, "reboot")) {
         if (crashed) guard_report_save();   /* keep the crash report */
         else fat_flush();

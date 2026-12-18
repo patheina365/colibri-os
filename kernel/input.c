@@ -50,41 +50,7 @@ static int mouse_send(u8 b) {
     return ps2_read() == 0xFA;
 }
 
-/* --- Keyboard (German layout, scancode set 1) -------------------------- */
-static const u16 keymap_normal[128] = {
-    0, K_ESC, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 0xDF, 0xB4, K_BACKSPACE, K_TAB,
-    'q', 'w', 'e', 'r', 't', 'z', 'u', 'i', 'o', 'p', 0xFC, '+', K_ENTER, 0, 'a', 's',
-    'd', 'f', 'g', 'h', 'j', 'k', 'l', 0xF6, 0xE4, '^', 0, '#', 'y', 'x', 'c', 'v',
-    'b', 'n', 'm', ',', '.', '-', 0, '*', 0, ' ', 0, K_F1, K_F2, K_F3, K_F4, K_F5,
-    K_F6, K_F7, K_F8, K_F9, K_F10, 0, 0, '7', '8', '9', '-', '4', '5', '6', '+', '1',
-    '2', '3', '0', ',', 0, 0, '<', K_F11, K_F12,
-};
-static const u16 keymap_shift[128] = {
-    0, K_ESC, '!', '"', 0xA7, '$', '%', '&', '/', '(', ')', '=', '?', '`', K_BACKSPACE, K_TAB,
-    'Q', 'W', 'E', 'R', 'T', 'Z', 'U', 'I', 'O', 'P', 0xDC, '*', K_ENTER, 0, 'A', 'S',
-    'D', 'F', 'G', 'H', 'J', 'K', 'L', 0xD6, 0xC4, 0xB0, 0, '\'', 'Y', 'X', 'C', 'V',
-    'B', 'N', 'M', ';', ':', '_', 0, '*', 0, ' ', 0, K_F1, K_F2, K_F3, K_F4, K_F5,
-    K_F6, K_F7, K_F8, K_F9, K_F10, 0, 0, '7', '8', '9', '-', '4', '5', '6', '+', '1',
-    '2', '3', '0', ',', 0, 0, '>', K_F11, K_F12,
-};
-
-/* --- US layout (QWERTY): the same keys, other characters; the key next to the left Shift (0x56) gives \\ | */
-static const u16 keymap_us_normal[128] = {
-    0, K_ESC, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', K_BACKSPACE, K_TAB,
-    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', K_ENTER, 0, 'a', 's',
-    'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
-    'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' ', 0, K_F1, K_F2, K_F3, K_F4, K_F5,
-    K_F6, K_F7, K_F8, K_F9, K_F10, 0, 0, '7', '8', '9', '-', '4', '5', '6', '+', '1',
-    '2', '3', '0', '.', 0, 0, '\\', K_F11, K_F12,
-};
-static const u16 keymap_us_shift[128] = {
-    0, K_ESC, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', K_BACKSPACE, K_TAB,
-    'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', K_ENTER, 0, 'A', 'S',
-    'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z', 'X', 'C', 'V',
-    'B', 'N', 'M', '<', '>', '?', 0, '*', 0, ' ', 0, K_F1, K_F2, K_F3, K_F4, K_F5,
-    K_F6, K_F7, K_F8, K_F9, K_F10, 0, 0, '7', '8', '9', '-', '4', '5', '6', '+', '1',
-    '2', '3', '0', '.', 0, 0, '|', K_F11, K_F12,
-};
+#include "keymap.h"                     /* the layouts: which key gives which character */
 static int kbd_layout;                  /* C_KEYS_... (Settings, the command "keyboard") */
 int input_layout(void) { return kbd_layout; }
 void input_layout_set(int layout) { if (layout >= 0 && layout < C_KEYS_COUNT) kbd_layout = layout; }
@@ -114,21 +80,6 @@ void input_f8(int down) {
 }
 int input_f8_held_ms(void) { return f8_down_since ? (int)(ticks - f8_down_since) : 0; }
 
-static int altgr_char(int sc) {
-    switch (sc) {
-    case 0x10: return '@';
-    case 0x12: return 0x20AC;           /* Euro */
-    case 0x08: return '{';
-    case 0x09: return '[';
-    case 0x0A: return ']';
-    case 0x0B: return '}';
-    case 0x0C: return '\\';
-    case 0x1B: return '~';
-    case 0x56: return '|';
-    case 0x32: return 0xB5;
-    }
-    return 0;
-}
 
 /* One byte of a PS/2 "set 1" scancode -- from the PS/2 port, or translated
    by the USB driver, so both kinds of keyboard share all the rules below */
@@ -175,9 +126,7 @@ void input_scancode(int sc) {
             return;
         }
         if (sc == 0x42) input_f8(1);
-        if (kbd_altgr && kbd_layout == C_KEYS_DE) key = altgr_char(sc);
-        if (!key && kbd_layout == C_KEYS_US) key = (kbd_shift_l || kbd_shift_r) ? keymap_us_shift[sc] : keymap_us_normal[sc];
-        else if (!key) key = (kbd_shift_l || kbd_shift_r) ? keymap_shift[sc] : keymap_normal[sc];
+        key = keymap_char(kbd_layout, sc, kbd_shift_l || kbd_shift_r, kbd_altgr);
         if (!key) return;
     }
     /* Ctrl+Alt+Del: restart immediately, no matter what is running */
