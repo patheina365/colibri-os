@@ -24,3 +24,7 @@ uint64_t c_millis(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
 
 #include <colibri.h>
 int c_dialog_kept_event(CEvent *e) { (void)e; return 0; }
+
+/* pictures: in Colibri c_image_decode asks the file reader (sdk/lib/read.c); here its decoder does it right away */
+uint32_t *picture_decode(const unsigned char *data, size_t len, int *w, int *h, int *has_alpha);
+uint32_t *c_image_decode(const unsigned char *data, size_t len, int *w, int *h, int *has_alpha) { return picture_decode(data, len, w, h, has_alpha); }

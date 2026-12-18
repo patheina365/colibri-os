@@ -26,6 +26,11 @@ goes.
   and size, and draws the finished picture. Preview is a toolbar around one
   `c_view`; the quick look of Files is another.
 * **Nothing is made for Preview alone.** Every part is a call that all programs have.
+* **Reading files is the system's file reader's work** (`/system/bin/open`, source `reader/`):
+  pictures, PDF, models, Office files, archives, Markdown, tables, fonts, sound and films. A viewer
+  asks it ("open this, give me page 3 as pixels") and draws the answer; so do Files, the Text
+  Editor, CountBird, the Browser's pictures and the command `open --info FILE` in the Terminal and
+  over SSH. Every reading function exists once in the system.
 
 ## Why viewers are programs of their own
 
@@ -43,6 +48,36 @@ code most likely to have a hole. So that code never runs in Preview itself:
 * Its host believes nothing: sizes are checked, texts are cut, and text for the clipboard is
   taken once, only after the person asked to copy.
 * It ends when the program that started it ends.
+
+## The file reader: /system/bin/open
+
+```
+ viewer (confined) / Files / CountBird / open --text ...      the file reader (confined, in the file's folder)
+        |  c_read_open, c_read_ask ("info", "page 3 2.0 ...")         |  reader/open.c: one question after the other
+        +----- question: a pipe -------------------------------->   |  reader/pdf*.c, picture.c, model.c, archive.c,
+        <----- answer: shared memory, its size through a pipe --    |  doctext.c, svg.c, markdown.c, table.c, media.c,
+                                                                       types.c, workbook.c, json.c, xml.c ...
+```
+
+* **One place.** The readers are not in the SDK any more, so no program has a copy of its own: a
+  fix (or a new kind of file: one line in `reader/types.c`) reaches every program, also the apps
+  installed long ago. The SDK only asks (`sdk/lib/read.c`) and draws what comes (`c_model_draw`,
+  `c_markdown_draw`, `c_picture_draw`, the text area); it takes nothing it gets on trust: every
+  number of a model, a Markdown layout, a table, a picture is checked again (`c_model_unpack` ...).
+* **Started by whoever asks**, confined (`C_SPAWN_CONFINED`): it reads only the file's folder
+  (`C_READ_FOLDERS`: and the folders below), writes nothing, starts nothing, has no network, at most
+  1 GB of memory. A confined viewer may start it too: a confined program may start the system's
+  commands in `/system/bin`, confined like itself, three at a time, and those may start nothing and make no
+  shared memory of their own.
+* **A broken file** can end the reader, never the one who asked: the answer is then "could not be
+  read" and the next question starts a new reader. One that answers nothing for 60 seconds is
+  ended. One that is asked nothing for 30 seconds ends by itself (64 programs at most can run);
+  the next question starts it again, unnoticed.
+* **The same questions are a command**: `open --info plan.pdf`, `open --text letter.docx`,
+  `open --list photos.zip`, `open --table data.csv`, `open --type *`, `open --picture 800x600
+  photo.jpg -o small.png`, `open --page 3 plan.pdf -o page3.png`, `open --ask "pagesizes; note"
+  plan.pdf` (any question, `crash` too: the reader ends itself on purpose, to try what happens).
+  `open FILE` alone opens it with its app, as a double click does.
 
 ## What the system got for this (for everybody)
 
@@ -89,28 +124,43 @@ Every message has a fixed largest size, and the host believes nothing in it: siz
 are checked against the memory, texts are cut. A viewer that does not answer does not
 stop the host (nothing waits).
 
-## The building blocks in the SDK
+## The building blocks
+
+In the SDK (every program; they draw or ask, they do not read files from others):
 
 | File | What | Used by |
 |---|---|---|
 | `file.c` | whole files into memory, text in other encodings | everybody |
-| `filetype.c` | `c_file_type`: what is this file? By its first bytes and its ending | all viewers, Files, `c_open_path` |
+| `read.c` | `c_read_...`: asking the file reader and taking its answers apart (`c_read_fields`, `c_read_list`, `c_read_table` ...); `c_image_load`, `c_image_decode` ask it too | viewers, Files, CountBird, the Browser, `open` |
+| `filetype.c` | `c_file_type`: what is this file? The table comes from the reader once; endings are matched here | all viewers, Files, `c_open_path` |
 | `opens.c` | `c_open_path`, `c_apps_for_file`, `c_default_app`, the card "Open with" | Files, desktop, Terminal, Preview, Settings |
 | `code.c` | `c_code_line`: the colours of one line of code; languages are tables | text viewer, Text Editor |
 | `textview.c`, `textedit.c` | `c_textview`: long text to read, mark, search and (with `C_TEXT_EDIT`) change; loads and saves files in their own encoding | Text Editor, Preview, text and bytes viewers |
 | `view.c` | `c_view`, `c_quick_look`, `c_viewer_main` | Preview, Files, all viewers |
-| `paint.c`, `raster.c` | shapes with smooth edges, curves, thick lines, clipping, see-through | PDF, the system's letters, symbols of the office apps, SVG |
-| `outline.c`, `ttf.c`, `glyphs.c` | letters out of a font in memory: TrueType, CFF, Type 1 | PDF, the system's letters, fonts viewer |
-| `pdf.c`, `pdfdraw.c`, `pdffont.c`, `fax.c`, `crypt.c` | `c_pdf`: reads and draws PDF pages, their text and links | pdf viewer |
-| `model.c` | `c_model`: reads STL, OBJ (+MTL and pictures), PLY, glTF / GLB, 3MF and draws them (depth, light, colours, pictures, smooth edges) | model viewer |
-| `archive.c` | `c_zip`: what is in a ZIP and one file out of it, checked (stage 4: unpacking, TAR) | 3MF; later Preview, Files, `unzip`, Office files |
-| `json.c`, `base64.c` | `c_json`: JSON as a tree; `c_number_read`; `c_base64_decode` / `_encode` | glTF, the Browser (data: links); anyone |
-| `xml.c` | `c_xml`: XML piece by piece | 3MF; later SVG, Office files |
-| `markdown.c` | `c_markdown`: Markdown laid out to read | markdown viewer |
-| `table.c` | `c_table`: CSV and TSV into cells (quotes, line ends in cells, the separator guessed) | table viewer; anyone |
-| `svg.c` | `c_svg`: SVG drawings as shapes, painted with `paint.c` | drawing viewer |
-| `doctext.c` | `c_document_text`: the text of Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, PageBird, PowerBird, CountBird files | document viewer; searching anyone |
-| `media.c` | `c_media_info`: length, sound, picture size, title of sound and film files | media viewer; Files could show it |
+| `paint.c`, `raster.c` | shapes with smooth edges, curves, thick lines, clipping, see-through | the reader's PDF and SVG, the system's letters, symbols of the office apps |
+| `outline.c`, `ttf.c`, `glyphs.c` | letters out of a font in memory: TrueType, CFF, Type 1 | the system's letters; the reader's PDF fonts and font samples |
+| `model.c` | `c_model_draw` (depth, light, colours, pictures, smooth edges); `c_model_unpack` checks a model the reader sends | model viewer |
+| `markdown.c` | `c_markdown_draw`, `c_markdown_find`: Markdown the reader laid out | markdown viewer |
+| `table.c` | `c_read_table`: the cells of a table | table viewer, CountBird |
+| `unpack.c` | `c_unpack`: the reader reads the archive, this writes (names made safe here) | Preview, `unzip` |
+| `pack.c`, `picture.c`, `base64.c` | deflate and inflate (also for the Browser's web pages), PNG saving, `c_picture` (zoom), base64 | everybody |
+
+In the file reader (`reader/`, only `/system/bin/open`):
+
+| File | What it reads |
+|---|---|
+| `open.c` | the questions and the command |
+| `types.c` | the table of all kinds of files and what their first bytes say |
+| `picture.c` | PNG, JPEG, GIF, BMP, ICO, QOI |
+| `pdf.c`, `pdfdraw.c`, `pdffont.c`, `fax.c`, `crypt.c` | PDF: pages, their letters and links |
+| `model.c`, `json.c`, `xml.c` | STL, OBJ (+MTL and pictures), PLY, glTF / GLB, 3MF |
+| `archive.c` | ZIP, TAR, .tar.gz, .gz: what is in them, one file out of them (checked) |
+| `markdown.c` | Markdown laid out for a width |
+| `table.c` | CSV and TSV (quotes, line ends in cells, the separator guessed) |
+| `svg.c` | SVG drawings, drawn with `paint.c` |
+| `doctext.c` | the text of Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, PageBird, PowerBird, CountBird files |
+| `workbook.c` | Excel workbooks to take over: cells, formulas, looks (CountBird) |
+| `media.c` | length, sound, picture size, title of sound and film files |
 
 ## What happens on opening
 
@@ -128,7 +178,7 @@ stop the host (nothing waits).
   Word, Excel and 3MF files are ZIPs too, but are opened as what they are.
 * **Everything else** is shown by its viewer.
 
-### Unpacking (`archive.c`, for every program)
+### Unpacking (`c_unpack`, for every program)
 
 First into a folder with a temporary name; only when every file is there and every checksum
 is right does it get its real name. On any error it is removed again. Refused: names with
@@ -136,7 +186,8 @@ is right does it get its real name. On any error it is removed again. Refused: n
 space allow (what an archive claims and what really comes out are both counted),
 archives with a password.
 
-It is `c_unpack` (ZIP, TAR, .tar.gz / .tgz, a single .gz). Opening an archive (a double click in
+It is `c_unpack` (ZIP, TAR, .tar.gz / .tgz, a single .gz): the file reader reads the archive and
+checks every checksum ("list", "part N"), the SDK writes. Opening an archive (a double click in
 Files, `start` in the Terminal) starts Preview with it: a small window shows how far it is, then
 Files shows the new folder ("Photos", or "Photos 2" if that is taken; where nothing may be written:
 in Documents). The archive stays. What cannot be unpacked is said in Preview's strip, and Preview
@@ -166,12 +217,17 @@ that has the name of another one but lies elsewhere has none. Others can only as
 
 ## Testing
 
-* `tests/host/fuzz.py <reader> <rounds> files...` (on the Mac): feeds the readers damaged
-  files with the compiler's memory checker on. Every new reader gets an entry there.
+* `tests/host/fuzz.py <reader> <rounds> files...` (on the Mac): feeds the file reader damaged
+  files with the compiler's memory checker on. The questions are asked as programs ask them; the
+  reader answers in the test program itself (`read_here`), and what it sends is taken apart by the
+  SDK as in a program -- also damaged, for the SDK must believe the reader nothing. Every new
+  reader gets an entry there. `workbook` takes a bundle of a ZIP's parts ("@@@ name" before each)
+  and packs them with the right checksums, so the damage reaches the XML inside.
   The reader `edit` types random keys into the text area and checks that undo and saving
   give the file back byte for byte.
 * `tests/confined_test.c`: what a confined program may and may not do.
 * `tests/host/crypt_test.c`: the ciphers of protected PDFs against known answers.
+* `open --ask "crash; info" FILE` in Colibri: the reader ends on purpose, the next question works.
 * `tests/host/show.py model file.stl 30 1 out.png`: draws a model on the Mac (turned by 30 degrees).
 
 ## Stages
@@ -181,6 +237,8 @@ that has the name of another one but lies elsewhere has none. Others can only as
 2. PDF.
 3. 3D models (with ZIP reading, JSON and XML in the SDK).
 4. Markdown, tables, archives, fonts, SVG, Office files as text, Colibri's own formats.
+5. The readers out of the SDK into one file reader of the system, `/system/bin/open`, that every
+   program and the Terminal ask.
 
 ## PDF
 

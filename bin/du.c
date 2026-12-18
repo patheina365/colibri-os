@@ -8,24 +8,6 @@
 static int argc_;
 static char **argv_;
 
-static long long du_size(const char *p, int depth) {
-    struct stat st;
-    long long sum = 0;
-    DIR *d;
-    struct dirent *e;
-    if (stat(p, &st) < 0) return 0;
-    if (!S_ISDIR(st.st_mode)) return st.st_size;
-    if (depth > 32 || !(d = opendir(p))) return 0;
-    while ((e = readdir(d))) {
-        char q[600];
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        snprintf(q, sizeof(q), "%s/%s", strcmp(p, "/") ? p : "", e->d_name);
-        sum += du_size(q, depth + 1);
-    }
-    closedir(d);
-    return sum;
-}
-
 typedef struct { long long size; char name[256]; int dir; } DuEntry;
 static int du_cmp(const void *a, const void *b) {
     long long x = ((const DuEntry *)a)->size, y = ((const DuEntry *)b)->size;
@@ -44,7 +26,7 @@ static void b_du(void) {
     full_path(target, p, sizeof(p));
     if (!exists(p)) { out(COL_ERROR, "du: %s: does not exist", target); return; }
     if (!is_dir(p) || summary) {
-        c_size_text(g, sizeof(g), (unsigned long long)du_size(p, 0));
+        c_size_text(g, sizeof(g), (unsigned long long)c_folder_size(p));
         out(COL_TEXT, "%10s  %s", g, p);
         return;
     }
@@ -53,7 +35,7 @@ static void b_du(void) {
         char q[600];
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
         snprintf(q, sizeof(q), "%s/%s", strcmp(p, "/") ? p : "", de->d_name);
-        e[n].size = du_size(q, 1);
+        e[n].size = c_folder_size(q);
         e[n].dir = de->d_type == DT_DIR;
         snprintf(e[n].name, sizeof(e[n].name), "%s", de->d_name);
         total += e[n++].size;

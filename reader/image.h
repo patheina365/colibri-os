@@ -1,4 +1,4 @@
-/* Colibri SDK -- inside: what image.c shares with the other readers (pdf.c) */
+/* Colibri's file reader -- inside: what picture.c shares with the other readers (pdf.c) */
 #pragma once
 #include <stddef.h>
 

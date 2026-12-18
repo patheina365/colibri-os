@@ -1,0 +1,305 @@
+# Settings -- German. The format: sdk/langtab.h. Simple German, du-form, short (like macOS in German).
+
+# The sections
+General
+= Allgemein
+Users
+= Benutzer
+Network
+= Netzwerk
+Remote Login
+= Fernzugriff
+Devices
+= Geräte
+Appearance
+= Darstellung
+Battery & Power
+= Batterie & Energie
+Language & Region
+= Sprache & Region
+Keyboard
+= Tastatur
+Fonts
+= Schriften
+Apps
+= Apps
+Default Apps
+= Standard-Apps
+
+# General
+THIS PC
+= DIESER PC
+System
+= System
+Processor
+= Prozessor
+Screen
+= Bildschirm
+Running for
+= Läuft seit
+MEMORY
+= ARBEITSSPEICHER
+Working memory
+= Arbeitsspeicher
+STORAGE
+= SPEICHERPLATZ
+USB stick
+= USB-Stick
+Disk
+= Festplatte
+%s free of %s
+= %s frei von %s
+Your files and settings are saved on the USB stick.
+= Deine Dateien und Einstellungen liegen auf dem USB-Stick.
+Your files and settings are saved on this PC.
+= Deine Dateien und Einstellungen liegen auf diesem PC.
+Update Colibri...
+= Colibri aktualisieren …
+Reset This PC...
+= PC zurücksetzen …
+Your password
+= Dein Passwort
+Type your password first.
+= Gib zuerst dein Passwort ein.
+
+# Users
+PEOPLE ON THIS PC
+= PERSONEN AUF DIESEM PC
+RIGHTS
+= RECHTE
+Add User
+= Benutzer hinzufügen
+Add User...
+= Benutzer hinzufügen …
+Delete User
+= Benutzer löschen
+Delete User...
+= Benutzer löschen …
+Change Password...
+= Passwort ändern …
+May sign in
+= Darf sich anmelden
+May use sudo (administrator)
+= Darf sudo nutzen (Administrator)
+New password
+= Neues Passwort
+Password again
+= Passwort wiederholen
+Password (or empty: none)
+= Passwort (oder leer: keins)
+Unlock
+= Entsperren
+
+# Network
+WI-FI
+= WLAN
+Wi-Fi
+= WLAN
+No Wi-Fi card in this PC
+= Keine WLAN-Karte in diesem PC
+The card did not start
+= Die Karte ist nicht gestartet
+%s  ·  signal %d %%
+= %s  ·  Signal %d %%
+Joining ...
+= Verbinde …
+Looking for networks ...
+= Suche Netzwerke …
+Not connected
+= Nicht verbunden
+Joins by itself
+= Verbindet sich selbst mit
+Nothing saved yet
+= Noch nichts gespeichert
+Forget
+= Vergessen
+NETWORKS NEARBY
+= NETZWERKE IN DER NÄHE
+Search Again
+= Neu suchen
+No networks found
+= Keine Netzwerke gefunden
+(hidden network)
+= (verstecktes Netzwerk)
+Connected
+= Verbunden
+Cannot be joined
+= Nicht möglich
+Join
+= Verbinden
+Password for "%s"
+= Passwort für „%s“
+Could not start joining "%s".
+= Verbinden mit „%s“ ging nicht los.
+Could not join "%s". Wrong password?
+= Verbinden mit „%s“ hat nicht geklappt. Falsches Passwort?
+CONNECTION
+= VERBINDUNG
+No network card
+= Keine Netzwerkkarte
+Getting an address ...
+= Hole eine Adresse …
+ (Wi-Fi)
+=  (WLAN)
+ (cable)
+=  (Kabel)
+Card
+= Karte
+Address
+= Adresse
+MAC address
+= MAC-Adresse
+CONNECTION TEST
+= VERBINDUNGSTEST
+Test Connection
+= Verbindung testen
+Testing ...
+= Teste …
+Finding names (DNS)
+= Namen finden (DNS)
+waiting ...
+= wartet …
+%d ms  ·  %d %% lost
+= %d ms  ·  %d %% verloren
+found in %d ms
+= gefunden in %d ms
+Measures how fast the router and the internet answer and how many answers get lost. In the Terminal: nettest
+= Misst, wie schnell Router und Internet antworten und wie viele Antworten verloren gehen. Im Terminal: nettest
+
+# Remote Login
+REMOTE LOGIN (SSH)
+= FERNZUGRIFF (SSH)
+Other computers may sign in
+= Andere Computer dürfen sich anmelden
+Switch On...
+= Einschalten …
+Switch Off
+= Ausschalten
+On the other computer, type
+= Am anderen Computer eintippen
+Add a computer
+= Computer hinzufügen
+Show Code...
+= Code zeigen …
+Code, as the password
+= Code, als Passwort
+
+# Devices
+%d devices: %d running, %d without a driver yet
+= %d Geräte: %d laufen, %d noch ohne Treiber
+SENSORS
+= SENSOREN
+MAINBOARD
+= MAINBOARD
+Bridges and system parts (need no driver)
+= Brücken und Systemteile (brauchen keinen Treiber)
+%d parts
+= %d Teile
+
+# Appearance
+WINDOWS
+= FENSTER
+Glass look
+= Glas-Look
+Dark mode
+= Dunkelmodus
+The glass look blurs what lies behind windows, the dock and the bars. Without it everything is drawn solid, which is faster on old PCs.
+= Der Glas-Look macht unscharf, was hinter Fenstern, Dock und Leisten liegt. Ohne ihn ist alles einfarbig, das geht auf alten PCs schneller.
+The glass look is off while power saving is on (Battery & Power).
+= Der Glas-Look ist aus, solange Energie sparen an ist (Batterie & Energie).
+ACCENT COLOUR
+= AKZENTFARBE
+WALLPAPER
+= HINTERGRUNDBILD
+
+# Battery & Power
+BATTERY
+= BATTERIE
+Try Again
+= Nochmal versuchen
+Brightness
+= Helligkeit
+POWER
+= ENERGIE
+Power saving
+= Energie sparen
+Colibri cannot turn down this screen's light, so it darkens the picture instead. That saves no power.
+= Colibri kann das Licht dieses Bildschirms nicht dimmen und macht stattdessen das Bild dunkler. Das spart keinen Strom.
+For laptops on battery, like the Surface. Colibri draws fewer pictures a second (animations are a bit less smooth), switches the glass look off and lets the processor rest whenever nothing happens. Your windows and files stay as they are.
+= Für Laptops mit Akku, wie die Surface. Colibri malt weniger Bilder pro Sekunde (Animationen ruckeln etwas), schaltet den Glas-Look aus und lässt den Prozessor ruhen, wenn nichts passiert. Deine Fenster und Dateien bleiben, wie sie sind.
+
+# Language & Region
+LANGUAGE
+= SPRACHE
+Every app follows at once. In the Terminal: language
+= Alle Apps wechseln sofort mit. Im Terminal: language
+TIME ZONE
+= ZEITZONE
+The clock follows
+= Die Uhr richtet sich nach
+Not chosen yet
+= Noch nicht gewählt
+Date and time
+= Datum und Uhrzeit
+Find a city ...
+= Stadt suchen …
+No city of that name
+= Keine Stadt mit diesem Namen
+The time zone could not be changed.
+= Die Zeitzone ließ sich nicht ändern.
+Summer time follows by itself. In the Terminal: timezone
+= Die Sommerzeit stellt sich von selbst um. Im Terminal: timezone
+
+# Keyboard
+LAYOUT
+= LAYOUT
+For every keyboard, also on USB, at once. In the Terminal: keyboard
+= Gilt sofort für jede Tastatur, auch per USB. Im Terminal: keyboard
+SHORTCUTS
+= TASTENKÜRZEL
+Open the start menu
+= Startmenü öffnen
+Show the bars in full screen
+= Leisten im Vollbild zeigen
+Close the window
+= Fenster schließen
+Full screen on / off
+= Vollbild an / aus
+Select all / copy / paste
+= Alles wählen / kopieren / einfügen
+Repair Colibri
+= Colibri reparieren
+Restart the PC
+= PC neu starten
+Windows key
+= Windows-Taste
+Hold F8 for 5 seconds
+= F8 5 Sekunden halten
+
+# Fonts
+INSTALLED FONTS
+= INSTALLIERTE SCHRIFTEN
+
+# Apps
+INSTALLED
+= INSTALLIERT
+No apps found
+= Keine Apps gefunden
+Version %s
+= Version %s
+In the Terminal: apps
+= Im Terminal: apps
+
+# Default Apps
+OPEN THESE FILES WITH
+= DIESE DATEIEN ÖFFNEN MIT
+Click a name to choose for one kind of file at a time.
+= Klick auf einen Namen, um für jede Dateiart einzeln zu wählen.
+A choice here counts before the one for the whole group.
+= Eine Wahl hier zählt vor der für die ganze Gruppe.
+Always
+= Immer
+Not Now
+= Jetzt nicht
+Part of Colibri
+= Teil von Colibri

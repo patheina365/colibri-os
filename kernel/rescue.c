@@ -424,9 +424,9 @@ static int r_run(int crashed) {
             int fixed = r_restore(2);
             if (fixed > 0) {
                 char t[96];
-                format(t, sizeof(t), "Repaired: %d system files were missing or broken and are back", fixed);
+                format(t, sizeof(t), tr("Repaired: %d system files were missing or broken and are back"), fixed);
                 toast(t);
-            } else toast("Checked: all system apps are fine.");
+            } else toast(tr("Checked: all system apps are fine."));
         }
         return 2;
     } else if (r_word(cmd, "users")) {

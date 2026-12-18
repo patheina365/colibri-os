@@ -1119,7 +1119,7 @@ static int path_resolve(const char *raw, const char *base, char *dst, int max);
    program computes, reads in three places and talks through the files it was given.
    Everything else is refused here, before any system call sees it. */
 static int below(const char *path, const char *folder);
-static int confined_reads(const char *path) {          /* the fonts and texts, what lies next to the program, and files in the folder it was given */
+static int confined_reads(const char *path) {          /* the fonts and texts, the commands, what lies next to the program, and files in the folder it was given */
     const char *cwd = current->cwd;
     int l = (int)strlen(cwd);
     char own[128];
@@ -1127,7 +1127,7 @@ static int confined_reads(const char *path) {          /* the fonts and texts, w
     while (n > 0 && current->path[n] != '/') n--;
     memcpy(own, current->path, n);
     own[n] = 0;
-    if (below(path, "/system/fonts") || below(path, "/system/lang")) return 1;
+    if (below(path, "/system/fonts") || below(path, "/system/lang") || below(path, "/system/bin")) return 1;      /* (the commands: to start the file reader) */
     if ((below(own, "/system") || below(own, "/apps")) && below(path, own)) return 1;
     if (!(current->confined & C_SPAWN_FILES_HERE)) return 0;                /* no folder was given */
     if (l == 1) l = 0;                                                      /* "/": the files right in it */
@@ -1142,6 +1142,12 @@ static int confined_may(u64 nr, u64 flags) {
     case SYS_FCNTL: case SYS_DUP: case SYS_DUP2: case SYS_GETCWD: case SYS_MMAP: case SYS_MUNMAP: case SYS_BRK: case SYS_NANOSLEEP:
     case SYS_GETPID: case SYS_EXIT: case SYS_EXIT_GROUP: case SYS_UNAME: case SYS_GETTIMEOFDAY: case SYS_CLOCK_GETTIME:
     case SYS_SETTING_GET: case SYS_SYSINFO: case SYS_RANDOM: case SYS_READLINK: return 1;
+    /* asking the system's commands (the file reader, /system/bin/open): it may start one confined like itself
+       (see SYS_SPAWN_EX), talk to it through pipes and shared memory, wait for it and end it */
+    case SYS_SPAWN_EX: case SYS_PIPE: case SYS_PIPE2: case SYS_WAIT4: case SYS_KILL: case SYS_SIGACTION: case SYS_FTRUNCATE: return 1;
+    /* new shared memory: not for one a confined program started (the file reader): it only uses the memory it was
+       given (it is not counted in its limit: a taken-over one could make memory for ever) */
+    case SYS_MEMFD_CREATE: return !(current->confined & C_SPAWN_STARTED_CONFINED);
     }
     return 0;
 }
@@ -2032,6 +2038,17 @@ Frame *syscall_dispatch(Frame *f) {
         }
         if (argc < sp.argc) { ret = -C_E2BIG; break; }
         if (!argc) { argv[0] = path; argc = 1; }
+        if (current->confined) {
+            /* A confined program may start a command of the system's (/system/bin), confined like itself: the
+               same folder, never more rights, never sudo. That one may start nothing more, and three at a time at most
+               (a viewer: the reader of its file, the one every program has for c_file_type, one more) */
+            int mine = 0;
+            for (int i = 0; i < MAX_PROCS; i++) if (procs[i].parent == current->pid && procs[i].state != PS_FREE && procs[i].state != PS_DEAD) mine++;
+            if (!below(path, "/system/bin") || (current->confined & C_SPAWN_STARTED_CONFINED) || mine >= 3) { ret = -C_EPERM; break; }
+            sp.flags = C_SPAWN_CONFINED | (sp.flags & current->confined & C_SPAWN_FOLDERS);
+            sp.cwd = 0;
+            if (sp.memory_mb <= 0 || sp.memory_mb > 1024) sp.memory_mb = 1024;
+        }
         st.from = current;
         st.fds[0] = sp.fd_in;
         st.fds[1] = sp.fd_out;
@@ -2040,6 +2057,7 @@ Frame *syscall_dispatch(Frame *f) {
         st.confined = sp.flags & C_SPAWN_CONFINED ? sp.flags & (C_SPAWN_CONFINED | C_SPAWN_FOLDERS) : 0;
         st.memory = (u64)(sp.memory_mb > 0 && sp.memory_mb < 1 << 20 ? sp.memory_mb : 256) << 20;
         st.cwd = 0;
+        if (current->confined) st.confined |= C_SPAWN_STARTED_CONFINED | (current->confined & C_SPAWN_FILES_HERE);   /* (its folder: the starter's) */
         if (sp.cwd) {
             if ((fp_r = fetch_path((u64)sp.cwd, cwd, sizeof(cwd))) <= 0) { ret = fp_r < 0 ? -C_EACCES : -C_EFAULT; break; }
             st.cwd = cwd;
@@ -2073,6 +2091,7 @@ Frame *syscall_dispatch(Frame *f) {
     }
     case SYS_KILL:
         if (!proc_find(a) || proc_find(a)->kernel) { ret = -C_EINVAL; break; }
+        if (current->confined && proc_find(a)->parent != current->pid) { ret = -C_EPERM; break; }   /* only what it started itself */
         if ((int)a != current->pid && process_is_system(proc_find(a)) && !started_by(proc_find(a), current->pid) &&
             current->sudo_until <= ticks && sudo_has_password()) { ret = -C_EPERM; break; }   /* Colibri's own: only with the password */
         klog("%s ends %s (%d)", current->name, proc_find(a)->name, (int)a);

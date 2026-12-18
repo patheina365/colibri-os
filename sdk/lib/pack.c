@@ -1,9 +1,12 @@
-/* Colibri OS SDK -- packing (DEFLATE, the other way round from c_inflate) and PNG files.
-   Finds what was there before (up to 32 KB back) and writes it with the fixed codes of the
-   standard (RFC 1951): simple, fast, and small enough for pictures of a screen. */
+/* Colibri OS SDK -- packing and unpacking: DEFLATE both ways (with the zlib and gzip wrappers when unpacking:
+   web pages, ZIPs, PNG in the file reader) and saving PNG files. Packing finds what was there before (up to
+   32 KB back) and writes it with the fixed codes of the standard (RFC 1951): simple, fast, and small enough for
+   pictures of a screen. */
 #include <colibri.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 typedef struct { unsigned char *b; size_t n; uint32_t bits; int count; } Out;
 static void put(Out *o, uint32_t v, int n) {                /* lowest bit first */
@@ -109,3 +112,230 @@ int c_image_save(const char *path, const uint32_t *px, int w, int h) {
     free(file);
     return r;
 }
+
+/* ============================== inflate ============================== */
+typedef struct {
+    const unsigned char *in;
+    size_t len, pos;
+    uint32_t bits;
+    int nbits;
+    unsigned char *out;
+    size_t olen, ocap, most;                /* most: more output is an error (0: 512 MB) */
+    int error;
+} Inf;
+
+typedef struct {
+    unsigned short fast[512];       /* first 9 bits: (len << 12) | symbol, 0 = slow path */
+    unsigned short count[16];
+    unsigned short symbols[320];
+} Huff;
+
+static inline uint32_t getbits(Inf *s, int n) {
+    while (s->nbits < n) {
+        if (s->pos >= s->len) { s->error = 1; return 0; }
+        s->bits |= (uint32_t)s->in[s->pos++] << s->nbits;
+        s->nbits += 8;
+    }
+    uint32_t v = s->bits & ((1u << n) - 1);
+    s->bits >>= n;
+    s->nbits -= n;
+    return v;
+}
+
+static int build(Huff *h, const unsigned char *lengths, int n) {
+    unsigned short offs[16];
+    memset(h->count, 0, sizeof(h->count));
+    memset(h->fast, 0, sizeof(h->fast));
+    for (int i = 0; i < n; i++) h->count[lengths[i]]++;
+    h->count[0] = 0;
+    offs[1] = 0;
+    for (int i = 1; i < 15; i++) offs[i + 1] = offs[i] + h->count[i];
+    for (int i = 0; i < n; i++) if (lengths[i]) h->symbols[offs[lengths[i]]++] = (unsigned short)i;
+    /* fast table: canonical codes of up to 9 bits, bit-reversed */
+    int code = 0, k = 0;
+    for (int len = 1; len <= 9; len++) {
+        for (int i = 0; i < h->count[len]; i++, k++, code++) {
+            int rev = 0;
+            for (int b = 0; b < len; b++) if (code & (1 << b)) rev |= 1 << (len - 1 - b);
+            for (int fill = rev; fill < 512; fill += 1 << len) h->fast[fill] = (unsigned short)((len << 12) | h->symbols[k]);
+        }
+        code <<= 1;
+    }
+    return 0;
+}
+
+static int decode(Inf *s, const Huff *h) {
+    while (s->nbits < 9 && s->pos < s->len) { s->bits |= (uint32_t)s->in[s->pos++] << s->nbits; s->nbits += 8; }
+    if (s->nbits >= 9 || s->nbits > 0) {
+        unsigned short f = h->fast[s->bits & 511];
+        int fl = f >> 12;
+        if (f && fl <= s->nbits) { s->bits >>= fl; s->nbits -= fl; return f & 0xFFF; }
+    }
+    /* slow: bit by bit */
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len < 16; len++) {
+        code |= (int)getbits(s, 1);
+        if (s->error) return -1;
+        int count = h->count[len];
+        if (code - count < first) return h->symbols[index + (code - first)];
+        index += count;
+        first += count;
+        first <<= 1;
+        code <<= 1;
+    }
+    s->error = 1;
+    return -1;
+}
+
+static int out_reserve(Inf *s, size_t n) {
+    size_t most = s->most ? s->most : (size_t)512 * 1024 * 1024;
+    if (s->olen + n <= s->ocap) return 1;
+    if (s->olen + n > most) return 0;
+    size_t cap = s->ocap ? s->ocap : 65536;
+    while (cap < s->olen + n) cap *= 2;
+    if (cap > most) cap = most;
+    unsigned char *o = realloc(s->out, cap);
+    if (!o) return 0;
+    s->out = o;
+    s->ocap = cap;
+    return 1;
+}
+
+static const unsigned short len_base[] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
+                                          67, 83, 99, 115, 131, 163, 195, 227, 258};
+static const unsigned char len_extra[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+static const unsigned short dist_base[] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
+                                           1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
+static const unsigned char dist_extra[] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11,
+                                           12, 12, 13, 13};
+
+static int codes(Inf *s, const Huff *lit, const Huff *dist) {
+    for (;;) {
+        int sym = decode(s, lit);
+        if (sym < 0 || s->error) return -1;
+        if (sym < 256) {
+            if (!out_reserve(s, 1)) return -1;
+            s->out[s->olen++] = (unsigned char)sym;
+        } else if (sym == 256) return 0;
+        else {
+            sym -= 257;
+            if (sym >= 29) return -1;
+            int len = len_base[sym] + (int)getbits(s, len_extra[sym]);
+            int ds = decode(s, dist);
+            if (ds < 0 || ds >= 30) return -1;
+            size_t d = dist_base[ds] + getbits(s, dist_extra[ds]);
+            if (s->error || d > s->olen) return -1;
+            if (!out_reserve(s, len)) return -1;
+            unsigned char *o = s->out + s->olen;
+            const unsigned char *from = o - d;
+            if (d >= (size_t)len) memcpy(o, from, len);
+            else for (int i = 0; i < len; i++) o[i] = from[i];
+            s->olen += len;
+        }
+    }
+}
+
+static int inflate_run(Inf *s) {
+    static Huff fixed_lit, fixed_dist;
+    static int fixed_ready;
+    int last;
+    do {
+        last = (int)getbits(s, 1);
+        int type = (int)getbits(s, 2);
+        if (s->error) return -1;
+        if (type == 0) {
+            s->bits = 0;
+            s->nbits = 0;
+            if (s->pos + 4 > s->len) return -1;
+            unsigned len = s->in[s->pos] | (s->in[s->pos + 1] << 8);
+            s->pos += 4;
+            if (s->pos + len > s->len) return -1;
+            if (!out_reserve(s, len)) return -1;
+            memcpy(s->out + s->olen, s->in + s->pos, len);
+            s->olen += len;
+            s->pos += len;
+        } else if (type == 1) {
+            if (!fixed_ready) {
+                unsigned char l[288];
+                int i = 0;
+                for (; i < 144; i++) l[i] = 8;
+                for (; i < 256; i++) l[i] = 9;
+                for (; i < 280; i++) l[i] = 7;
+                for (; i < 288; i++) l[i] = 8;
+                build(&fixed_lit, l, 288);
+                for (i = 0; i < 30; i++) l[i] = 5;
+                build(&fixed_dist, l, 30);
+                fixed_ready = 1;
+            }
+            if (codes(s, &fixed_lit, &fixed_dist) < 0) return -1;
+        } else if (type == 2) {
+            static const unsigned char order[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+            int hlit = (int)getbits(s, 5) + 257, hdist = (int)getbits(s, 5) + 1, hclen = (int)getbits(s, 4) + 4;
+            unsigned char lens[320];
+            memset(lens, 0, sizeof(lens));
+            for (int i = 0; i < hclen; i++) lens[order[i]] = (unsigned char)getbits(s, 3);
+            Huff lh, lit, dist;
+            build(&lh, lens, 19);
+            int n = 0;
+            unsigned char all[320];
+            while (n < hlit + hdist) {
+                int sym = decode(s, &lh);
+                if (sym < 0 || s->error) return -1;
+                if (sym < 16) all[n++] = (unsigned char)sym;
+                else {
+                    int rep, val = 0;
+                    if (sym == 16) { if (!n) return -1; val = all[n - 1]; rep = 3 + (int)getbits(s, 2); }
+                    else if (sym == 17) rep = 3 + (int)getbits(s, 3);
+                    else rep = 11 + (int)getbits(s, 7);
+                    if (n + rep > hlit + hdist) return -1;
+                    while (rep--) all[n++] = (unsigned char)val;
+                }
+            }
+            build(&lit, all, hlit);
+            build(&dist, all + hlit, hdist);
+            if (codes(s, &lit, &dist) < 0) return -1;
+        } else return -1;
+    } while (!last);
+    return 0;
+}
+
+static unsigned char *inflate_most(const unsigned char *in, size_t len, size_t *out_len, size_t *used, size_t most, int strict) {
+    Inf s;
+    memset(&s, 0, sizeof(s));
+    s.in = in;
+    s.len = len;
+    s.most = most;
+    if (most && most < 65536) { s.out = malloc(most ? most : 1); s.ocap = s.out ? most : 0; }
+    if (inflate_run(&s) < 0 && (s.olen == 0 || strict)) { free(s.out); return 0; }
+    *out_len = s.olen;
+    if (used) *used = s.pos;
+    if (!s.out) s.out = malloc(1);
+    return s.out;
+}
+static unsigned char *inflate_raw(const unsigned char *in, size_t len, size_t *out_len, size_t *used) { return inflate_most(in, len, out_len, used, 0, 0); }
+
+static unsigned char *inflate_zlib(const unsigned char *in, size_t len, size_t *out_len) {
+    if (len < 2) return 0;
+    if ((in[0] & 15) != 8 || ((in[0] << 8) | in[1]) % 31) {
+        return inflate_raw(in, len, out_len, 0);        /* some servers send raw deflate as "deflate" */
+    }
+    return inflate_raw(in + 2, len - 2, out_len, 0);
+}
+
+static unsigned char *inflate_gzip(const unsigned char *in, size_t len, size_t *out_len) {
+    if (len < 18 || in[0] != 0x1F || in[1] != 0x8B || in[2] != 8) return 0;
+    int flags = in[3];
+    size_t p = 10;
+    if (flags & 4) { if (p + 2 > len) return 0; p += 2 + (in[p] | (in[p + 1] << 8)); }
+    if (flags & 8) { while (p < len && in[p]) p++; p++; }
+    if (flags & 16) { while (p < len && in[p]) p++; p++; }
+    if (flags & 2) p += 2;
+    if (p >= len) return 0;
+    return inflate_raw(in + p, len - p, out_len, 0);
+}
+
+/* ============================== the public part ============================== */
+unsigned char *c_inflate_raw(const unsigned char *in, size_t len, size_t *out_len) { return inflate_raw(in, len, out_len, 0); }
+unsigned char *c_inflate_most(const unsigned char *in, size_t len, size_t *out_len, size_t most) { return inflate_most(in, len, out_len, 0, most, 1); }
+unsigned char *c_inflate_zlib(const unsigned char *in, size_t len, size_t *out_len) { return inflate_zlib(in, len, out_len); }
+unsigned char *c_inflate_gzip(const unsigned char *in, size_t len, size_t *out_len) { return inflate_gzip(in, len, out_len); }

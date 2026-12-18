@@ -1,4 +1,4 @@
-/* Colibri SDK -- PDF, part 2: what a page draws.
+/* Colibri's file reader -- PDF, part 2: what a page draws.
 
    A page is a list of orders ("move here", "line to there", "fill", "this text in
    that font"), with their numbers in front of them. run() goes through them; the
@@ -364,7 +364,7 @@ static uint32_t *picture_read(CPdf *p, const Obj *o, const Obj *res, int gray, i
     cs = cs_o->t == O_NULL ? &cs_gray : cs_load(p, cs_o, res, 0);
     if (last && (!strcmp(last, "DCTDecode") || !strcmp(last, "DCT"))) {
         int jw, jh, a;
-        px = c_image_decode(d, len, &jw, &jh, &a);
+        px = picture_decode(d, len, &jw, &jh, &a);
         free(d);
         if (!px) { pdf_note(p, "A picture in this file is damaged."); return 0; }
         if ((cs->kind == CS_TINT || cs->kind == CS_INDEXED) && cs->n == 1) {

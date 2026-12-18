@@ -1,0 +1,56 @@
+# PlayBird (the game menu, Win+G) -- German texts (format: sdk/langtab.h). "PlayBird" is a name and stays.
+# CPU, RAM, FPS and TEMP on the tabs stay as they are (short, the same in German).
+
+# --- Widgets
+Game mode
+= Spielmodus
+Performance
+= Leistung
+Overlays
+= Overlays
+
+# --- Game mode
+the game
+= das Spiel
+On for %s
+= An für %s
+For %s
+= Für %s
+Open your game first
+= Öffne zuerst dein Spiel
+Every core but one for the game. Glass and power saving off, notifications wait until you stop playing.
+= Alle Kerne bis auf einen für das Spiel. Glas und Energiesparen aus, Mitteilungen warten, bis du aufhörst zu spielen.
+
+# --- Performance
+%d of %d cores working
+= %d von %d Kernen arbeiten
+%s of %s
+= %s von %s
+pictures a second
+= Bilder pro Sekunde
+game mode is off
+= Spielmodus ist aus
+processor
+= Prozessor
+not measured on this PC
+= auf diesem PC nicht gemessen
+
+# --- Overlays (the names come from the SDK: c_overlay_names)
+Pictures a second
+= Bilder pro Sekunde
+Processor
+= Prozessor
+Memory
+= Arbeitsspeicher
+Temperature
+= Temperatur
+Clock
+= Uhr
+Off
+= Aus
+Small
+= Klein
+Big
+= Groß
+Pin the Performance widget to keep it where it is.
+= Hefte „Leistung“ an, damit es dort bleibt.

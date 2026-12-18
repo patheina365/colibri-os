@@ -69,10 +69,16 @@ static void join(char *z, int max, const char *folder, const char *name) {
     else snprintf(z, max, "%s/%s", folder, name);
 }
 
-/* what the "Kind" column says */
+/* what the "Kind" column says (in the language now) */
 static const char *kind_of(const Entry *e) {
-    if (e->program || c_is_app_file(e->name)) return "App";
-    return e->folder ? "Folder" : e->shortcut ? "Shortcut" : c_file_type_name(e->name)->name;
+    if (e->program || c_is_app_file(e->name)) return c_tr("App");
+    return c_tr(e->folder ? "Folder" : e->shortcut ? "Shortcut" : c_file_type_name(e->name)->name);
+}
+
+/* a button as wide as its word in the language now (c_button writes it bold), at least min */
+static int button_w(const char *label, int min) {
+    int w = c_text_width(c_tr(label), C_FONT_BOLD) + 28;
+    return w > min ? w : min;
 }
 
 /* --- Load an app's icon at ICON x ICON (shared code in the SDK) ----------- */
@@ -132,7 +138,7 @@ static void go_to(const char *p, int remember) {
     {
         char t[64];
         const char *n = strrchr(cwd, '/');
-        snprintf(t, sizeof(t), "%s", n && n[1] ? n + 1 : "Whole PC");
+        snprintf(t, sizeof(t), "%s", n && n[1] ? n + 1 : "Whole PC");   /* (c_window_title translates it) */
         c_window_title(&win, t);
     }
 }
@@ -331,15 +337,15 @@ static void draw(void) {
         go_to(back_list[back_n], 0);
     }
     if (c_button(&win, &ui, lx + 50, (TOOLBAR - C_BUTTON_H) / 2, 34, C_BUTTON_H, "↑", 0) && !dialog) go_up();
-    if (c_toolbar_button(&win, &ui, &right, 80, "Delete", 0) && !dialog) {
+    if (c_toolbar_button(&win, &ui, &right, button_w("Delete", 80), "Delete", 0) && !dialog) {
         if (selected >= 0) dialog = 3; else show_message("Select something first");
     }
-    if (c_toolbar_button(&win, &ui, &right, 88, "+ Text", 0) && !dialog) { dialog = 2; strcpy(dialog_text, "Note.txt"); ui.focus = 1; ui.clicked = 0; }   /* (that click is not "outside the field") */
-    if (c_toolbar_button(&win, &ui, &right, 96, "+ Folder", 0) && !dialog) { dialog = 1; strcpy(dialog_text, "New Folder"); ui.focus = 1; ui.clicked = 0; }
+    if (c_toolbar_button(&win, &ui, &right, button_w("+ Text", 88), "+ Text", 0) && !dialog) { dialog = 2; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("Note.txt")); ui.focus = 1; ui.clicked = 0; }   /* (that click is not "outside the field") */
+    if (c_toolbar_button(&win, &ui, &right, button_w("+ Folder", 96), "+ Folder", 0) && !dialog) { dialog = 1; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("New Folder")); ui.focus = 1; ui.clicked = 0; }
     {
         const char *name = strrchr(cwd, '/');
-        name = !strcmp(cwd, "/") ? "Whole PC" : name ? name + 1 : cwd;
-        for (i = 0; i < PLACES; i++) if (!strcmp(cwd, places[i].path)) name = places[i].name;
+        name = !strcmp(cwd, "/") ? c_tr("Whole PC") : name ? name + 1 : cwd;
+        for (i = 0; i < PLACES; i++) if (!strcmp(cwd, places[i].path)) name = c_tr(places[i].name);
         c_clip(&win, lx + 96, 0, right - lx - 100, TOOLBAR);
         c_text(&win, lx + 96, (TOOLBAR - c_font_height(C_FONT_LARGE)) / 2, name, C_FONT_LARGE, c_theme.text);
         c_clip(&win, 0, 0, 0, 0);
@@ -348,9 +354,9 @@ static void draw(void) {
     /* Column headers */
     y = TOOLBAR;
     c_fill(&win, lx, y + HEADER - 1, lw, 1, c_theme.line);
-    c_text(&win, lx + 52, y + 6, "Name", C_FONT_NORMAL, c_theme.text_dim);
-    if (lw > 460) c_text(&win, win.w - 230, y + 6, "Kind", C_FONT_NORMAL, c_theme.text_dim);
-    c_text(&win, win.w - 100, y + 6, "Size", C_FONT_NORMAL, c_theme.text_dim);
+    c_text(&win, lx + 52, y + 6, c_tr("Name"), C_FONT_NORMAL, c_theme.text_dim);
+    if (lw > 460) c_text(&win, win.w - 230, y + 6, c_tr("Kind"), C_FONT_NORMAL, c_theme.text_dim);
+    c_text(&win, win.w - 100, y + 6, c_tr("Size"), C_FONT_NORMAL, c_theme.text_dim);
 
     /* List */
     {
@@ -378,7 +384,11 @@ static void draw(void) {
             c_shown_name(e->name, t, sizeof(t));
             c_text(&win, lx + 52, ry + 8, t, C_FONT_NORMAL, tc);
             c_clip(&win, lx, TOOLBAR + HEADER, lw, list_h());
-            if (lw > 460) c_text(&win, win.w - 230, ry + 8, kind_of(e), C_FONT_NORMAL, dc);
+            if (lw > 460) {                                 /* (a long kind stops before the size) */
+                c_clip(&win, win.w - 230, TOOLBAR + HEADER, 122, list_h());
+                c_text(&win, win.w - 230, ry + 8, kind_of(e), C_FONT_NORMAL, dc);
+                c_clip(&win, lx, TOOLBAR + HEADER, lw, list_h());
+            }
             if (e->folder) strcpy(t, "–"); else c_size_text(t, sizeof(t), (unsigned long long)e->size);
             c_text(&win, win.w - 100, ry + 8, t, C_FONT_NORMAL, dc);
         }
@@ -395,7 +405,7 @@ static void draw(void) {
         }
     }
     if (count == 0) {
-        const char *empty = "This folder is empty";
+        const char *empty = c_tr("This folder is empty");
         c_text(&win, lx + (lw - c_text_width(empty, C_FONT_NORMAL)) / 2, TOOLBAR + HEADER + 60, empty, C_FONT_NORMAL, c_theme.text_dim);
     }
     c_clip(&win, 0, 0, 0, 0);
@@ -415,7 +425,7 @@ static void draw(void) {
         int sys, a, go = 0;
         join(del_path, sizeof(del_path), cwd, list[selected].name);
         sys = c_is_system_path(del_path);
-        snprintf(t, sizeof(t), "Delete \xE2\x80\x9C%s\xE2\x80\x9D?", list[selected].name);
+        snprintf(t, sizeof(t), c_tr("Delete \xE2\x80\x9C%s\xE2\x80\x9D?"), list[selected].name);
         if (dialog == 3) {
             a = c_ask(&win, &ui, t, sys ? (!strncmp(del_path, "/apps/", 6) ? "This is a Colibri app -- are you really sure?"
                                                                          : "This is part of Colibri -- are you really sure?")
@@ -482,8 +492,8 @@ static void draw(void) {
     } else {
         const char *items[] = {"New Folder", "New Text File"};
         switch (c_menu(&win, &ui, &menu, items, 2)) {
-        case 0: dialog = 1; strcpy(dialog_text, "New Folder"); ui.focus = 1; break;
-        case 1: dialog = 2; strcpy(dialog_text, "Note.txt"); ui.focus = 1; break;
+        case 0: dialog = 1; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("New Folder")); ui.focus = 1; break;
+        case 1: dialog = 2; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("Note.txt")); ui.focus = 1; break;
         }
     }
 }
@@ -522,8 +532,8 @@ static const CMenuItem menu_items[] = {
 static void menu_chosen(int id) {
     if (dialog) return;
     switch (id) {
-    case 1: dialog = 1; strcpy(dialog_text, "New Folder"); ui.focus = 1; break;
-    case 2: dialog = 2; strcpy(dialog_text, "Note.txt"); ui.focus = 1; break;
+    case 1: dialog = 1; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("New Folder")); ui.focus = 1; break;
+    case 2: dialog = 2; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("Note.txt")); ui.focus = 1; break;
     case 3: if (selected >= 0) open_entry(selected); else show_message("Select something first"); break;
     case 4: if (selected >= 0) dialog = 3; else show_message("Select something first"); break;
     case 5: go_up(); break;

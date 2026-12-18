@@ -1,4 +1,4 @@
-/* Colibri SDK -- PDF, part 1: the file.
+/* Colibri's file reader -- PDF, part 1: the file.
 
    A PDF is a heap of numbered objects (numbers, names, lists, dictionaries,
    streams of packed bytes) and a table at its end that says where each one is.

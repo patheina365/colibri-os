@@ -14,6 +14,32 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.6.1.0 — 18.12.2026
+
+Neue Einstellungen, neue Symbole, und das System ist auf Deutsch.
+
+- **Einstellungen neu:** Jede Seite scrollt, wenn sie länger als das Fenster ist.
+  - **Netzwerk:** Die WLAN-Netze in der Nähe stehen direkt in der Liste, ein
+    Klick verbindet (mit Passwort-Fenster). Neu ist **Verbindung testen**: wie
+    schnell Router und Internet antworten, wie viel verloren geht, ob Namen
+    gefunden werden, und am Ende ein Satz, was los ist.
+  - **Sprache & Region** (neu): Sprache, Zeitzone über eine Stadtsuche, Datum
+    und Uhrzeit.
+  - **Tastatur:** Layout Deutsch oder US, gilt sofort für jede Tastatur.
+  - **Darstellung:** Akzentfarben zum Anklicken.
+  - **Allgemein:** Speicherplatz mit Balken. **Apps:** Version und Größe.
+- **Neue Befehle:** `nettest`, `timezone`, `keyboard`, `apps`. Sie können
+  dasselbe wie die Einstellungen.
+- **Neue Symbole:** weich gezeichnet und in jeder Größe scharf, in fünf
+  Varianten (Kachel, Kreis, getönt, zweifarbig, schlicht).
+- **Apps wählen ihr Aussehen:** den Einstellungen folgen, immer hell, immer
+  dunkel oder ohne Glas, auch nur für einen Teil des Fensters.
+- **Deutsch:** Schreibtisch, Leisten, Dock, Dateien, Texteditor, Rechner,
+  Einstellungen und mehr sind übersetzt.
+- **Datei-Leser:** Ein Programm des Systems liest Dateien für alle Apps
+  (`open --text datei` im Terminal). **CountBird 2.3** öffnet damit auch
+  Excel-Dateien.
+
 ## 0.6.0.0 — 18.12.2026
 
 Große Änderung: Vorschau, Deutsch, und alle Befehle gehen auch über SSH.

@@ -529,3 +529,135 @@ G-code (3D printer)
 = G-Code (3D-Drucker)
 Empty file
 = Leere Datei
+
+# --- The connection test (sdk/lib/nettest.c: Settings, "nettest") and the keyboard layouts (sdk/lib/region.c)
+Not connected to a network.
+= Nicht mit einem Netzwerk verbunden.
+Testing ...
+= Teste …
+The router does not answer. Is the Wi-Fi signal too weak?
+= Der Router antwortet nicht. Ist das WLAN-Signal zu schwach?
+The router answers, but the internet does not. The problem is the router or the line behind it.
+= Der Router antwortet, das Internet aber nicht. Das Problem liegt am Router oder an der Leitung dahinter.
+The internet answers, but names (like example.com) are not found. Check the DNS server.
+= Das Internet antwortet, aber Namen (wie example.com) werden nicht gefunden. Prüf den DNS-Server.
+The connection to the router is unsteady. Move closer to it, or use a cable.
+= Die Verbindung zum Router wackelt. Geh näher ran oder nimm ein Kabel.
+The internet is slow or unsteady right now. The way to the router is fine.
+= Das Internet ist gerade langsam oder wackelig. Der Weg zum Router ist in Ordnung.
+Everything is fine.
+= Alles in Ordnung.
+German (QWERTZ)
+= Deutsch (QWERTZ)
+English, US (QWERTY)
+= Englisch, US (QWERTY)
+
+# --- Cities and countries for the time zone (sdk/lib/region.c: Setup, Settings, "timezone"); only those that differ in German
+Munich
+= München
+Cologne
+= Köln
+Germany
+= Deutschland
+Vienna
+= Wien
+Austria
+= Österreich
+Zurich
+= Zürich
+Switzerland
+= Schweiz
+France
+= Frankreich
+Netherlands
+= Niederlande
+Brussels
+= Brüssel
+Belgium
+= Belgien
+Copenhagen
+= Kopenhagen
+Denmark
+= Dänemark
+Sweden
+= Schweden
+Norway
+= Norwegen
+Warsaw
+= Warschau
+Poland
+= Polen
+Prague
+= Prag
+Czechia
+= Tschechien
+Hungary
+= Ungarn
+Rome
+= Rom
+Italy
+= Italien
+Spain
+= Spanien
+United Kingdom
+= Vereinigtes Königreich
+Ireland
+= Irland
+Lisbon
+= Lissabon
+Athens
+= Athen
+Greece
+= Griechenland
+Finland
+= Finnland
+Kyiv
+= Kiew
+Bucharest
+= Bukarest
+Romania
+= Rumänien
+Turkey
+= Türkei
+Moscow
+= Moskau
+Russia
+= Russland
+South Africa
+= Südafrika
+Kenya
+= Kenia
+United Arab Emirates
+= Vereinigte Arabische Emirate
+Delhi
+= Delhi
+India
+= Indien
+Indonesia
+= Indonesien
+Singapore
+= Singapur
+Beijing
+= Peking
+Hong Kong
+= Hongkong
+Australia
+= Australien
+Seoul
+= Seoul
+South Korea
+= Südkorea
+Canada
+= Kanada
+Mexico City
+= Mexiko-Stadt
+Mexico
+= Mexiko
+Sao Paulo
+= São Paulo
+Brazil
+= Brasilien
+Argentina
+= Argentinien
+Iceland
+= Island

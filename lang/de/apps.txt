@@ -1,6 +1,6 @@
 # Colibri OS -- German names of the system's apps (c_app_title: the dock, the start menu, window titles).
-# Names of brands stay as they are (Birdwatcher, PageBird ...). An app package can bring its own
-# name in its lang/de.txt.
+# Names of brands stay as they are (Birdwatcher ...). An app package brings its own name in its
+# lang/de.txt (the package's session translates it).
 
 Files
 = Dateien
@@ -12,10 +12,6 @@ Preview
 = Vorschau
 Settings
 = Einstellungen
-Crash Test
-= Crashtest
-Test Virus
-= Testvirus
 Capture
 = Aufnahme
 Desktop

@@ -269,40 +269,61 @@ int c_scale(void) {
     return scale;
 }
 
-void c_theme_load(void) {
+/* The colours for dark or light, with or without glass (glass only shows in a see-through window) */
+void c_theme_make(CTheme *t, int dark, int glass) {
     uint32_t a = (uint32_t)c_setting(SET_ACCENT);
-    c_theme.glass = c_setting(SET_GLASS);
-    c_theme.dark = c_setting(SET_DARK);
-    c_theme.accent = 0xFF000000u | a;
-    c_theme.accent_text = C_RGB(255, 255, 255);
-    if (c_theme.dark) {
-        c_theme.background = transparent ? C_RGBA(30, 32, 40, c_theme.glass ? 0 : 255) : C_RGB(30, 32, 40);
-        c_theme.surface = transparent && c_theme.glass ? C_RGBA(255, 255, 255, 22) : C_RGB(44, 47, 56);
-        c_theme.surface2 = transparent && c_theme.glass ? C_RGBA(255, 255, 255, 38) : C_RGB(58, 62, 72);
-        c_theme.text = C_RGB(242, 244, 248);
-        c_theme.text_dim = C_RGB(160, 166, 180);
-        c_theme.line = C_RGBA(255, 255, 255, 30);
+    int see = transparent && glass;
+    t->glass = glass;
+    t->dark = dark;
+    t->accent = 0xFF000000u | a;
+    t->accent_text = C_RGB(255, 255, 255);
+    if (dark) {
+        t->background = transparent ? C_RGBA(30, 32, 40, glass ? 0 : 255) : C_RGB(30, 32, 40);
+        t->surface = see ? C_RGBA(255, 255, 255, 22) : C_RGB(44, 47, 56);
+        t->surface2 = see ? C_RGBA(255, 255, 255, 38) : C_RGB(58, 62, 72);
+        t->text = C_RGB(242, 244, 248);
+        t->text_dim = C_RGB(160, 166, 180);
+        t->line = C_RGBA(255, 255, 255, 30);
     } else {
-        c_theme.background = transparent ? C_RGBA(250, 250, 252, c_theme.glass ? 0 : 255) : C_RGB(250, 250, 252);
-        c_theme.surface = transparent && c_theme.glass ? C_RGBA(255, 255, 255, 120) : C_RGB(240, 241, 245);
-        c_theme.surface2 = transparent && c_theme.glass ? C_RGBA(255, 255, 255, 170) : C_RGB(228, 230, 236);
-        c_theme.text = C_RGB(24, 26, 32);
-        c_theme.text_dim = C_RGB(100, 106, 120);
-        c_theme.line = C_RGBA(0, 0, 0, 26);
+        t->background = transparent ? C_RGBA(250, 250, 252, glass ? 0 : 255) : C_RGB(250, 250, 252);
+        t->surface = see ? C_RGBA(255, 255, 255, 120) : C_RGB(240, 241, 245);
+        t->surface2 = see ? C_RGBA(255, 255, 255, 170) : C_RGB(228, 230, 236);
+        t->text = C_RGB(24, 26, 32);
+        t->text_dim = C_RGB(100, 106, 120);
+        t->line = C_RGBA(0, 0, 0, 26);
     }
+    t->system_dark = c_setting(SET_DARK);
+    t->system_glass = c_setting(SET_GLASS);
+}
+
+/* What the app wants (c_look): follow the settings, or always light / dark, glass off */
+static int look_dark = C_LOOK_SYSTEM, look_glass = C_LOOK_SYSTEM;
+void c_look(int dark, int glass) {
+    look_dark = dark;
+    look_glass = glass;
+    c_theme_load();
+}
+void c_theme_load(void) {
+    int dark = c_setting(SET_DARK), glass = c_setting(SET_GLASS);
+    if (look_dark == C_LOOK_LIGHT) dark = 0;
+    if (look_dark == C_LOOK_DARK) dark = 1;
+    if (look_glass == C_LOOK_OFF) glass = 0;
+    c_theme_make(&c_theme, dark, glass);
 }
 
 /* --- Windows ------------------------------------------------------------- */
 int c_window_fullscreen(CWindow *win, int on) { return (int)c_syscall(SYS_WINDOW_ACTION, win->id, on ? WA_FULLSCREEN : WA_WINDOWED, 0, 0, 0); }
 /* The last title (English) of each window: when the language changes, c_event sends them again */
 #define TITLES_KEPT 8
-static struct { int id; char text[160]; } titles[TITLES_KEPT];
-static void title_keep(int id, const char *t) {
+static struct { int id, as_is; char text[160]; } titles[TITLES_KEPT];      /* as_is: a document's name, not translated */
+static void title_keep(int id, const char *t, int as_is) {
     int k = 0;
     for (int i = 0; i < TITLES_KEPT; i++) if (titles[i].id == id + 1 || !titles[i].id) { k = i; if (titles[i].id) break; }
     titles[k].id = id + 1;
+    titles[k].as_is = as_is;
     snprintf(titles[k].text, sizeof(titles[k].text), "%s", t);
 }
+static void title_send(int id, const char *t, int as_is) { c_syscall(SYS_WINDOW_TITLE, id, (long)(as_is ? t : c_tr(t)), 0, 0, 0); }
 int c_window_open(CWindow *win, int w, int h, const char *title, int flags) {
     uint64_t buffer = 0;
     long id;
@@ -321,7 +342,7 @@ int c_window_open(CWindow *win, int w, int h, const char *title, int flags) {
     id = c_syscall(SYS_WINDOW_NEW, w | flags, h, (long)(title ? c_tr(title) : title), (long)&buffer, 0);
     if (id < 0) return (int)id;
     win->id = (int)id;
-    if (title) title_keep(win->id, title);
+    if (title) title_keep(win->id, title, 0);
     win->w = w;
     win->h = h;
     win->scale = c_scale();
@@ -342,8 +363,8 @@ void c_window_title_color(CWindow *win, CColor color) {
 }
 void c_window_min_size(CWindow *win, int w, int h) { c_syscall(SYS_WINDOW_MIN_SIZE, win->id, w, h, 0, 0); }
 void c_window_title(CWindow *win, const char *t) {
-    title_keep(win->id, t);
-    c_syscall(SYS_WINDOW_TITLE, win->id, (long)c_tr(t), 0, 0, 0);
+    title_keep(win->id, t, 0);
+    title_send(win->id, t, 0);
 }
 int c_window_resize(CWindow *win, int w, int h) {
     uint64_t buffer = 0;
@@ -363,8 +384,8 @@ int c_window_resize(CWindow *win, int w, int h) {
 }
 int c_sudo(const char *pw, const char *new_pw) { return (int)c_syscall(SYS_SUDO, (long)pw, (long)new_pw, 0, 0, 0); }
 const char *c_sudo_text(int r) {
-    return r >= 0 ? "" : r == -C_EAGAIN ? "Too soon after a wrong password -- wait a moment."      /* 2 seconds; minutes after several */
-                       : r == -C_EACCES ? "Locked -- use the emergency console (hold F8)." : "Wrong password.";
+    return r >= 0 ? "" : c_tr(r == -C_EAGAIN ? "Too soon after a wrong password -- wait a moment."      /* 2 seconds; minutes after several */
+                              : r == -C_EACCES ? "Locked -- use the emergency console (hold F8)." : "Wrong password.");
 }
 int c_users(CUser *list, int max) { return (int)c_syscall(SYS_USERS, (long)list, max, 0, 0, 0); }
 int c_user_add(const char *name, const char *pw, unsigned rights) { return (int)c_syscall(SYS_USER_ADD, (long)name, (long)pw, rights, 0, 0); }
@@ -477,7 +498,7 @@ int c_event(CEvent *e, int timeout_ms) {
         if (c_language_check()) {                       /* another language: menus and titles in it */
             if (menu_win >= 0) menu_send();
             for (int i = 0; i < TITLES_KEPT; i++)
-                if (titles[i].id) c_syscall(SYS_WINDOW_TITLE, titles[i].id - 1, (long)c_tr(titles[i].text), 0, 0, 0);
+                if (titles[i].id && !titles[i].as_is) title_send(titles[i].id - 1, titles[i].text, 0);
         }
     }
     return r;
@@ -795,7 +816,7 @@ int c_ask_sudo(CWindow *win, CUi *ui, const char *title, const char *text) {
     if (ok) {
         int r = !first ? c_sudo(pw, 0) : strlen(pw) >= 4 ? c_sudo(0, pw) : -2;
         if (r == 0) a = 1;
-        else { a = 0; snprintf(note, sizeof(note), "%s", c_tr(r == -2 ? "At least 4 characters, please." : c_sudo_text(r))); }
+        else { a = 0; snprintf(note, sizeof(note), "%s", r == -2 ? c_tr("At least 4 characters, please.") : c_sudo_text(r)); }
         memset(pw, 0, sizeof(pw));
     }
     if (a) { memset(pw, 0, sizeof(pw)); open_ = 0; ui->focus = 0; }
@@ -816,7 +837,8 @@ void c_window_document(CWindow *win, const char *path, const char *untitled, int
     if (win->id == last_id && !strcmp(t, last)) return;
     last_id = win->id;
     snprintf(last, sizeof(last), "%s", t);
-    c_window_title(win, t);
+    title_keep(win->id, t, 1);                          /* a file's name: never translated ("Untitled" follows at the next call) */
+    title_send(win->id, t, 1);
 }
 
 /* --- The search strip ---------------------------------------------------------------------------- */
@@ -1462,86 +1484,6 @@ void c_draw_battery(CWindow *win, int x, int y, int w, int h, const CBattery *b,
             for (int i = 0; i < 6; i++) { p[2 * i] = cx + f[2 * i] * g * (k ? 1.15f : 1); p[2 * i + 1] = cy + f[2 * i + 1] * g; }
             c_office_polygon(win, p, &n, 1, k ? (dark_rim ? C_RGB(30, 32, 40) : C_RGB(250, 250, 252)) : on, 0);
         }
-    }
-}
-
-void c_draw_symbol(CWindow *win, int x, int y, int s, int sym, CColor color) {
-    CColor w = C_RGB(255, 255, 255);
-    int c = s / 2;
-    c_round_rect(win, x, y, s, s, s / 4 + 1, color);
-    switch (sym) {
-    case C_SYM_INFO:
-        c_circle(win, x + c, y + s * 3 / 10, s / 10 + 1, w);
-        c_round_rect(win, x + c - s / 10, y + s * 9 / 20, s / 5, s * 2 / 5, s / 10, w);
-        break;
-    case C_SYM_APPEARANCE:                       /* half light, half dark circle */
-        c_circle(win, x + c, y + c, s * 3 / 10, w);
-        c_clip(win, x + c, y, c, s);
-        c_circle(win, x + c, y + c, s * 3 / 10 - 2, color);
-        c_clip(win, 0, 0, 0, 0);
-        break;
-    case C_SYM_APPS: {                           /* 2 x 2 tiles, exactly in the middle */
-        int t = s / 4, gap = s / 10 > 2 ? s / 10 : 2, o = (s - 2 * t - gap) / 2;
-        for (int j = 0; j < 2; j++)
-            for (int i = 0; i < 2; i++)
-                c_round_rect(win, x + o + i * (t + gap), y + o + j * (t + gap), t, t, 2, w);
-        break;
-    }
-    case C_SYM_KEYBOARD: {                       /* keyboard with 3 keys and a space bar, centred */
-        int kw = s * 2 / 3, kh = s * 2 / 5, kx, ky;
-        kw -= (s - kw) & 1;                      /* same room left and right */
-        kh -= (s - kh) & 1;
-        kx = x + (s - kw) / 2;
-        ky = y + (s - kh) / 2;
-        c_round_rect(win, kx, ky, kw, kh, 2, w);
-        for (int i = 0; i < 3; i++) c_fill(win, kx + 3 + i * (kw - 8) / 2, ky + 3, 2, 2, color);
-        c_fill(win, kx + kw / 4, ky + kh - 5, kw - 2 * (kw / 4), 2, color);
-        break;
-    }
-    case C_SYM_FOLDER:
-        c_round_rect(win, x + s / 5, y + s * 3 / 10, s / 4, s / 6, 2, w);
-        c_round_rect(win, x + s / 5, y + s * 2 / 5, s * 3 / 5, s * 2 / 5, 2, w);
-        break;
-    case C_SYM_DESKTOP: case C_SYM_COMPUTER:
-        c_round_rect(win, x + s / 6, y + s / 4, s * 2 / 3, s * 2 / 5, 2, w);
-        c_fill(win, x + c - 1, y + s * 13 / 20, 2, s / 8, w);
-        c_fill(win, x + c - s / 6, y + s * 3 / 4, s / 3, 2, w);
-        if (sym == C_SYM_DESKTOP) c_round_rect(win, x + s / 6 + 3, y + s / 4 + 3, s / 5, s / 6, 1, color);
-        break;
-    case C_SYM_DOCUMENTS:
-        c_round_rect(win, x + s * 3 / 10, y + s / 5, s * 2 / 5, s * 3 / 5, 2, w);
-        for (int i = 0; i < 3; i++) c_fill(win, x + s * 3 / 10 + 3, y + s / 5 + 4 + i * 4, s * 2 / 5 - 6, 1, color);
-        break;
-    case C_SYM_USERS:                            /* a person: head and shoulders */
-        c_circle(win, x + c, y + s * 3 / 10 + 1, s / 6, w);
-        c_round_rect(win, x + s / 4, y + s * 11 / 20, s / 2, s * 3 / 10, s / 6, w);
-        break;
-    case C_SYM_NETWORK:
-        c_draw_wifi(win, x + s / 8, y + s / 8 + 1, s - s / 4, 3, w, w);
-        break;
-    case C_SYM_DOWNLOADS: {                      /* arrow down into a tray */
-        int cx = x + s / 2, top = y + s / 5, head = s * 3 / 10, stem = s / 12 > 1 ? s / 12 : 1;
-        c_fill(win, cx - stem / 2 - (stem & 1 ? 0 : 1) / 2, top, stem + 1, s * 2 / 5, w);
-        for (int i = 0; i < head / 2 + 1; i++)       /* the arrow head, getting narrower */
-            c_fill(win, cx - (head / 2 - i), top + s * 2 / 5 - head / 4 + i, (head / 2 - i) * 2 + 1, 1, w);
-        c_fill(win, x + s / 4, y + s * 3 / 4, s / 2 + 1, stem + 1, w);              /* tray */
-        c_fill(win, x + s / 4, y + s * 3 / 4 - s / 8, stem + 1, s / 8, w);
-        c_fill(win, x + s * 3 / 4 - stem, y + s * 3 / 4 - s / 8, stem + 1, s / 8, w);
-        break;
-    }
-    case C_SYM_FONTS:                            /* "Aa" */
-        c_text(win, x + (s - c_text_width("Aa", C_FONT_BOLD)) / 2, y + (s - c_font_height(C_FONT_BOLD)) / 2 - 1,
-               "Aa", C_FONT_BOLD, w);
-        break;
-    case C_SYM_SYSTEM:                           /* chip */
-        c_round_rect(win, x + s * 3 / 10, y + s * 3 / 10, s * 2 / 5, s * 2 / 5, 2, w);
-        for (int i = 0; i < 3; i++) {
-            int o = s * 3 / 10 + 2 + i * (s * 2 / 5 - 4) / 2;
-            c_fill(win, x + o, y + s / 5, 1, s * 3 / 5, w);
-            c_fill(win, x + s / 5, y + o, s * 3 / 5, 1, w);
-        }
-        c_round_rect(win, x + s * 3 / 10 + 2, y + s * 3 / 10 + 2, s * 2 / 5 - 4, s * 2 / 5 - 4, 1, color);
-        break;
     }
 }
 

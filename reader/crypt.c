@@ -1,4 +1,4 @@
-/* Colibri SDK -- MD5, RC4, SHA-2 and AES, as the PDF format uses them (pdf.c). Many PDF files
+/* Colibri's file reader -- MD5, RC4, SHA-2 and AES, as the PDF format uses them (pdf.c). Many PDF files
    are encrypted with an empty password (one may read, but not print ...): they need this to
    be read at all. */
 #include <string.h>

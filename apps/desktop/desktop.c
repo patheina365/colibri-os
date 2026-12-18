@@ -386,7 +386,7 @@ static void create(int folder) {
     char name[128], p[300];
     FILE *f;
     int i;
-    free_name(name, sizeof(name), folder ? "New Folder" : "New Text File", folder ? "" : ".txt");
+    free_name(name, sizeof(name), c_tr(folder ? "New Folder" : "New Text File"), folder ? "" : ".txt");   /* (in the language now, like on the Mac) */
     snprintf(p, sizeof(p), DESKTOP_DIR "/%s", name);
     if (folder ? mkdir(p, 0755) < 0 : !(f = fopen(p, "w"))) { c_notify("Could not make it here"); return; }
     if (!folder) fclose(f);
@@ -435,7 +435,7 @@ static int draw_delete(void) {                       /* 1 = answered: the card g
     int a;
     if (deleting < 0 || deleting >= count) { deleting = -1; return 1; }
     c_shown_name(items[deleting].name, shown, sizeof(shown));
-    snprintf(t, sizeof(t), "Delete “%s”?", shown);
+    snprintf(t, sizeof(t), c_tr("Delete “%s”?"), shown);
     a = c_ask(&win, &ui, t, items[deleting].shortcut ? "Only the shortcut goes, the app stays." : items[deleting].is_dir ? "Deletes the folder and everything in it." : "This cannot be undone.", "Delete", 0);
     if (a == 3) { deleting = -1; return 1; }
     if (a == 1 || ui.key == K_ENTER) {

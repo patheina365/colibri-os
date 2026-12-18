@@ -40,29 +40,7 @@ static int has_password;                /* the PC has a password already (stick 
 
 /* where you are: one city says everything else (time zone, summer time rule:
    1 = Europe, 2 = USA/Canada, 0 = none) */
-static const struct { const char *city, *country; int minutes, dst; } cities[] = {
-    {"Berlin", "Germany", 60, 1}, {"Hamburg", "Germany", 60, 1}, {"Munich", "Germany", 60, 1},
-    {"Cologne", "Germany", 60, 1}, {"Frankfurt", "Germany", 60, 1}, {"Stuttgart", "Germany", 60, 1},
-    {"Vienna", "Austria", 60, 1}, {"Zurich", "Switzerland", 60, 1}, {"Bern", "Switzerland", 60, 1},
-    {"Paris", "France", 60, 1}, {"Amsterdam", "Netherlands", 60, 1}, {"Brussels", "Belgium", 60, 1},
-    {"Luxembourg", "Luxembourg", 60, 1}, {"Copenhagen", "Denmark", 60, 1}, {"Stockholm", "Sweden", 60, 1},
-    {"Oslo", "Norway", 60, 1}, {"Warsaw", "Poland", 60, 1}, {"Prague", "Czechia", 60, 1},
-    {"Budapest", "Hungary", 60, 1}, {"Rome", "Italy", 60, 1}, {"Madrid", "Spain", 60, 1},
-    {"London", "United Kingdom", 0, 1}, {"Dublin", "Ireland", 0, 1}, {"Lisbon", "Portugal", 0, 1},
-    {"Athens", "Greece", 120, 1}, {"Helsinki", "Finland", 120, 1}, {"Kyiv", "Ukraine", 120, 1},
-    {"Bucharest", "Romania", 120, 1}, {"Istanbul", "Turkey", 180, 0}, {"Moscow", "Russia", 180, 0},
-    {"Johannesburg", "South Africa", 120, 0}, {"Nairobi", "Kenya", 180, 0}, {"Lagos", "Nigeria", 60, 0},
-    {"Dubai", "United Arab Emirates", 240, 0}, {"Karachi", "Pakistan", 300, 0}, {"Delhi", "India", 330, 0},
-    {"Mumbai", "India", 330, 0}, {"Bangkok", "Thailand", 420, 0}, {"Jakarta", "Indonesia", 420, 0},
-    {"Singapore", "Singapore", 480, 0}, {"Beijing", "China", 480, 0}, {"Hong Kong", "China", 480, 0},
-    {"Perth", "Australia", 480, 0}, {"Tokyo", "Japan", 540, 0}, {"Seoul", "South Korea", 540, 0},
-    {"Brisbane", "Australia", 600, 0}, {"New York", "USA", -300, 2}, {"Washington", "USA", -300, 2},
-    {"Toronto", "Canada", -300, 2}, {"Chicago", "USA", -360, 2}, {"Dallas", "USA", -360, 2},
-    {"Denver", "USA", -420, 2}, {"Los Angeles", "USA", -480, 2}, {"San Francisco", "USA", -480, 2},
-    {"Vancouver", "Canada", -480, 2}, {"Mexico City", "Mexico", -360, 0}, {"Sao Paulo", "Brazil", -180, 0},
-    {"Buenos Aires", "Argentina", -180, 0}, {"Reykjavik", "Iceland", 0, 0},
-};
-#define CITIES ((int)(sizeof(cities) / sizeof(cities[0])))
+/* the cities to choose from: the SDK's list (sdk/lib/region.c, c_city), Settings and "timezone" have the same */
 static int city, city_scroll, city_seen = -1;   /* city_seen: the list follows the pick only when it changes */
 static char city_find[32];
 
@@ -109,38 +87,6 @@ static int side_button(const char *label, int right_of_main) {      /* left of t
 }
 
 /* --- time ----------------------------------------------------------------------------- */
-static long long days_from_civil(int y, int m, int d) {           /* days since 1970-01-01 (libc's mktime) */
-    struct tm t = {0};
-    t.tm_year = y - 1900; t.tm_mon = m - 1; t.tm_mday = d;
-    return mktime(&t) / 86400;
-}
-static int last_sunday(int y, int m) {                              /* day of the last Sunday of that month */
-    int days = m == 3 || m == 10 ? 31 : 30, d;
-    long long wd = (days_from_civil(y, m, days) + 4) % 7;           /* 0 = Sunday */
-    d = days - (int)wd;
-    return d;
-}
-static int nth_sunday(int y, int m, int n) {
-    long long wd = (days_from_civil(y, m, 1) + 4) % 7;
-    return 1 + (int)((7 - wd) % 7) + 7 * (n - 1);
-}
-/* minutes ahead of UTC in that city right now (with summer time) */
-static int city_offset(int c, long long utc) {
-    int off = cities[c].minutes;
-    struct tm *t;
-    time_t tt = (time_t)utc;
-    t = gmtime(&tt);
-    int y = t->tm_year + 1900;
-    if (cities[c].dst == 1) {
-        long long a = days_from_civil(y, 3, last_sunday(y, 3)) * 86400 + 3600, b = days_from_civil(y, 10, last_sunday(y, 10)) * 86400 + 3600;
-        if (utc >= a && utc < b) off += 60;
-    } else if (cities[c].dst == 2) {
-        long long local = utc + off * 60;
-        long long a = days_from_civil(y, 3, nth_sunday(y, 3, 2)) * 86400 + 7200, b = days_from_civil(y, 11, nth_sunday(y, 11, 1)) * 86400 + 3600;
-        if (local >= a && local < b) off += 60;
-    }
-    return off;
-}
 static long long raw_now(void) { return raw_at_start + (long long)((c_millis() - raw_ms) / 1000); }
 static long long utc_now(void) { return raw_now() + fix; }
 
@@ -192,7 +138,7 @@ static int internet_time(long long *utc) {
             if (*q == ':') q++;
             ss = (int)strtol(q, (char **)&q, 10);
             if (mon && year > 2020 && day >= 1 && day <= 31) {
-                *utc = days_from_civil(year, mon, day) * 86400 + hh * 3600 + mm * 60 + ss;
+                *utc = c_days(year, mon, day) * 86400 + hh * 3600 + mm * 60 + ss;
                 fprintf(stderr, "time: from %s\n", hosts[h]);
                 return 1;
             }
@@ -205,7 +151,7 @@ static int internet_time(long long *utc) {
 static void clock_text(char *out, int max, long long utc_s, int c, int with_date) {
     static const char *days[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
     static const char *months[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
-    time_t t = (time_t)(utc_s + city_offset(c, utc_s) * 60);
+    time_t t = (time_t)(utc_s + c_city_offset(c, utc_s) * 60);
     struct tm *tm = gmtime(&t);
     if (with_date) snprintf(out, max, c_tr("%s, %d %s %d"), c_tr(days[tm->tm_wday]), tm->tm_mday, c_tr(months[tm->tm_mon]), tm->tm_year + 1900);
     else snprintf(out, max, "%d:%02d", tm->tm_hour, tm->tm_min);
@@ -306,7 +252,7 @@ static int account_ok(int without_password) {
         if (r == 0) r = c_sudo(pw, 0);
     }
     if (r != 0) {
-        snprintf(msg, sizeof(msg), "%s", c_tr(c_sudo_text(r < 0 ? r : -C_EPERM)));
+        snprintf(msg, sizeof(msg), "%s", c_sudo_text(r < 0 ? r : -C_EPERM));
         if (r != -C_EAGAIN) { pw[0] = 0; ui.focus = 2; }     /* (too soon: keep what was typed) */
         return 0;
     }
@@ -365,8 +311,8 @@ static int contains(const char *t, const char *f) {
 }
 static int city_matches(int c) {                                /* the city or the country contains it, in English or as shown */
     const char *f = city_find;
-    return !*f || contains(cities[c].city, f) || contains(cities[c].country, f) ||
-           contains(c_tr(cities[c].city), f) || contains(c_tr(cities[c].country), f);
+    return !*f || contains(c_city(c)->city, f) || contains(c_city(c)->country, f) ||
+           contains(c_tr(c_city(c)->city), f) || contains(c_tr(c_city(c)->country), f);
 }
 
 static void place_enter(void) {
@@ -381,7 +327,7 @@ static void place_enter(void) {
         c_present_rect(&win, card_x, card_y, CARD_W, CARD_H);
         if (internet_time(&utc)) { fix = utc - raw_now(); time_source = 1; return; }
     }
-    if (!time_source) fix = -(long long)city_offset(city, raw_now()) * 60;   /* guess: the PC clock shows local time (like Windows) */
+    if (!time_source) fix = -(long long)c_city_offset(city, raw_now()) * 60;   /* guess: the PC clock shows local time (like Windows) */
 }
 
 static void draw_place(void) {
@@ -395,12 +341,12 @@ static void draw_place(void) {
     if (ui.key == K_UP || ui.key == K_DOWN) {            /* the arrows move through the (filtered) list */
         int dir = ui.key == K_DOWN ? 1 : -1, to = city;
         ui.key = 0;
-        for (to += dir; to >= 0 && to < CITIES && !city_matches(to); to += dir) ;
-        if (to >= 0 && to < CITIES) city = to;
+        for (to += dir; to >= 0 && to < c_city_count() && !city_matches(to); to += dir) ;
+        if (to >= 0 && to < c_city_count()) city = to;
     }
     c_round_rect(&win, x, list_y, w, list_h, 10, c_theme.surface);
     if (c_ui_hover(&ui, x, list_y, w, list_h)) city_scroll -= ui.wheel * row * 2;
-    for (i = 0; i < CITIES; i++) if (city_matches(i)) { if (first < 0) first = i; shown++; }
+    for (i = 0; i < c_city_count(); i++) if (city_matches(i)) { if (first < 0) first = i; shown++; }
     if (first >= 0 && !city_matches(city)) city = first;  /* typing picks the first that fits */
     if (city != city_seen) {                             /* keep the picked one in view -- only when it changes, */
         int pos = 0;                                     /* so the wheel can scroll freely */
@@ -413,7 +359,7 @@ static void draw_place(void) {
     if (city_scroll < 0) city_scroll = 0;
     c_clip(&win, x, list_y + 4, w, list_h - 8);
     if (!shown) c_text(&win, x + 16, list_y + 12, c_tr("Not in the list -- try a big city near you."), C_FONT_NORMAL, c_theme.text_dim);
-    for (i = 0, shown = 0; i < CITIES; i++) {
+    for (i = 0, shown = 0; i < c_city_count(); i++) {
         int ry, hover;
         if (!city_matches(i)) continue;
         ry = list_y + 4 + shown++ * row - city_scroll;
@@ -429,13 +375,13 @@ static void draw_place(void) {
             c_round_rect(&win, x + 4, ry, w - 8, row, 7, (c_theme.accent & 0x00FFFFFF) | 0x22000000);
             c_round_outline(&win, x + 4, ry, w - 8, row, 7, c_theme.accent);
         }
-        snprintf(t, sizeof(t), "%s, %s", c_tr(cities[i].city), c_tr(cities[i].country));
+        snprintf(t, sizeof(t), "%s, %s", c_tr(c_city(i)->city), c_tr(c_city(i)->country));
         c_text(&win, x + 32, ry + 6, t, i == city ? C_FONT_BOLD : C_FONT_NORMAL, i == city ? c_theme.accent_text : c_theme.text);
         clock_text(d, sizeof(d), now, i, 0);           /* its time right now: you see at once if it fits */
         c_text(&win, x + w - 16 - c_text_width(d, C_FONT_NORMAL), ry + 6, d, C_FONT_NORMAL, i == city ? c_theme.accent_text : c_theme.text_dim);
         if (hover && ui.clicked && i != city) {
             city = i;
-            if (time_source != 1 && time_source != 2) fix = -(long long)city_offset(city, raw_now()) * 60;
+            if (time_source != 1 && time_source != 2) fix = -(long long)c_city_offset(city, raw_now()) * 60;
         }
     }
     c_clip(&win, 0, 0, 0, 0);
@@ -468,11 +414,7 @@ static void draw_place(void) {
     }
     if (main_button("Continue")) {
         long long utc = utc_now();
-        c_pref_set_int("system.tz_minutes", C_PREF_INT, cities[city].minutes);
-        c_pref_set_int("system.tz_dst", C_PREF_INT, cities[city].dst);
-        snprintf(t, sizeof(t), "%s, %s", cities[city].city, cities[city].country);
-        c_pref_set_text("system.timezone", t);
-        c_pref_set_text("system.city", cities[city].city);
+        c_time_zone_set(city);
         c_pref_set_int("system.clock_fix", C_PREF_INT, utc - raw_now());
         c_pref_set_int("system.clock_utc", C_PREF_BOOL, 1);
         next_step(S_DEVICES);

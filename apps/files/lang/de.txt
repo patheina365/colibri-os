@@ -1,0 +1,106 @@
+# Files -- German texts (format: sdk/langtab.h). The kinds of files are in lang/de/sdk.txt.
+
+Files
+= Dateien
+
+# --- Sidebar and toolbar ---
+PLACES
+= ORTE
+Desktop
+= Schreibtisch
+Documents
+= Dokumente
+Downloads
+= Downloads
+Apps
+= Apps
+System
+= System
+Whole PC
+= Ganzer PC
+Delete
+= Löschen
++ Text
+= + Text
++ Folder
+= + Ordner
+
+# --- Columns ---
+Name
+= Name
+Kind
+= Art
+Size
+= Größe
+App
+= App
+Folder
+= Ordner
+Shortcut
+= Verknüpfung
+This folder is empty
+= Dieser Ordner ist leer
+
+# --- Right click and the menu bar ---
+Open
+= Öffnen
+Quick Look
+= Übersicht
+Open With ...
+= Öffnen mit …
+New Folder
+= Neuer Ordner
+New Text File
+= Neue Textdatei
+Note.txt
+= Notiz.txt
+File
+= Datei
+Go
+= Gehe zu
+Up one folder
+= Einen Ordner nach oben
+Enter
+= Eingabe
+
+# --- Cards ---
+Create
+= Erstellen
+Delete “%s”?
+= „%s“ löschen?
+This is a Colibri app -- are you really sure?
+= Das ist eine App von Colibri – bist du wirklich sicher?
+This is part of Colibri -- are you really sure?
+= Das gehört zu Colibri – bist du wirklich sicher?
+Deletes the folder and everything in it.
+= Löscht den Ordner und alles darin.
+This cannot be undone.
+= Das kannst du nicht rückgängig machen.
+Deleting it needs the sudo password.
+= Zum Löschen braucht es das sudo-Passwort.
+
+# --- Messages ---
+Folder does not exist
+= Diesen Ordner gibt es nicht
+Could not start the app
+= Konnte die App nicht starten
+No app can open this kind of file yet
+= Noch keine App kann diese Art Datei öffnen
+Select something first
+= Wähle zuerst etwas aus
+It is open -- close it, or type the password to close and delete it
+= Es ist offen – schließ es, oder gib das Passwort ein, um es zu schließen und zu löschen
+Not allowed -- the password is needed
+= Nicht erlaubt – dafür braucht es das Passwort
+Could not delete
+= Konnte nicht löschen
+Deleted
+= Gelöscht
+No / in the name, please
+= Bitte kein / im Namen
+Already exists or not allowed here
+= Gibt es schon oder ist hier nicht erlaubt
+Already exists
+= Gibt es schon
+Not allowed here
+= Hier nicht erlaubt

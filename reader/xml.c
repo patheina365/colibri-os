@@ -1,9 +1,10 @@
-/* Colibri SDK -- reading XML piece by piece (3MF models, SVG pictures, Word and Excel files inside).
+/* Colibri's file reader -- reading XML piece by piece (3MF models, SVG pictures, Word and Excel files inside).
    No tree, no checking of the whole: tags, their attributes and the text between them, one after
    the other. What is broken ends the reading, never more. Comments, <? ?> and <!DOCTYPE ...> are skipped. */
 #include <stdio.h>
 #include <string.h>
 #include "colibri.h"
+#include "reader.h"
 
 void c_xml_start(CXml *x, const char *data, size_t n) {
     memset(x, 0, sizeof(*x));

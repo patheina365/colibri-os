@@ -1,4 +1,4 @@
-/* Colibri SDK -- JSON (glTF models, settings of programs, answers of web services) and reading numbers
+/* Colibri's file reader -- JSON (glTF models, settings of programs, answers of web services) and reading numbers
    out of text that has no 0 at its end.
 
    The whole text becomes a tree in one piece of memory: c_json_free frees it all. Asking for something
@@ -8,32 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "colibri.h"
+#include "reader.h"
 
 #define DEEPEST 256                     /* lists in lists ...: more is surely broken (or meant to break us) */
-
-/* --- Numbers ---------------------------------------------------------------------------------------- */
-double c_number_read(const char *s, const char *end, const char **after) {
-    const char *p = s, *digits;
-    double v = 0, f = 1;
-    int neg = 0, ex = 0, exneg = 0;
-    if (p < end && (*p == '-' || *p == '+')) neg = *p++ == '-';
-    digits = p;
-    while (p < end && *p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
-    if (p < end && *p == '.') { p++; while (p < end && *p >= '0' && *p <= '9') { f /= 10; v += (*p++ - '0') * f; } }
-    if (p == digits || (p == digits + 1 && *digits == '.')) { if (after) *after = s; return 0; }
-    if (p < end && (*p == 'e' || *p == 'E')) {
-        const char *e = p + 1;
-        if (e < end && (*e == '-' || *e == '+')) exneg = *e++ == '-';
-        if (e < end && *e >= '0' && *e <= '9') {
-            while (e < end && *e >= '0' && *e <= '9') { if (ex < 400) ex = ex * 10 + (*e - '0'); e++; }
-            p = e;
-            if (ex > 400) ex = 400;
-            for (double m = 10; ex; ex >>= 1, m *= m) if (ex & 1) v = exneg ? v / m : v * m;
-        }
-    }
-    if (after) *after = p;
-    return neg ? -v : v;
-}
 
 /* --- The tree --------------------------------------------------------------------------------------- */
 typedef struct Block { struct Block *next; size_t used, size; } Block;

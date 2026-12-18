@@ -243,11 +243,17 @@ static int start_app_at(int x, int y) {                     /* which app is at t
     return -1;
 }
 
+/* a button as wide as its word in the language now (c_button writes it bold), at least min */
+static int button_w(const char *label, int min) {
+    int w = c_text_width(c_tr(label), C_FONT_BOLD) + 28;
+    return w > min ? w : min;
+}
+
 static void draw_start(void) {
     const int cols = START_COLS, cell_w = CELL_W, cell_h = CELL_H;
-    const char *hint = "Drag an app to the dock to keep it there";
+    const char *hint = c_tr("Drag an app to the dock to keep it there");
     c_fill(&start, 0, 0, start.w, start.h, C_RGBA(0, 0, 0, 0));      /* the system draws the glass below */
-    c_text(&start, 24, 20, "Apps", C_FONT_LARGE, c_theme.text);
+    c_text(&start, 24, 20, c_tr("Apps"), C_FONT_LARGE, c_theme.text);
     c_text(&start, START_W - 24 - c_text_width(hint, C_FONT_NORMAL), 30, hint, C_FONT_NORMAL, c_theme.text_dim);
     for (int i = 0; i < app_count; i++) {
         int x = 20 + (i % cols) * cell_w, y = 64 + (i / cols) * cell_h;
@@ -258,16 +264,26 @@ static void draw_start(void) {
         if (apps[i].icon_big) c_image(&start, ix, y + 8, 64, 64, apps[i].icon_big);
         else c_draw_app_letter_icon(&start, ix, y + 8, 64, apps[i].name);
         snprintf(name, sizeof(name), "%s", apps[i].name);
-        while ((tw = c_text_width(name, C_FONT_NORMAL)) > cell_w - 8 && strlen(name) > 3) name[strlen(name) - 1] = 0;
+        while ((tw = c_text_width(name, C_FONT_NORMAL)) > cell_w - 8 && strlen(name) > 3) {
+            size_t n = strlen(name) - 1;
+            while (n > 0 && ((unsigned char)name[n] & 0xC0) == 0x80) n--;      /* a whole UTF-8 letter (Ü ...) */
+            name[n] = 0;
+        }
         c_text(&start, x + (cell_w - tw) / 2, y + 78, name, C_FONT_NORMAL, c_theme.text);
         if (hover && ui_start.clicked) { launch(&apps[i]); start_toggle(); return; }
     }
-    if (!app_count) c_text(&start, 24, 70, "No apps yet (folder \\COLIBRI\\APPS on the stick).", C_FONT_NORMAL, c_theme.text_dim);
+    if (!app_count) c_text(&start, 24, 70, c_tr("No apps yet (folder \\COLIBRI\\APPS on the stick)."), C_FONT_NORMAL, c_theme.text_dim);
     c_fill(&start, 20, START_H - 58, START_W - 40, 1, c_theme.line);
-    c_text(&start, 24, START_H - 40, "Ctrl+Alt+L locks the screen", C_FONT_NORMAL, c_theme.text_dim);
-    if (c_button(&start, &ui_start, START_W - 124 - 224, START_H - 46, 100, 32, "Lock", 0)) { start_toggle(); c_lock(); return; }
-    if (c_button(&start, &ui_start, START_W - 124 - 112, START_H - 46, 100, 32, "Restart", 0)) c_reboot();
-    if (c_button(&start, &ui_start, START_W - 124, START_H - 46, 100, 32, "Shut down", 1)) c_power_off();
+    {                                                       /* the buttons as wide as their words (German is longer) */
+        int w_off = button_w("Shut down", 100), w_re = button_w("Restart", 100), w_lock = button_w("Lock", 100);
+        int x_off = START_W - 24 - w_off, x_re = x_off - 12 - w_re, x_lock = x_re - 12 - w_lock;
+        c_clip(&start, 0, 0, x_lock - 12, START_H);
+        c_text(&start, 24, START_H - 40, c_tr("Ctrl+Alt+L locks the screen"), C_FONT_NORMAL, c_theme.text_dim);
+        c_clip(&start, 0, 0, 0, 0);
+        if (c_button(&start, &ui_start, x_lock, START_H - 46, w_lock, 32, "Lock", 0)) { start_toggle(); c_lock(); return; }
+        if (c_button(&start, &ui_start, x_re, START_H - 46, w_re, 32, "Restart", 0)) c_reboot();
+        if (c_button(&start, &ui_start, x_off, START_H - 46, w_off, 32, "Shut down", 1)) c_power_off();
+    }
 }
 
 /* --- The Colibri menu (top left) ------------------------------------------- */
@@ -288,7 +304,7 @@ static void draw_menu(void) {
         int y = 8 + i * MENU_ROW;
         int hover = c_ui_hover(&ui_menu, 6, y, MENU_W - 12, MENU_ROW);
         if (hover) c_round_rect(&menu, 6, y, MENU_W - 12, MENU_ROW, 8, c_theme.accent);
-        c_text(&menu, 18, y + 8, items[i], C_FONT_NORMAL, hover ? C_RGB(255, 255, 255) : c_theme.text);
+        c_text(&menu, 18, y + 8, c_tr(items[i]), C_FONT_NORMAL, hover ? C_RGB(255, 255, 255) : c_theme.text);
         if (hover && ui_menu.clicked) {
             menu_toggle();
             if (i == 0) c_lock();
@@ -339,23 +355,30 @@ static void drop_close(void) {
     drop_open = -1;
 }
 
+/* the front app's menus; again when they changed: another app in front, the app sent new ones
+   (it does so when the language changes), or the language itself (the first menu is ours) */
+static char menu_seen[4096];
+static int menus_lang = -1;
 static void load_menus(void) {
     const CWindowInfo *f = focused();
     char quit[64];
-    int id = f ? f->id : -1;
-    if (id == menus_for) return;
+    int id = f ? f->id : -1, got = f ? c_menu_get(f->id, menu_raw, sizeof(menu_raw)) : 0;
+    if (got <= 0) menu_raw[0] = 0;
+    if (id == menus_for && menus_lang == c_language() && !strcmp(menu_raw, menu_seen)) return;
     menus_for = id;
+    menus_lang = c_language();
+    memcpy(menu_seen, menu_raw, sizeof(menu_seen));
     drop_close();
     menu_count = 0;
     if (!f) return;
     {
         Menu *m = menu_named(app_name_of(f));
-        snprintf(quit, sizeof(quit), "Quit %s", app_name_of(f));
-        menu_add(m, "Minimize", "", -1);
+        snprintf(quit, sizeof(quit), c_tr("Quit %s"), app_name_of(f));
+        menu_add(m, c_tr("Minimize"), "", -1);
         menu_add(m, "-", "", 0);
         menu_add(m, quit, "Alt+F4", -2);
     }
-    if (c_menu_get(f->id, menu_raw, sizeof(menu_raw)) > 0) {
+    if (got > 0) {
         for (char *line = menu_raw, *next; line && *line; line = next) {
             char *f1, *f2, *f3;
             next = strchr(line, '\n');
@@ -444,7 +467,7 @@ static CNetInfo wnet;
 static CWifiNet wnets[WIFI_MAX];
 static int wnet_count;
 static unsigned long long wifi_polled;
-static char ask_name[33], ask_pw[64], wifi_msg[80];
+static char ask_name[33], ask_pw[64], wifi_msg[160];
 static unsigned long long join_since;
 static char join_name[33];
 static int wifi_icon_x = -1;
@@ -463,7 +486,7 @@ static int wifi_poll(void) {                    /* 1 = something to show changed
     if (join_name[0]) {                         /* joining: did it work? */
         if (wst.state == 4 && !strcmp(wst.ssid, join_name)) { join_name[0] = 0; wifi_msg[0] = 0; }
         else if (now_ms() - join_since > 25000) {
-            snprintf(wifi_msg, sizeof(wifi_msg), "Could not join \"%s\". Wrong password?", join_name);
+            snprintf(wifi_msg, sizeof(wifi_msg), c_tr("Could not join \"%s\". Wrong password?"), join_name);
             join_name[0] = 0;
         }
     }
@@ -501,7 +524,7 @@ static void wifi_join(const char *name, const char *pw) {
     snprintf(join_name, sizeof(join_name), "%s", name);
     join_since = now_ms();
     wifi_msg[0] = 0;
-    if (c_wifi_join(name, pw) < 0) { snprintf(wifi_msg, sizeof(wifi_msg), "Could not start joining \"%s\".", name); join_name[0] = 0; }
+    if (c_wifi_join(name, pw) < 0) { snprintf(wifi_msg, sizeof(wifi_msg), c_tr("Could not start joining \"%s\"."), name); join_name[0] = 0; }
 }
 
 static void ask_close(void) {
@@ -526,18 +549,21 @@ static void draw_ask(void) {
     int enter, join;
     c_fill(&ask, 0, 0, ask.w, ask.h, c_theme.background);
     c_draw_wifi(&ask, 24, 24, 40, 3, c_theme.accent, c_theme.accent);
-    snprintf(t, sizeof(t), "\"%s\" needs a password.", ask_name);
+    snprintf(t, sizeof(t), c_tr("\"%s\" needs a password."), ask_name);
     c_text(&ask, 80, 26, t, C_FONT_BOLD, c_theme.text);
-    c_text(&ask, 80, 50, "Colibri remembers it for the next start.", C_FONT_NORMAL, c_theme.text_dim);
+    c_text(&ask, 80, 50, c_tr("Colibri remembers it for the next start."), C_FONT_NORMAL, c_theme.text_dim);
     enter = c_password_field(&ask, &ui_ask, 1, 80, 88, ask.w - 104, ask_pw, sizeof(ask_pw), "Password");
-    if (c_button(&ask, &ui_ask, ask.w - 24 - 90 - 12 - 90, ask.h - 52, 90, 32, "Cancel", 0) || ui_ask.key == K_ESC) { ask_close(); return; }
-    join = c_button(&ask, &ui_ask, ask.w - 24 - 90, ask.h - 52, 90, 32, "Join", 1);
+    {
+        int wj = button_w("Join", 90), wc = button_w("Cancel", 90);
+        if (c_button(&ask, &ui_ask, ask.w - 24 - wj - 12 - wc, ask.h - 52, wc, 32, "Cancel", 0) || ui_ask.key == K_ESC) { ask_close(); return; }
+        join = c_button(&ask, &ui_ask, ask.w - 24 - wj, ask.h - 52, wj, 32, "Join", 1);
+    }
     if ((enter || join) && strlen(ask_pw) >= 8) {
         wifi_join(ask_name, ask_pw);
         ask_close();
         return;
     }
-    if ((enter || join) && ask_pw[0]) c_text(&ask, 80, 126, "A Wi-Fi password has at least 8 characters.", C_FONT_NORMAL, C_RGB(255, 69, 58));
+    if ((enter || join) && ask_pw[0]) c_text(&ask, 80, 126, c_tr("A Wi-Fi password has at least 8 characters."), C_FONT_NORMAL, C_RGB(255, 69, 58));
 }
 
 static void wifi_row(int y, const CWifiNet *n, int current) {
@@ -553,7 +579,7 @@ static void wifi_row(int y, const CWifiNet *n, int current) {
         c_draw_wifi(&wifi, x + 4, y + WIFI_ROW / 2 - 9, 18, wifi_level(n->signal), fg, dim);
     }
     c_text(&wifi, x + 36, y + 8, n->ssid, current ? C_FONT_BOLD : C_FONT_NORMAL, fg);
-    if (joining) c_text(&wifi, wifi.w - 18 - c_text_width("Joining ...", C_FONT_NORMAL), y + 8, "Joining ...", C_FONT_NORMAL, hover ? fg : c_theme.text_dim);
+    if (joining) c_text(&wifi, wifi.w - 18 - c_text_width(c_tr("Joining ..."), C_FONT_NORMAL), y + 8, c_tr("Joining ..."), C_FONT_NORMAL, hover ? fg : c_theme.text_dim);
     else if (n->secure) {                                   /* a small lock */
         int lx = wifi.w - 28, ly = y + WIFI_ROW / 2 - 6;
         CColor lc = hover ? fg : c_theme.text_dim;
@@ -561,7 +587,7 @@ static void wifi_row(int y, const CWifiNet *n, int current) {
         c_round_rect(&wifi, lx, ly + 2, 12, 9, 2, lc);
     }
     if (hover && ui_wifi.clicked && !current && !joining) {
-        if (n->secure == 2) snprintf(wifi_msg, sizeof(wifi_msg), "\"%s\" uses WPA3 only: not possible yet.", n->ssid);
+        if (n->secure == 2) snprintf(wifi_msg, sizeof(wifi_msg), c_tr("\"%s\" uses WPA3 only: not possible yet."), n->ssid);
         else if (n->secure) { char name[33]; snprintf(name, sizeof(name), "%s", n->ssid); wifi_close(); ask_show(name); }
         else wifi_join(n->ssid, "");
     }
@@ -571,11 +597,11 @@ static void draw_wifi(void) {
     int y = 12, on = wst.card == 2 && !wst.off, value = on, h = wifi_height();
     if (h != wifi.h) { c_window_resize(&wifi, WIFI_W, h); }
     c_fill(&wifi, 0, 0, wifi.w, wifi.h, C_RGBA(0, 0, 0, 0));    /* the system draws the glass below */
-    c_text(&wifi, 18, y + 8, wst.card ? "Wi-Fi" : "Network", C_FONT_BOLD, c_theme.text);
+    c_text(&wifi, 18, y + 8, c_tr(wst.card ? "Wi-Fi" : "Network"), C_FONT_BOLD, c_theme.text);
     if (wst.card && wst.card != 3 && c_switch(&wifi, &ui_wifi, wifi.w - 18 - 52, y + 4, &value)) {
         char t[256];
         if (value) {                                        /* switch on: starts the card and looks (takes a moment) */
-            c_text(&wifi, 18, y + 44, "Switching on ...", C_FONT_NORMAL, c_theme.text_dim);
+            c_text(&wifi, 18, y + 44, c_tr("Switching on ..."), C_FONT_NORMAL, c_theme.text_dim);
             c_present(&wifi);
             c_wifi(1, t, sizeof(t));
         } else c_wifi_off();
@@ -586,17 +612,17 @@ static void draw_wifi(void) {
     if (wnet.state && !wnet.wifi) {                         /* the cable */
         CColor dot = wnet.state == 3 ? C_RGB(52, 199, 89) : wnet.state == 2 ? C_RGB(255, 159, 10) : C_RGB(142, 142, 147);
         c_circle(&wifi, 22, y + WIFI_ROW / 2, 5, dot);
-        c_text(&wifi, 36, y + 8, "Ethernet (cable)", C_FONT_NORMAL, c_theme.text);
-        c_text(&wifi, wifi.w - 18 - c_text_width(wnet.state == 3 ? "Connected" : wnet.state == 2 ? "Starting ..." : "No cable", C_FONT_NORMAL), y + 8,
-               wnet.state == 3 ? "Connected" : wnet.state == 2 ? "Starting ..." : "No cable", C_FONT_NORMAL, c_theme.text_dim);
+        c_text(&wifi, 36, y + 8, c_tr("Ethernet (cable)"), C_FONT_NORMAL, c_theme.text);
+        c_text(&wifi, wifi.w - 18 - c_text_width(c_tr(wnet.state == 3 ? "Connected" : wnet.state == 2 ? "Starting ..." : "No cable"), C_FONT_NORMAL), y + 8,
+               c_tr(wnet.state == 3 ? "Connected" : wnet.state == 2 ? "Starting ..." : "No cable"), C_FONT_NORMAL, c_theme.text_dim);
         y += WIFI_ROW + 8;
     }
-    if (!wst.card) { c_text(&wifi, 18, y + 12, "No Wi-Fi card in this PC.", C_FONT_NORMAL, c_theme.text_dim); y += 44; }
-    else if (wst.card == 3) { c_text(&wifi, 18, y + 12, "The Wi-Fi card did not start.", C_FONT_NORMAL, C_RGB(255, 69, 58)); y += 44; }
-    else if (!on) { c_text(&wifi, 18, y + 12, wst.card == 1 ? "Wi-Fi is off." : "Wi-Fi is off.", C_FONT_NORMAL, c_theme.text_dim); y += 44; }
+    if (!wst.card) { c_text(&wifi, 18, y + 12, c_tr("No Wi-Fi card in this PC."), C_FONT_NORMAL, c_theme.text_dim); y += 44; }
+    else if (wst.card == 3) { c_text(&wifi, 18, y + 12, c_tr("The Wi-Fi card did not start."), C_FONT_NORMAL, C_RGB(255, 69, 58)); y += 44; }
+    else if (!on) { c_text(&wifi, 18, y + 12, c_tr(wst.card == 1 ? "Wi-Fi is off." : "Wi-Fi is off."), C_FONT_NORMAL, c_theme.text_dim); y += 44; }
     else {
         int shown = 0;
-        c_text(&wifi, 18, y + 4, "Networks", C_FONT_BOLD, c_theme.text_dim);
+        c_text(&wifi, 18, y + 4, c_tr("Networks"), C_FONT_BOLD, c_theme.text_dim);
         y += 28;
         for (int i = 0; i < wnet_count; i++) {
             int current = wst.state == 4 && !strcmp(wnets[i].ssid, wst.ssid);
@@ -606,7 +632,7 @@ static void draw_wifi(void) {
             y += WIFI_ROW;
             shown++;
         }
-        if (!shown) { c_text(&wifi, 18, y + 8, wst.state == 2 ? "Looking for networks ..." : "No networks found.", C_FONT_NORMAL, c_theme.text_dim); y += WIFI_ROW; }
+        if (!shown) { c_text(&wifi, 18, y + 8, c_tr(wst.state == 2 ? "Looking for networks ..." : "No networks found."), C_FONT_NORMAL, c_theme.text_dim); y += WIFI_ROW; }
     }
     if (wifi_msg[0]) { c_text(&wifi, 18, y + 4, wifi_msg, C_FONT_NORMAL, C_RGB(255, 69, 58)); y += 26; }
     y += 6;
@@ -615,7 +641,7 @@ static void draw_wifi(void) {
     {
         int hover = c_ui_hover(&ui_wifi, 6, y, wifi.w - 12, WIFI_ROW);
         if (hover) c_round_rect(&wifi, 6, y, wifi.w - 12, WIFI_ROW, 7, c_theme.accent);
-        c_text(&wifi, 18, y + 8, "Network Settings ...", C_FONT_NORMAL, hover ? C_RGB(255, 255, 255) : c_theme.text);
+        c_text(&wifi, 18, y + 8, c_tr("Network Settings ..."), C_FONT_NORMAL, hover ? C_RGB(255, 255, 255) : c_theme.text);
         if (hover && ui_wifi.clicked) { wifi_close(); c_spawn_app("settings", "network"); }
     }
 }
@@ -700,6 +726,28 @@ static int draw_captures(int right) {
     return right;
 }
 
+/* the clock: "Fri Dec 18   14:05", in German "Fr. 18. Dez.   14:05" (the order is in the translation) */
+static void clock_text(char *out, int max, const struct tm *tm) {
+    static const char *const days[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *const months[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const char *f = c_tr("{weekday} {month} {day}   {time}");
+    int n = 0;
+    out[0] = 0;
+    if (!tm) return;
+    while (*f && n < max - 1) {
+        char part[16];
+        const char *add = 0;
+        if (!strncmp(f, "{weekday}", 9)) { add = c_tr(days[tm->tm_wday % 7]); f += 9; }
+        else if (!strncmp(f, "{month}", 7)) { add = c_tr(months[tm->tm_mon % 12]); f += 7; }
+        else if (!strncmp(f, "{day}", 5)) { snprintf(part, sizeof(part), "%d", tm->tm_mday); add = part; f += 5; }
+        else if (!strncmp(f, "{time}", 6)) { snprintf(part, sizeof(part), "%02d:%02d", tm->tm_hour, tm->tm_min); add = part; f += 6; }
+        if (add) n += snprintf(out + n, max - n, "%s", add);
+        else out[n++] = *f++;
+        if (n >= max) n = max - 1;
+    }
+    out[n] = 0;
+}
+
 static void draw_top(void) {
     char t[64];
     time_t now = time(0);
@@ -720,7 +768,7 @@ static void draw_top(void) {
         else if (hover && ui_top.clicked) { if (drop_open == k) drop_close(); else drop_show(k); }
         x += tw + 20;
     }
-    strftime(t, sizeof(t), "%a %b %d   %H:%M", localtime(&now));
+    clock_text(t, sizeof(t), localtime(&now));
     c_text(&top, top.w - 16 - c_text_width(t, C_FONT_BOLD), 7, t, C_FONT_BOLD, c_theme.text);
     right = draw_battery(top.w - 16 - c_text_width(t, C_FONT_BOLD) - 18);
     if (wst.card || wnet.state) { draw_wifi_icon(right - 22); right -= 40; }
@@ -895,20 +943,24 @@ static void ctx_close(void) {
 }
 
 static void ctx_show(int a, int icon_x) {
-    int x, h;
+    int x, h, w = CTX_W;
     ctx_close();
     drop_close();
     if (menu_open) { c_window_close(&menu); menu_open = 0; }
     if (start_open) { c_window_close(&start); start_open = 0; }
     ctx_menu.n = 0;
-    if (pin_index(apps[a].dir) >= 0) menu_add(&ctx_menu, "Remove from Dock", "", CTX_REMOVE);
-    else menu_add(&ctx_menu, "Keep in Dock", "", CTX_KEEP);
-    if (app_running(&apps[a])) { menu_add(&ctx_menu, "-", "", 0); menu_add(&ctx_menu, "Quit", "", CTX_QUIT); }
+    if (pin_index(apps[a].dir) >= 0) menu_add(&ctx_menu, c_tr("Remove from Dock"), "", CTX_REMOVE);
+    else menu_add(&ctx_menu, c_tr("Keep in Dock"), "", CTX_KEEP);
+    if (app_running(&apps[a])) { menu_add(&ctx_menu, "-", "", 0); menu_add(&ctx_menu, c_tr("Quit"), "", CTX_QUIT); }
     h = menu_height(&ctx_menu);
-    if (c_window_open(&ctx, CTX_W, h, "Dock menu", WINDOW_PANEL | WINDOW_TRANSPARENT) < 0) return;
-    x = dock_x + icon_x + DOCK_ICON / 2 - CTX_W / 2;
+    for (int i = 0; i < ctx_menu.n; i++) {                  /* as wide as its longest item (German is longer) */
+        int need = c_text_width(ctx_menu.items[i].item, C_FONT_NORMAL) + 44;
+        if (need > w) w = need;
+    }
+    if (c_window_open(&ctx, w, h, "Dock menu", WINDOW_PANEL | WINDOW_TRANSPARENT) < 0) return;
+    x = dock_x + icon_x + DOCK_ICON / 2 - w / 2;
     if (x < 6) x = 6;
-    if (x + CTX_W > sw - 6) x = sw - 6 - CTX_W;
+    if (x + w > sw - 6) x = sw - 6 - w;
     c_window_move(&ctx, x, dock_y + ROOM - 8 - h);
     memset(&ui_ctx, 0, sizeof(ui_ctx));
     ui_ctx.mx = ui_ctx.my = -1;
@@ -955,7 +1007,7 @@ static void draw_dock(void) {
         for (int j = -1; j <= 1; j++)
             for (int i = -1; i <= 1; i++) c_circle(&dock, x + c + i * 11, y + c + j * 11, 3, c_theme.text);
         if (hover && ui_dock.clicked) { drop_close(); ctx_close(); start_toggle(); }
-        if (hover && !start_open) { label = "All Apps"; label_x = x + DOCK_ICON / 2; }
+        if (hover && !start_open) { label = c_tr("All Apps"); label_x = x + DOCK_ICON / 2; }
     }
     for (int n = 0; n < item_count; n++) {
         int a = items[n].app, hover, l, running, up;
@@ -1153,7 +1205,7 @@ int main(void) {
             }
             if (drag.state == 2) ui_dock.mx = ui_start.mx = -1;   /* carrying an app: nothing lights up */
             if (dropped) ui->clicked = 0;                   /* letting an app go is no click */
-            if (e.type == EV_REDRAW) apps_reload();
+            if (e.type == EV_REDRAW) { apps_reload(); load_menus(); }   /* (the language may have changed: the names, the menus) */
         }
         if (now_ms() - wifi_polled >= (wifi_open || join_name[0] ? 1000u : 3000u)) wifi_new = wifi_poll() | battery_poll();
         if (!got && !wifi_new && tm->tm_min == last_minute && !animating && !seen) continue;   /* nothing new: no redraw */

@@ -1,4 +1,4 @@
-/* Colibri SDK -- PDF, part 3: letters.
+/* Colibri's file reader -- PDF, part 3: letters.
 
    A text in a PDF is a row of codes. Its font says which outline a code draws,
    how wide it is, and (often) which letter it means -- needed for searching and

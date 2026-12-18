@@ -1,7 +1,8 @@
-/* Colibri SDK -- inside of the PDF reader: pdf.c (the file: objects, packed data, pages),
+/* Colibri's file reader -- inside of the PDF reader: pdf.c (the file: objects, packed data, pages),
    pdfdraw.c (what a page draws) and pdffont.c (its letters) */
 #pragma once
 #include "colibri.h"
+#include "reader.h"
 
 enum { O_NULL, O_BOOL, O_INT, O_REAL, O_TEXT, O_NAME, O_LIST, O_DICT, O_STREAM, O_REF, O_WORD };
 typedef struct Obj {

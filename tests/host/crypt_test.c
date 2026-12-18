@@ -1,9 +1,9 @@
-/* The ciphers of protected PDF files (sdk/lib/crypt.c) against known answers, on the Mac:
-     clang -o /tmp/t tests/host/crypt_test.c sdk/lib/crypt.c && /tmp/t        "0 failed"
+/* The ciphers of protected PDF files (reader/crypt.c) against known answers, on the Mac:
+     clang -o /tmp/t tests/host/crypt_test.c reader/crypt.c && /tmp/t        "0 failed"
    The tables in crypt.c are worked out when first used: a slip there would spoil every protected PDF */
 #include <stdio.h>
 #include <string.h>
-#include "../../sdk/lib/crypt.h"
+#include "../../reader/crypt.h"
 
 static int bad;
 static void hex(const char *h, unsigned char *out) { for (size_t i = 0; h[2 * i]; i++) sscanf(h + 2 * i, "%2hhx", &out[i]); }

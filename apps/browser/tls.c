@@ -166,14 +166,14 @@ static const char *alert_name(int a) {
 
 static const char *error_text(int err) {
     switch (err) {
-    case BR_ERR_X509_EXPIRED: return "The site's certificate is expired or not valid yet (is the computer's clock right?)";
-    case BR_ERR_X509_NOT_TRUSTED: return "The site's certificate is not from a trusted authority";
-    case BR_ERR_X509_BAD_SERVER_NAME: return "The site's certificate is made out to a different name";
+    case BR_ERR_X509_EXPIRED: return c_tr("The site's certificate is expired or not valid yet (is the computer's clock right?)");
+    case BR_ERR_X509_NOT_TRUSTED: return c_tr("The site's certificate is not from a trusted authority");
+    case BR_ERR_X509_BAD_SERVER_NAME: return c_tr("The site's certificate is made out to a different name");
     case BR_ERR_X509_NOT_CA: case BR_ERR_X509_FORBIDDEN_KEY_USAGE: case BR_ERR_X509_WEAK_PUBLIC_KEY:
     case BR_ERR_X509_UNSUPPORTED: case BR_ERR_X509_CRITICAL_EXTENSION:
-        return "The site's certificate could not be accepted";
+        return c_tr("The site's certificate could not be accepted");
     case BR_ERR_BAD_VERSION: case BR_ERR_BAD_CIPHER_SUITE: case BR_ERR_UNSUPPORTED_VERSION:
-        return "The site uses an encryption this browser does not support";
+        return c_tr("The site uses an encryption this browser does not support");
     default: return 0;
     }
 }
@@ -182,12 +182,12 @@ static void set_error(Tls *t) {
     int err = br_ssl_engine_last_error(&t->sc.eng);
     const char *e = error_text(err);
     if (err >= BR_ERR_SEND_FATAL_ALERT && err < BR_ERR_SEND_FATAL_ALERT + 256)
-        snprintf(t->error, sizeof(t->error), "TLS handshake failed: we sent alert %d (%s)", err - BR_ERR_SEND_FATAL_ALERT, alert_name(err - BR_ERR_SEND_FATAL_ALERT));
+        snprintf(t->error, sizeof(t->error), c_tr("TLS handshake failed: we sent alert %d (%s)"), err - BR_ERR_SEND_FATAL_ALERT, alert_name(err - BR_ERR_SEND_FATAL_ALERT));
     else if (err >= BR_ERR_RECV_FATAL_ALERT && err < BR_ERR_RECV_FATAL_ALERT + 256)
-        snprintf(t->error, sizeof(t->error), "TLS handshake failed: the server sent alert %d (%s)", err - BR_ERR_RECV_FATAL_ALERT, alert_name(err - BR_ERR_RECV_FATAL_ALERT));
-    else if (e) snprintf(t->error, sizeof(t->error), "%s (TLS error %d, %s)", e, err, err_name(err));
-    else if (err) snprintf(t->error, sizeof(t->error), "TLS failed: error %d (%s)", err, err_name(err));
-    else snprintf(t->error, sizeof(t->error), "The server closed the secure connection.");
+        snprintf(t->error, sizeof(t->error), c_tr("TLS handshake failed: the server sent alert %d (%s)"), err - BR_ERR_RECV_FATAL_ALERT, alert_name(err - BR_ERR_RECV_FATAL_ALERT));
+    else if (e) snprintf(t->error, sizeof(t->error), c_tr("%s (TLS error %d, %s)"), e, err, err_name(err));
+    else if (err) snprintf(t->error, sizeof(t->error), c_tr("TLS failed: error %d (%s)"), err, err_name(err));
+    else snprintf(t->error, sizeof(t->error), c_tr("The server closed the secure connection."));
 }
 
 /* move records between the engine and the network. 0 = fine (maybe waiting), -1 closed, -2 failed */
@@ -203,7 +203,7 @@ static int pump_io(Tls *t, int wait_ms) {
         if (st & BR_SSL_SENDREC) {
             size_t len;
             unsigned char *buf = br_ssl_engine_sendrec_buf(e, &len);
-            if (c_tcp_send(t->sock, buf, (int)len) < 0) { snprintf(t->error, sizeof(t->error), "The connection broke."); return -2; }
+            if (c_tcp_send(t->sock, buf, (int)len) < 0) { snprintf(t->error, sizeof(t->error), "%s", c_tr("The connection broke.")); return -2; }
             br_ssl_engine_sendrec_ack(e, len);
             continue;
         }
@@ -255,7 +255,7 @@ int tls_send(Tls *t, const void *data, int len) {
             continue;
         }
         if (pump_io(t, 50) < 0) return -1;
-        if (c_millis() - start > 20000) { snprintf(t->error, sizeof(t->error), "Sending took too long."); return -1; }
+        if (c_millis() - start > 20000) { snprintf(t->error, sizeof(t->error), "%s", c_tr("Sending took too long.")); return -1; }
     }
     br_ssl_engine_flush(e, 0);
     return pump_io(t, 0) == -2 ? -1 : 0;
@@ -286,7 +286,7 @@ int tls_recv(Tls *t, void *out, int max) {
 }
 
 const char *tls_error(Tls *t) {
-    if (!t) return "HTTPS is not available";
+    if (!t) return c_tr("HTTPS is not available");
     if (!t->error[0]) set_error(t);
     return t->error;
 }

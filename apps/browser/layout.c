@@ -575,14 +575,14 @@ static void field_size(Node *n, int *w, int *h) {
     if (k == 2 || k == 3) { *w = 13; *h = 13; return; }
     if (k == 1) {                                   /* (padding and border come from the style sheet) */
         const char *v = node_attr(n, "value");
-        if (!v) { const char *t = node_attr(n, "type"); v = t && str_ieq(t, "reset") ? "Reset" : "Submit"; }
+        if (!v) { const char *t = node_attr(n, "type"); v = t && str_ieq(t, "reset") ? c_tr("Reset") : c_tr("Submit"); }   /* (the browser's own words) */
         *w = c_text_width(v, font);
         *h = fh;
         return;
     }
     const char *ty = node_attr(n, "type");
     if (ty && str_ieq(ty, "file")) {                /* "Choose File" button + the file's name */
-        *w = c_text_width("Choose File", font) + 16 + 6 + c_text_width("No file chosen", font) + 60;
+        *w = c_text_width(c_tr("Choose File"), font) + 16 + 6 + c_text_width(c_tr("No file chosen"), font) + 60;
         *h = fh + 6;
         return;
     }

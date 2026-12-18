@@ -36,7 +36,7 @@ static double number(void) {
 static void format(char *z, int max, double v) {
     char raw[48], *p, whole[32], frac[24] = "";
     int digits = 0, i, n, k = 0, neg = v < 0;
-    if (v != v || fabs(v) >= 1e15) { snprintf(z, max, "Error"); error = 1; return; }
+    if (v != v || fabs(v) >= 1e15) { snprintf(z, max, "%s", c_tr("Error")); error = 1; return; }
     if (neg) v = -v;
     for (double t = v; t >= 1 && digits < 16; t /= 10) digits++;
     snprintf(raw, sizeof(raw), "%.*f", digits >= 12 ? 0 : 12 - (digits ? digits : 1), v);
@@ -178,7 +178,7 @@ static void draw(void) {
     c_fill(&win, 0, 0, win.w, win.h, c_theme.background);
 
     /* Display */
-    if (error) strcpy(display, "Error");
+    if (error) snprintf(display, sizeof(display), "%s", c_tr("Error"));
     else if (fresh && strcmp(input, "0")) format(display, sizeof(display), number());
     else {
         /* typed number with thousands separators, decimal part as typed */

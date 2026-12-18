@@ -1,6 +1,6 @@
 /* Viewer for 3D models (STL, OBJ, PLY, glTF, 3MF): turn it with the mouse, move it with Shift
    (or the right button), zoom with the wheel; a double click shows all of it again.
-   For looking only: nothing is changed. Reading and drawing are the SDK's (c_model_..., model.c). */
+   For looking only: nothing is changed. The file reader reads it (c_read_model), the SDK draws it (c_model_draw). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,7 +28,11 @@ static int open_(const char *path, int w, int h, CViewInfo *info) {
     const CFileType *t = c_file_type(path);
     int k = 0;
     W = w; H = h;
-    model = c_model_open(path, why, sizeof(why));
+    {   /* the file reader reads it, with the files it names in the folders below (glTF pictures, OBJ materials) */
+        CRead *r = c_read_open(path, C_READ_FOLDERS);
+        model = c_read_model(r, why, sizeof(why));
+        c_read_close(r);
+    }
     if (!model) { snprintf(info->why, sizeof(info->why), "%s", why); return -1; }
     c_model_info(model, &i);
     c_model_view_fit(model, &fitted);

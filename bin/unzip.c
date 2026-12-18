@@ -1,6 +1,6 @@
 /* unzip [-l] FILE -- unpack an archive (ZIP, TAR, .tar.gz, .tgz, .gz) into a new folder next to it,
    like a double click in Files: nothing is overwritten, the archive stays. -l: only show what is in it.
-   The work is the SDK's (c_unpack, c_archive_..., sdk/lib/archive.c). */
+   The file reader reads the archive (its "list", as open --list), the SDK writes (c_unpack, sdk/lib/unpack.c). */
 #include "common.h"
 
 static long last;
@@ -20,20 +20,21 @@ int main(int argc, char **argv) {
     full_path(argv[i], path, sizeof(path));
     if (!exists(path)) { fail_missing(argv[i]); return 1; }
     if (list) {
-        CArchive *a = c_archive_open(path, why, sizeof(why));
+        CRead *r = c_read_open(path, 0);
+        CReadList *l = c_read_list(r, why, sizeof(why));
         unsigned long long all = 0;
-        if (!a) { fail("%s", why); return 1; }
-        for (int k = 0; k < c_archive_count(a); k++) {
-            CArchiveEntry e;
+        c_read_close(r);
+        if (!l) { fail("%s", why); return 1; }
+        for (int k = 0; k < l->n; k++) {
+            const CReadEntry *e = &l->e[k];
             char size[32];
-            c_archive_entry(a, k, &e);
-            if (e.folder) snprintf(size, sizeof(size), "folder"); else if (e.link) snprintf(size, sizeof(size), "link"); else size_text(size, sizeof(size), (long)e.size);
-            printf("%10s  %s%s%s\n", size, on_screen && e.folder ? col(C_FOLDER) : "", e.name, on_screen && e.folder ? col(C_OFF) : "");
-            if (!e.folder && !e.link) all += e.size;
+            if (e->folder) snprintf(size, sizeof(size), "folder"); else if (e->link) snprintf(size, sizeof(size), "link"); else size_text(size, sizeof(size), (long)e->size);
+            printf("%10s  %s%s%s\n", size, on_screen && e->folder ? col(C_FOLDER) : "", e->name, on_screen && e->folder ? col(C_OFF) : "");
+            if (!e->folder && !e->link) all += e->size;
         }
         size_text(made, sizeof(made), (long)all);
-        printf("%s%d entries, %s unpacked (%s)%s\n", col(C_DIM), c_archive_count(a), made, c_archive_kind(a), col(C_OFF));
-        c_archive_close(a);
+        printf("%s%d entries, %s unpacked (%s)%s\n", col(C_DIM), l->n, made, l->kind, col(C_OFF));
+        c_read_list_free(l);
         return 0;
     }
     last = now_s();

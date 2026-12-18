@@ -1,4 +1,5 @@
-/* Viewer for PDF: the pages below each other, with search, marking and links.
+/* Viewer for PDF: the pages below each other, with search, marking and links. The file reader reads the
+   PDF and draws its pages (c_read_page: only the part one sees of a big page).
    The pages are drawn one by one while nothing else is to do (work), so that
    scrolling never waits; until a page is ready, an older picture of it stands in. */
 #include <stdio.h>
@@ -13,7 +14,8 @@
 #define PICTURES 40
 #define MOST_LETTERS 4000000            /* texts of pages that are kept */
 
-static CPdf *pdf;
+static CRead *pdf;
+static char note[200];                  /* what a page could not show */
 static int pages, W, H;
 static float *pw, *ph;                  /* sizes of the pages, points */
 static double *py;                      /* where each starts at zoom 1, without the gaps */
@@ -42,7 +44,14 @@ static void inside(void) {
 }
 
 /* --- Letters: searching and marking ------------------------------------------------------- */
-static CPdfText **text;
+typedef struct { int n; CPdfChar *ch; } Letters;
+static void letters_free(Letters *t) { if (t) { free(t->ch); free(t); } }
+static Letters *letters_read(CRead *r, int page) {
+    Letters *t = calloc(1, sizeof(Letters));
+    if (t && !(t->ch = c_read_page_text(r, page, &t->n))) t->n = 0;
+    return t;
+}
+static Letters **text;
 static long letters;
 typedef struct { int page, at; } Place;
 static Place from, to;                  /* marked */
@@ -52,10 +61,10 @@ static int hits, hit_cap, hit_at, seek_page = -1, seek_left, seek_jump;
 static char want[128];
 static int want_code[128], want_n;
 
-static CPdfText *letters_of(int p) {
+static Letters *letters_of(int p) {
     if (!text[p]) {
-        if (letters > MOST_LETTERS) { for (int i = 0; i < pages; i++) if (text[i]) { c_pdf_text_free(text[i]); text[i] = 0; } letters = 0; }
-        text[p] = c_pdf_text(pdf, p + 1);
+        if (letters > MOST_LETTERS) { for (int i = 0; i < pages; i++) if (text[i]) { letters_free(text[i]); text[i] = 0; } letters = 0; }
+        text[p] = letters_read(pdf, p + 1);
         if (text[p]) letters += text[p]->n;
     }
     return text[p];
@@ -64,7 +73,7 @@ static CPdfText *letters_of(int p) {
 static int small(int c) { return c == '\n' ? ' ' : c == 0x2019 ? '\'' : c_char_lower(c); }      /* (a line end counts as a space, \u2019 as ') */
 static void show_hit(void) {
     const struct Hit *h = &hit[hit_at - 1];
-    CPdfText *t = letters_of(h->page);
+    Letters *t = letters_of(h->page);
     double y;
     if (!t || h->at >= t->n) return;
     y = page_top(h->page) + t->ch[h->at].y0 * z();
@@ -76,7 +85,7 @@ static void show_hit(void) {
     inside();
 }
 static void seek(void) {                /* one more page */
-    CPdfText *t = letters_of(seek_page);
+    Letters *t = letters_of(seek_page);
     int first = hits;
     for (int i = 0; t && i + want_n <= t->n && hits < 100000; i++) {
         int k = 0;
@@ -109,7 +118,7 @@ static Place place_at(int mx, int my) {
     double y = top + my;
     Place r = {page_at(y), 0};
     float x, v, best = 1e30f;
-    CPdfText *t = letters_of(r.page);
+    Letters *t = letters_of(r.page);
     x = (mx - page_left(r.page)) / z();
     v = (float)((y - page_top(r.page)) / z());
     for (int i = 0; t && i < t->n; i++) {
@@ -128,7 +137,7 @@ static char *marked(size_t *n) {
     *n = 0;
     if (!before(a, b)) return 0;
     for (int p = a.page; p <= b.page; p++) {
-        CPdfText *t = letters_of(p);
+        Letters *t = letters_of(p);
         int i = p == a.page ? a.at : 0, e = p == b.page ? b.at : t ? t->n : 0;
         for (; t && i < e && i < t->n; i++) {
             if (k + 8 > cap) { char *q = k > C_CLIPBOARD_MAX ? 0 : realloc(out, cap = cap * 2 + 1024); if (!q) { *n = k; return out; } out = q; }
@@ -162,7 +171,7 @@ static int ready(int p, float s) {      /* -> its picture, if it covers what one
 static void make(int p, float s) {
     int x, y, w, h, i, at = 0;
     long sum = 0;
-    CWindow c;
+    uint32_t *px;
     visible(p, s, &x, &y, &w, &h);
     if ((double)pw[p] * s * ph[p] * s > WHOLE) {            /* a little more around it, so that scrolling does not need a new one at once */
         int fw = (int)(pw[p] * s + 0.5f), fh = (int)(ph[p] * s + 0.5f), mx = w / 3, my = h / 3;
@@ -185,16 +194,16 @@ static void make(int p, float s) {
         free(pic[at].px);
         pic[at].px = 0;
     }
-    memset(&c, 0, sizeof(c));
-    c.scale = 1;
-    c.w = c.pw = c.cx1 = w;
-    c.h = c.ph = c.cy1 = h;
-    c.pixels = malloc((size_t)w * h * 4);
-    if (!c.pixels) { no_room = 1; return; }                 /* (the page stays white; see info) */
-    memset(c.pixels, 255, (size_t)w * h * 4);
-    c_pdf_draw(pdf, p + 1, &c, (float)-x, (float)-y, s);
+    if (!(px = c_read_page(pdf, p + 1, s, x, y, w, h, note, sizeof(note)))) {     /* the reader draws it */
+        if (!(px = malloc((size_t)w * h * 4))) { no_room = 1; return; }               /* (it could not: white, and why) */
+        memset(px, 255, (size_t)w * h * 4);
+    } else {
+        char *t = c_read_ask(pdf, "note", 0, 0, 0);
+        snprintf(note, sizeof(note), "%s", t ? t : "");
+        free(t);
+    }
     pic[at].page = p; pic[at].scale = s; pic[at].x = x; pic[at].y = y; pic[at].w = w; pic[at].h = h;
-    pic[at].px = c.pixels;
+    pic[at].px = px;
     pic[at].used = ++clock_;
 }
 
@@ -214,7 +223,7 @@ static int work(void) {
 
 /* --- The view ------------------------------------------------------------------------------------- */
 static void spread(CWindow *c, int p, int a, int b, CColor color) {         /* letters a..b of a page lit up, joined to bars */
-    CPdfText *t = letters_of(p);
+    Letters *t = letters_of(p);
     float f = z(), x0 = page_left(p), y0 = (float)(page_top(p) - top);
     for (int i = a; t && i < b && i < t->n;) {
         CPdfChar r = t->ch[i];
@@ -310,7 +319,7 @@ static int event(const CEvent *e, CUi *ui) {
     case EV_MOUSE_UP:
         if (marking && !moved) {                            /* a click: is there a link? */
             static CPdfLink l[200];
-            int p = page_at(top + e->y), n = c_pdf_links(pdf, p + 1, l, 200);
+            int p = page_at(top + e->y), n = c_read_page_links(pdf, p + 1, l, 200);
             float x = (e->x - page_left(p)) / z(), y = (float)((top + e->y - page_top(p)) / z());
             for (int i = 0; i < n; i++) if (x >= l[i].x0 && x < l[i].x1 && y >= l[i].y0 && y < l[i].y1) { go(l[i].page - 1); break; }
             from = to;
@@ -359,33 +368,48 @@ static void info(CViewInfo *i) {
     i->found = hits;
     i->found_at = hit_at;
     i->can = C_VIEW_CAN_ZOOM | C_VIEW_CAN_FIND | C_VIEW_CAN_COPY | (pages > 1 || widest * z() + 2 * GAP > W ? C_VIEW_CAN_ARROWS : 0);
-    snprintf(i->why, sizeof(i->why), "%s", no_room ? "Not enough memory to show this page." : c_pdf_note(pdf));
+    snprintf(i->why, sizeof(i->why), "%s", no_room ? "Not enough memory to show this page." : note);
 }
 
 static int open_(const char *path, int w, int h, CViewInfo *i) {
-    static const char *const keys[] = {"Title", "Author", "Subject", "Creator", "Producer"}, *const names[] = {"Title", "Author", "Subject", "Made with", "Written by"};
-    size_t n;
-    void *d = c_file_load(path, (size_t)400 << 20, &n, 0);
-    char t[160], size[32];
+    static const char *const keys[] = {"title", "author", "subject", "creator", "producer"}, *const names[] = {"Title", "Author", "Subject", "Made with", "Written by"};
+    char t[200], size[32], *facts, *sizes, *s;
     int k = 0;
     double y = 0;
     W = w; H = h;
-    if (!d) { snprintf(i->why, sizeof(i->why), "This PDF is too big for the memory."); return -1; }
-    pdf = c_pdf_open(d, n, i->why, sizeof(i->why));
-    if (!pdf) return -1;
-    pages = c_pdf_pages(pdf);
+    pdf = c_read_open(path, 0);
+    c_read_wait(pdf, 120000);                               /* (a big page may take a while) */
+    if (!(facts = c_read_ask(pdf, "info", 0, i->why, sizeof(i->why)))) return -1;
+    if (!c_read_fact(facts, "pages", t, sizeof(t))) {
+        if (!c_read_fact(facts, "note", i->why, sizeof(i->why))) snprintf(i->why, sizeof(i->why), "This PDF cannot be read.");
+        free(facts);
+        return -1;
+    }
+    pages = atoi(t);
+    if (pages < 1 || pages > 1000000 || !(sizes = c_read_ask(pdf, "pagesizes", 0, i->why, sizeof(i->why)))) { free(facts); return -1; }
     pw = calloc((size_t)pages, sizeof(float));
     ph = calloc((size_t)pages, sizeof(float));
     py = calloc((size_t)pages, sizeof(double));
     text = calloc((size_t)pages, sizeof(*text));
     if (!pw || !ph || !py || !text) return -1;
-    for (int p = 0; p < pages; p++) { c_pdf_size(pdf, p + 1, &pw[p], &ph[p]); py[p] = y; y += ph[p]; if (pw[p] > widest) widest = pw[p]; }
-    c_size_text(size, sizeof(size), n);
+    s = sizes;
+    for (int p = 0; p < pages; p++) {                       /* "w h" a line (points): checked, the reader is believed nothing */
+        float a = 0, b = 0;
+        if (s && sscanf(s, "%f %f", &a, &b) == 2 && a > 1 && b > 1 && a < 100000 && b < 100000) { pw[p] = a; ph[p] = b; }
+        else { pw[p] = 612; ph[p] = 792; }
+        if (s && (s = strchr(s, '\n'))) s++;
+        py[p] = y; y += ph[p];
+        if (pw[p] > widest) widest = pw[p];
+    }
+    free(sizes);
+    c_read_fact(facts, "size", t, sizeof(t));
+    c_size_text(size, sizeof(size), strtoull(t, 0, 10));
     snprintf(i->kind, sizeof(i->kind), "PDF document, %d page%s", pages, pages == 1 ? "" : "s");
     for (int q = 0; q < 5; q++)
-        if (c_pdf_about(pdf, keys[q], t, sizeof(t)) && (k += snprintf(i->facts + k, sizeof(i->facts) - (size_t)k, "%s\t%s\n", names[q], t)) >= (int)sizeof(i->facts))
+        if (c_read_fact(facts, keys[q], t, sizeof(t)) && (k += snprintf(i->facts + k, sizeof(i->facts) - (size_t)k, "%s\t%s\n", names[q], t)) >= (int)sizeof(i->facts))
             k = (int)sizeof(i->facts) - 1;                  /* (full: the rest is left out) */
     snprintf(i->facts + k, sizeof(i->facts) - (size_t)k, "Pages\t%d\nPage size\t%.0f x %.0f mm\nFile size\t%s\n", pages, pw[0] * 0.352778, ph[0] * 0.352778, size);
+    free(facts);
     return 0;
 }
 

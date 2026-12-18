@@ -6,7 +6,8 @@
    They are built from lang/de/ and apps/<x>/lang/de.txt by build.py, which checks them.
 
    The file: the English text on one line, the translation on the next line after "= ".
-   Empty lines and lines starting with "#" are left out. \n is a line break, \t a tab, \\ a "\".
+   Empty lines and lines starting with "#" are left out. \n is a line break, \t a tab, \\ a "\";
+   a text that starts with "#" or "= " gets a "\" in front (\# ...).
        # Files
        Open
        = Öffnen
@@ -60,8 +61,9 @@ static int lang_parse(char *text, unsigned long n, LangPair *pairs, int slots) {
     const char *from = 0;
     int count = 0;
     while (at < n) {
+        int comment = text[at] == '#', answer = text[at] == '=' && at + 1 < n && text[at + 1] == ' ';   /* (before "\#" is undone) */
         char *line = lang_line(text, n, &at);
-        if (line[0] == '=' && line[1] == ' ') {
+        if (answer) {
             if (from && count < slots / 2) {
                 unsigned h = lang_hash(from);
                 int k = (int)(h & (unsigned)(slots - 1));
@@ -77,7 +79,7 @@ static int lang_parse(char *text, unsigned long n, LangPair *pairs, int slots) {
                 pairs[k].to = line + 2;
             }
             from = 0;
-        } else if (line[0] && line[0] != '#') from = line;
+        } else if (line[0] && !comment) from = line;
     }
     return count;
 }

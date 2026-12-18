@@ -178,6 +178,7 @@ static void html_escape(Buf *b, const char *s, size_t n) {
         else if (ch) buf_addc(b, ch);
     }
 }
+static void buf_text(Buf *b, const char *s) { html_escape(b, s, strlen(s)); }   /* a text of our own pages */
 
 static char *read_file(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
@@ -277,12 +278,12 @@ static void load_bookmarks(void) {
     if (!d) {
         /* first start: a few useful places */
         static const char *def[][2] = {
-            {"about:start", "Start"},
+            {"about:start", "Start"},                        /* (the names: in the language of the first start) */
             {"https://en.wikipedia.org/wiki/Hummingbird", "Wikipedia"},
             {"https://html.duckduckgo.com/html/", "DuckDuckGo"},
             {"http://info.cern.ch/hypertext/WWW/TheProject.html", "First website"},
         };
-        for (int i = 0; i < 4; i++) { copy_str(books[i].url, def[i][0], 1024); copy_str(books[i].title, def[i][1], 128); }
+        for (int i = 0; i < 4; i++) { copy_str(books[i].url, def[i][0], 1024); copy_str(books[i].title, c_tr(def[i][1]), 128); }
         nbooks = 4;
         return;
     }
@@ -393,16 +394,20 @@ static const char *start_css =
     "</style>";
 
 static void start_page(Buf *b) {
-    buf_adds(b, "<!DOCTYPE html><html><head><title>New Tab</title>");
+    buf_adds(b, "<!DOCTYPE html><html><head><title>");
+    buf_text(b, c_tr("New Tab"));
+    buf_adds(b, "</title>");
     buf_adds(b, start_css);
     time_t now = time(0);
     struct tm *tm = localtime(&now);
     int h = tm ? tm->tm_hour : 12;
-    const char *hi = h >= 5 && h < 12 ? "Good morning" : h >= 12 && h < 18 ? "Good afternoon" : "Good evening";
+    const char *hi = c_tr(h >= 5 && h < 12 ? "Good morning" : h >= 12 && h < 18 ? "Good afternoon" : "Good evening");
     buf_adds(b, "</head><body><div class=hero><h1 class=hi>");
     buf_adds(b, hi);
     buf_adds(b, "</h1><form action=\"about:start\" method=get><div class=sb>"
-                "<input class=q name=q placeholder=\"Search the web or type an address\"></div></form><div class=tiles>");
+                "<input class=q name=q placeholder=\"");
+    buf_text(b, c_tr("Search the web or type an address"));
+    buf_adds(b, "\"></div></form><div class=tiles>");
     for (int i = 0; i < nbooks; i++) {
         if (!strcmp(books[i].url, "about:start")) continue;
         char t[8] = "?";
@@ -426,26 +431,43 @@ static void start_page(Buf *b) {
         html_escape(b, fit, strlen(fit));
         buf_adds(b, "</span></a>");
     }
-    buf_adds(b, "</div><p class=note>Pages are shown without JavaScript: Wikipedia, news and simple sites work well; "
-                "apps like YouTube or Google Maps do not. <a href=\"about:browser\">More about it</a></p></div></body></html>");
+    buf_adds(b, "</div><p class=note>");
+    buf_text(b, c_tr("Pages are shown without JavaScript: Wikipedia, news and simple sites work well; "
+                     "apps like YouTube or Google Maps do not."));
+    buf_adds(b, " <a href=\"about:browser\">");
+    buf_text(b, c_tr("More about it"));
+    buf_adds(b, "</a></p></div></body></html>");
 }
 
 static void about_page(Buf *b) {
-    buf_adds(b, "<!DOCTYPE html><html><head><title>About Browser</title>");
+    /* (the texts one by one, so that each can be translated) */
+    static const char *const works[] = {
+        "HTML and CSS: text, fonts, colours, boxes, floats, tables, flexbox, simple grids",
+        "Pictures: PNG, JPEG and GIF (first frame)",
+        "Links, tabs, history, bookmarks, simple forms and searches",
+        "HTTPS with real certificate checks",
+        "Downloads go to the Downloads folder"};
+    static const char *const not_yet[] = {
+        "JavaScript: pages that need it stay empty or look broken (YouTube, Google Maps, web apps)",
+        "Videos, sound, SVG pictures, web fonts and animations",
+        "Logging in to most sites"};
+    buf_adds(b, "<!DOCTYPE html><html><head><title>");
+    buf_text(b, c_tr("About Browser"));
+    buf_adds(b, "</title>");
     buf_adds(b, page_css);
-    buf_adds(b, "</head><body><div class=wrap><h1>Browser for Colibri OS</h1>"
-                "<p>Version 1.0. Built from scratch: its own HTML, CSS and layout engine, "
-                "HTTP, and HTTPS with BearSSL.</p>"
-                "<div class=box><b>What works</b><ul>"
-                "<li>HTML and CSS: text, fonts, colours, boxes, floats, tables, flexbox, simple grids</li>"
-                "<li>Pictures: PNG, JPEG and GIF (first frame)</li>"
-                "<li>Links, tabs, history, bookmarks, simple forms and searches</li>"
-                "<li>HTTPS with real certificate checks</li>"
-                "<li>Downloads go to the Downloads folder</li></ul></div>"
-                "<div class=box><b>What does not work</b><ul>"
-                "<li>JavaScript: pages that need it stay empty or look broken (YouTube, Google Maps, web apps)</li>"
-                "<li>Videos, sound, SVG pictures, web fonts and animations</li>"
-                "<li>Logging in to most sites</li></ul></div></div></body></html>");
+    buf_adds(b, "</head><body><div class=wrap><h1>");
+    buf_text(b, c_tr("Browser for Colibri OS"));
+    buf_adds(b, "</h1><p>");
+    buf_text(b, c_tr("Version 1.0. Built from scratch: its own HTML, CSS and layout engine, HTTP, and HTTPS with BearSSL."));
+    buf_adds(b, "</p><div class=box><b>");
+    buf_text(b, c_tr("What works"));
+    buf_adds(b, "</b><ul>");
+    for (size_t i = 0; i < sizeof(works) / sizeof(works[0]); i++) { buf_adds(b, "<li>"); buf_text(b, c_tr(works[i])); buf_adds(b, "</li>"); }
+    buf_adds(b, "</ul></div><div class=box><b>");
+    buf_text(b, c_tr("What does not work"));
+    buf_adds(b, "</b><ul>");
+    for (size_t i = 0; i < sizeof(not_yet) / sizeof(not_yet[0]); i++) { buf_adds(b, "<li>"); buf_text(b, c_tr(not_yet[i])); buf_adds(b, "</li>"); }
+    buf_adds(b, "</ul></div></div></body></html>");
 }
 
 static void error_page(Buf *b, const char *url, const char *why, const char *detail) {
@@ -455,17 +477,23 @@ static void error_page(Buf *b, const char *url, const char *why, const char *det
     html_escape(b, host[0] ? host : url, strlen(host[0] ? host : url));
     buf_adds(b, "</title>");
     buf_adds(b, page_css);
-    buf_adds(b, "</head><body><div class=wrap><h1>This site can't be reached</h1><p>");
-    html_escape(b, why, strlen(why));
+    buf_adds(b, "</head><body><div class=wrap><h1>");
+    buf_text(b, c_tr("This site can't be reached"));
+    buf_adds(b, "</h1><p>");
+    buf_text(b, c_tr(why));                              /* (net.c's are translated already: stays) */
     buf_adds(b, "</p><p style=\"font-size:13px\">");
     html_escape(b, url, strlen(url));
     buf_adds(b, "</p><p><a href=\"");
     html_escape(b, url, strlen(url));
-    buf_adds(b, "\">Try again</a></p>");
+    buf_adds(b, "\">");
+    buf_text(b, c_tr("Try again"));
+    buf_adds(b, "</a></p>");
     if (detail && detail[0]) {
         /* the facts, for a photo of the screen when something goes wrong */
         buf_adds(b, "<div style=\"margin-top:28px;padding:12px 16px;background:#f1f3f4;border-radius:8px;font-size:12px;color:#5f6368\">"
-                    "<b>Details</b><br>");
+                    "<b>");
+        buf_text(b, c_tr("Details"));
+        buf_adds(b, "</b><br>");
         for (const char *p = detail; *p;) {
             const char *nl = strchr(p, '\n');
             size_t n = nl ? (size_t)(nl - p) : strlen(p);
@@ -491,8 +519,12 @@ static void folder_page(Buf *b, const char *path) {
     html_escape(b, path, strlen(path));
     buf_adds(b, "</title>");
     buf_adds(b, page_css);
-    buf_adds(b, "</head><body><div class=wrap><h1>Index of ");
-    html_escape(b, path, strlen(path));
+    buf_adds(b, "</head><body><div class=wrap><h1>");
+    {
+        char t[600];
+        snprintf(t, sizeof(t), c_tr("Index of %s"), path);
+        buf_text(b, t);
+    }
     buf_adds(b, "</h1><ul>");
     DIR *d = opendir(path);
     if (d) {
@@ -759,10 +791,10 @@ static void save_download(const char *url, char *data, size_t n) {
     }
     FILE *f = fopen(full, "wb");
     char msg[480];
-    if (!f) { snprintf(msg, sizeof(msg), "Could not save %s", name); c_notify(msg); return; }
+    if (!f) { snprintf(msg, sizeof(msg), c_tr("Could not save %s"), name); c_notify(msg); return; }
     fwrite(data, 1, n, f);
     fclose(f);
-    snprintf(msg, sizeof(msg), "Downloaded %s to Downloads", full + 11);
+    snprintf(msg, sizeof(msg), c_tr("Downloaded %s to Downloads"), full + 11);
     c_notify(msg);
 }
 
@@ -859,7 +891,7 @@ static void navigate_post(Tab *t, const char *url, int kind, const char *post, s
             size_t n;
             char *d = url_parse(url, &u) ? 0 : read_file(u.path, &n);
             Buf b = {0};
-            if (d) text_page(&b, url, d, n); else error_page(&b, url, "The file was not found", 0);
+            if (d) text_page(&b, url, d, n); else error_page(&b, url, c_tr("The file was not found"), 0);
             free(d);
             char shown[2100];
             snprintf(shown, sizeof(shown), "view-source:%s", url);
@@ -875,7 +907,7 @@ static void navigate_post(Tab *t, const char *url, int kind, const char *post, s
         if (stat(u.path, &st) == 0 && S_ISDIR(st.st_mode)) { folder_page(&b, u.path); commit_html(t, url, &b); return; }
         size_t n;
         char *d = read_file(u.path, &n);
-        if (!d) { error_page(&b, url, "The file was not found", 0); commit_html(t, url, &b); return; }
+        if (!d) { error_page(&b, url, c_tr("The file was not found"), 0); commit_html(t, url, &b); return; }
         if (c_ends_with(u.path, ".html") || c_ends_with(u.path, ".htm") || c_ends_with(u.path, ".xhtml")) commit(t, url, d, n, 0);
         else if (c_ends_with(u.path, ".png") || c_ends_with(u.path, ".jpg") || c_ends_with(u.path, ".jpeg") || c_ends_with(u.path, ".gif")) {
             buf_adds(&b, "<!DOCTYPE html><html><head><title>");
@@ -897,7 +929,7 @@ static void navigate_post(Tab *t, const char *url, int kind, const char *post, s
     if (!strncmp(url, "mailto:", 7) || !strncmp(url, "tel:", 4)) { c_notify("E-mail and phone links are not supported"); return; }
     if (strncmp(url, "http:", 5) && strncmp(url, "https:", 6)) {
         Buf b = {0};
-        error_page(&b, url, "This kind of address is not supported", 0);
+        error_page(&b, url, c_tr("This kind of address is not supported"), 0);
         commit_html(t, url, &b);
         return;
     }
@@ -1381,8 +1413,8 @@ static void bubble_text(char *text, int max) {
         char host[256] = "";
         Url u;
         if (!url_parse(t->pending_url, &u)) copy_str(host, u.host, sizeof(host));
-        snprintf(text, max, fetch_connecting(t->main) ? "Connecting to %s..." : "Waiting for %s...", host);
-    } else if (t && loading(t)) copy_str(text, "Loading pictures...", max);
+        snprintf(text, max, c_tr(fetch_connecting(t->main) ? "Connecting to %s..." : "Waiting for %s..."), host);
+    } else if (t && loading(t)) copy_str(text, c_tr("Loading pictures..."), max);
 }
 
 /* the overlays drawn on top of the page in the window */
@@ -1688,7 +1720,7 @@ static void draw_tabs(void) {
         int title_w = w - 12 - 16 - 8 - (show_close ? 28 : 8);
         if (title_w > 10) {
             char fit[300];
-            fit_text(t->title[0] ? t->title : (t->main ? "Loading..." : "New Tab"), f_tab, title_w, fit, sizeof(fit));
+            fit_text(t->title[0] ? t->title : c_tr(t->main ? "Loading..." : "New Tab"), f_tab, title_w, fit, sizeof(fit));
             c_text(&win, cx + 24, 6 + (TABS_H - 6 - c_font_height(f_tab)) / 2, fit, f_tab, active ? col.text : col.dim);
         }
         if (show_close) {
@@ -1769,7 +1801,7 @@ static void draw_toolbar(void) {
         int off = addr_text_x(t->typed, text_w, caret_px);
         int full = c_text_width(t->typed, f_url);
         if (addr_all && t->typed[0]) c_fill(&win, tx - off, ty, full, fh, (col.accent & 0xFFFFFF) | 0x50000000);
-        if (!t->typed[0]) c_text(&win, tx, ty, "Search or type a web address", f_url, col.dim);
+        if (!t->typed[0]) c_text(&win, tx, ty, c_tr("Search or type a web address"), f_url, col.dim);
         c_text(&win, tx - off, ty, t->typed, f_url, col.text);
         if (caret_on && !addr_all) c_fill(&win, tx - off + caret_px, ty, 1, fh, col.text);
         c_clip(&win, 0, 0, 0, 0);
@@ -1778,14 +1810,14 @@ static void draw_toolbar(void) {
     /* not editing: the page's address, the host darker */
     const char *u = t->main ? t->pending_url : t->url;
     if (!strcmp(u, "about:start")) {
-        c_text(&win, tx, ty, "Search or type a web address", f_url, col.dim);
+        c_text(&win, tx, ty, c_tr("Search or type a web address"), f_url, col.dim);
         return;
     }
     int secure = !strncmp(u, "https:", 6) && (t->main || !t->is_error), plain = !strncmp(u, "http:", 5);
     if (secure) { draw_lock(tx, py + ph / 2 - 8, col.dim); tx += 22; text_w -= 22; }
     else if (plain) {
-        int w = c_text_width("Not secure", f_small);
-        c_text(&win, tx, py + (ph - c_font_height(f_small)) / 2, "Not secure", f_small, col.dim);
+        int w = c_text_width(c_tr("Not secure"), f_small);
+        c_text(&win, tx, py + (ph - c_font_height(f_small)) / 2, c_tr("Not secure"), f_small, col.dim);
         c_fill(&win, tx + w + 8, py + 9, 1, ph - 18, col.line);
         tx += w + 17;
         text_w -= w + 17;
@@ -1826,7 +1858,7 @@ static void draw_bookbar(void) {
     int y = TABS_H + TOOL_H;
     c_fill(&win, 0, y, win.w, BOOK_H, col.toolbar);
     if (!nbooks) {
-        c_text(&win, 12, y + (BOOK_H - c_font_height(f_small)) / 2, "Bookmarks appear here (click the star in the address bar)", f_small, col.dim);
+        c_text(&win, 12, y + (BOOK_H - c_font_height(f_small)) / 2, c_tr("Bookmarks appear here (click the star in the address bar)"), f_small, col.dim);
         return;
     }
     for (int i = 0; i < nbooks; i++) {
@@ -1929,7 +1961,7 @@ static void frame_(void) {
     if (!(dirty_all | dirty_chrome | dirty_page)) return;
     /* the window's title follows the tab in front */
     static char shown_title[256] = "\x01";
-    const char *want = T() ? (T()->title[0] ? T()->title : "New Tab") : "Browser";
+    const char *want = T() ? (T()->title[0] ? T()->title : c_tr("New Tab")) : c_tr("Browser");
     if (strcmp(shown_title, want)) { copy_str(shown_title, want, sizeof(shown_title)); c_window_title(&win, shown_title); }
     if (dirty_all) { dirty_chrome = 1; dirty_page = 1; }
     if (dirty_page) paint_rows(0, pg.h);
@@ -2049,7 +2081,7 @@ static void focus_address(void) {
 static void save_page(Tab *t) {
     if (!t || !t->source) return;
     char name[200], path[1024];
-    copy_str(name, t->title[0] ? t->title : "page", 160);
+    copy_str(name, t->title[0] ? t->title : c_tr("page"), 160);
     for (char *p = name; *p; p++) if (*p == '/' || *p == '\\' || *p == ':' || *p == '?' || *p == '*' || *p == '"' || (unsigned char)*p < 32) *p = '_';
     strcat(name, ".html");
     frame();                                            /* the window is up to date before the dialog */
@@ -2057,8 +2089,8 @@ static void save_page(Tab *t) {
     FILE *f = fopen(path, "wb");
     char msg[300];
     const char *sl = strrchr(path, '/');
-    if (f && fwrite(t->source, 1, t->source_len, f) == t->source_len) snprintf(msg, sizeof(msg), "Saved %s", sl ? sl + 1 : path);
-    else snprintf(msg, sizeof(msg), "Could not save %s", sl ? sl + 1 : path);
+    if (f && fwrite(t->source, 1, t->source_len, f) == t->source_len) snprintf(msg, sizeof(msg), c_tr("Saved %s"), sl ? sl + 1 : path);
+    else snprintf(msg, sizeof(msg), c_tr("Could not save %s"), sl ? sl + 1 : path);
     if (f) fclose(f);
     c_notify(msg);
     dirty_all = 1;
@@ -2499,24 +2531,24 @@ static void right_click(int mx, int my) {
     int hk = hit_book(mx, my);
     if (hk >= 0) {
         copy_str(pop_url, books[hk].url, sizeof(pop_url));
-        popup_add("Open in New Tab", P_BOOK_OPEN_TAB);
-        popup_add("Rename...", P_BOOK_RENAME);
-        popup_add("Delete Bookmark", P_BOOK_DELETE);
+        popup_add(c_tr("Open in New Tab"), P_BOOK_OPEN_TAB);
+        popup_add(c_tr("Rename..."), P_BOOK_RENAME);
+        popup_add(c_tr("Delete Bookmark"), P_BOOK_DELETE);
     } else if (my >= top_h() && t) {
         Item *it = item_at(t, mx, my, 1);
         if (it && it->link && it->link->tag == T_A) {
             link_url(t, it->link, pop_url, sizeof(pop_url));
-            popup_add("Open Link in New Tab", P_OPEN_TAB);
-            popup_add("Open Link", P_OPEN_HERE);
+            popup_add(c_tr("Open Link in New Tab"), P_OPEN_TAB);
+            popup_add(c_tr("Open Link"), P_OPEN_HERE);
             popup_add("-", 0);
         }
-        popup_add("Back", M_BACK);
-        popup_add("Forward", M_FORWARD);
-        popup_add("Reload", M_RELOAD);
+        popup_add(c_tr("Back"), M_BACK);
+        popup_add(c_tr("Forward"), M_FORWARD);
+        popup_add(c_tr("Reload"), M_RELOAD);
         popup_add("-", 0);
-        popup_add("Bookmark This Page", M_BOOKMARK);
-        popup_add("Save Page As...", M_SAVE_PAGE);
-        popup_add("View Page Source", M_SOURCE);
+        popup_add(c_tr("Bookmark This Page"), M_BOOKMARK);
+        popup_add(c_tr("Save Page As..."), M_SAVE_PAGE);
+        popup_add(c_tr("View Page Source"), M_SOURCE);
     } else return;
     pop.open = 1;
     dirty_all = 1;

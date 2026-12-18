@@ -1,10 +1,11 @@
-/* Draws a file on the Mac with the SDK's own code, to look at it or compare it:
+/* Draws a file on the Mac with the file reader's and the SDK's own code, to look at it or compare it:
      show <what> <file> <page> <scale> <out.png>     (tests/host/show.py builds and starts it) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "colibri.h"
 #include "stubs.h"
+#include "reader.h"              /* (the file reader's parts: they draw what they read) */
 
 static void canvas(CWindow *c, int w, int h, uint32_t color) {
     memset(c, 0, sizeof(*c));
@@ -47,12 +48,33 @@ static void shapes(CWindow *c) {
     c_paint_end(&keep);
 }
 
+/* every symbol (but "Aa", that is a font's) in every kind, on light and on dark: show icons x 0 <size> out.png */
+CTheme c_theme;
+static void icons(CWindow *c, int size) {
+    static const int syms[] = { C_SYM_GEAR, C_SYM_INFO, C_SYM_USERS, C_SYM_NETWORK, C_SYM_REMOTE, C_SYM_COMPUTER, C_SYM_DESKTOP,
+        C_SYM_SYSTEM, C_SYM_BATTERY, C_SYM_APPEARANCE, C_SYM_GLOBE, C_SYM_KEYBOARD, C_SYM_APPS, C_SYM_DOCUMENTS, C_SYM_FOLDER, C_SYM_DOWNLOADS };
+    static const CColor colours[] = { C_RGB(142, 146, 160), C_RGB(10, 132, 255), C_RGB(255, 159, 10), C_RGB(10, 132, 255), C_RGB(46, 196, 182),
+        C_RGB(88, 86, 214), C_RGB(10, 132, 255), C_RGB(88, 86, 214), C_RGB(52, 199, 89), C_RGB(10, 132, 255), C_RGB(10, 132, 255),
+        C_RGB(142, 146, 160), C_RGB(255, 149, 0), C_RGB(230, 70, 110), C_RGB(52, 170, 220), C_RGB(48, 176, 120) };
+    int n = (int)(sizeof(syms) / sizeof(syms[0])), step = size + size / 2, half = 5 * step + size / 2;
+    canvas(c, n * step + size / 2, 2 * half, 0xFFFAFAFC);
+    for (int y = half; y < 2 * half; y++) for (int x = 0; x < c->w; x++) c->pixels[y * c->w + x] = 0xFF1E2028;
+    for (int dark = 0; dark < 2; dark++) {
+        c_theme.dark = dark;
+        for (int k = 0; k < 5; k++)
+            for (int i = 0; i < n; i++)
+                c_draw_icon(c, size / 2 + i * step, dark * half + size / 2 + k * step, size, syms[i], C_ICON_TILE + k,
+                            k == 4 ? (dark ? C_RGB(242, 244, 248) : C_RGB(24, 26, 32)) : colours[i]);
+    }
+}
+
 extern const char *c_fonts_folder;
 int main(int argc, char **argv) {
     CWindow c;
     if (argc < 6) return 2;
     if (getenv("FONTS")) c_fonts_folder = getenv("FONTS");
     if (!strcmp(argv[1], "shapes")) shapes(&c);
+    else if (!strcmp(argv[1], "icons")) icons(&c, atoi(argv[4]));
 #ifdef WITH_PDF
     else if (!strcmp(argv[1], "pdf")) {
         size_t n;

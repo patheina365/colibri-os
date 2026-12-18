@@ -32,6 +32,12 @@ static void show_message(const char *t) {
     message_until = c_millis() + 2500;
 }
 
+/* a button as wide as its word in the language now (c_button writes it bold), at least min */
+static int button_w(const char *label, int min) {
+    int w = c_text_width(c_tr(label), C_FONT_BOLD) + 28;
+    return w > min ? w : min;
+}
+
 static void update_title(void) { c_window_document(&win, path, 0, c_textview_modified(text)); }
 
 static void fresh(void) {
@@ -70,8 +76,8 @@ static void ask_first(int what) {
 static void save(void) {                /* to path */
     if (!path[0]) { want_save_as = 1; return; }
     if (c_is_system_path(path) && c_sudo(0, 0) != 0) { sudo_for_save = 1; return; }
-    if (c_textview_save(text, path) < 0) { show_message("Could not save (the old file is unchanged)"); next = NOTHING; return; }
-    show_message("Saved");
+    if (c_textview_save(text, path) < 0) { show_message(c_tr("Could not save (the old file is unchanged)")); next = NOTHING; return; }
+    show_message(c_tr("Saved"));
     if (next) go_on();
 }
 
@@ -79,13 +85,17 @@ static void save(void) {                /* to path */
 static void draw(void) {
     int bottom = STATUS + (finder.on ? C_FINDBAR_H : 0), line, column, n, at;
     char t[300];
+    int w_new = button_w("New", 64), w_open = button_w("Open", 76), w_save = button_w("Save", 88), bx = 12;
     c_fill(&win, 0, 0, win.w, win.h, c_theme.background);
     c_toolbar(&win, 0, 0);
-    if (c_button(&win, &ui, 12, (C_TOOLBAR_H - C_BUTTON_H) / 2, 64, C_BUTTON_H, "New", 0)) ask_first(NEW);
-    if (c_button(&win, &ui, 84, (C_TOOLBAR_H - C_BUTTON_H) / 2, 76, C_BUTTON_H, "Open", 0)) ask_first(OPEN);
-    if (c_button(&win, &ui, 168, (C_TOOLBAR_H - C_BUTTON_H) / 2, 88, C_BUTTON_H, "Save", 1) && !only_read[0]) save();
-    snprintf(t, sizeof(t), "%s", path[0] ? path : "Untitled");
-    c_clip(&win, 270, 0, win.w - 286, C_TOOLBAR_H);
+    if (c_button(&win, &ui, bx, (C_TOOLBAR_H - C_BUTTON_H) / 2, w_new, C_BUTTON_H, "New", 0)) ask_first(NEW);
+    bx += w_new + 8;
+    if (c_button(&win, &ui, bx, (C_TOOLBAR_H - C_BUTTON_H) / 2, w_open, C_BUTTON_H, "Open", 0)) ask_first(OPEN);
+    bx += w_open + 8;
+    if (c_button(&win, &ui, bx, (C_TOOLBAR_H - C_BUTTON_H) / 2, w_save, C_BUTTON_H, "Save", 1) && !only_read[0]) save();
+    bx += w_save + 14;
+    snprintf(t, sizeof(t), "%s", path[0] ? path : c_tr("Untitled"));
+    c_clip(&win, bx, 0, win.w - bx - 16, C_TOOLBAR_H);
     c_text_right(&win, win.w - 16, 17, t, C_FONT_NORMAL, c_theme.text_dim);
     c_clip(&win, 0, 0, 0, 0);
 
@@ -101,11 +111,11 @@ static void draw(void) {
     if (c_millis() < message_until) c_text(&win, 14, win.h - STATUS + 6, message, C_FONT_NORMAL, c_theme.accent);
     else {
         if (only_read[0]) snprintf(t, sizeof(t), "%s", only_read);
-        else snprintf(t, sizeof(t), "%d lines", c_textview_count(text));
+        else { int n = c_textview_count(text); snprintf(t, sizeof(t), c_tr(n == 1 ? "%d line" : "%d lines"), n); }
         c_text(&win, 14, win.h - STATUS + 6, t, C_FONT_NORMAL, c_theme.text_dim);
     }
     c_textview_cursor(text, &line, &column);
-    snprintf(t, sizeof(t), "Line %d, Column %d", line, column);
+    snprintf(t, sizeof(t), c_tr("Line %d, Column %d"), line, column);
     c_text_right(&win, win.w - 14, win.h - STATUS + 6, t, C_FONT_NORMAL, c_theme.text_dim);
 
     if (sudo_for_save) {
@@ -185,7 +195,7 @@ int main(int argc, char **argv) {
             int open_ = want_open;
             want_open = want_save_as = 0;
             if (open_) { if (c_open_dialog(&win, "Open", 0, p, sizeof(p))) load(p); }
-            else if (c_save_dialog(&win, "Save", path[0] ? path : "Untitled.txt", p, sizeof(p))) {
+            else if (c_save_dialog(&win, "Save", path[0] ? path : c_tr("Untitled.txt"), p, sizeof(p))) {
                 snprintf(path, sizeof(path), "%s", p);
                 c_textview_named(text, path);
                 save();

@@ -58,6 +58,9 @@ def run(cmd):
 def build_sdk():
     folder = os.path.join(BUILD, "sdk")
     os.makedirs(folder, exist_ok=True)
+    for o in glob.glob(os.path.join(folder, "*.o")):      # parts that left the SDK (tests/build_tests.py takes all of them)
+        if not os.path.exists(os.path.join(HERE, "sdk", "lib", os.path.basename(o)[:-2] + ".c")):
+            os.remove(o)
     objects = []
     for f in sorted(os.listdir(os.path.join(HERE, "sdk", "lib"))):
         if f.endswith(".c"):
@@ -360,6 +363,34 @@ def build_commands(sdk):
             shutil.copy(prog, os.path.join(dst, n))
             made.append(n)
     print("  Commands   %d in /system/bin: %s" % (len(made), " ".join(sorted(made))))
+
+
+def build_reader(sdk):
+    """The file reader, /system/bin/open: the only program that reads pictures, PDF, 3D models, Office files,
+    archives ... (reader/). Programs ask it (sdk/lib/read.c); people too (open --info FILE ...)."""
+    if not os.path.exists(LLD):
+        return
+    src = os.path.join(HERE, "reader")
+    obj_dir = os.path.join(BUILD, "reader")
+    os.makedirs(obj_dir, exist_ok=True)
+    objects = []
+    try:
+        for f in sorted(os.listdir(src)):
+            if f.endswith(".c"):
+                o = os.path.join(obj_dir, f[:-2] + ".o")
+                run(APP_FLAGS + ["-I" + src, "-I" + os.path.join(HERE, "sdk", "lib"), "-c", "-o", o, os.path.join(src, f)])
+                objects.append(o)
+        prog = os.path.join(obj_dir, "open")
+        run([LLD, "-static", "-pie", "--no-dynamic-linker", "-z", "norelro", "-z", "noexecstack",
+             "--gc-sections", "-e", "_start", "-o", prog] + objects + sdk)
+    except SystemExit as e:
+        print("  Reader     FAILED, left out (%s)" % e)
+        left_out.append("open")
+        return
+    dst = os.path.join(STICK, "COLIBRI", "SYSTEM", "BIN")
+    os.makedirs(dst, exist_ok=True)
+    shutil.copy(prog, os.path.join(dst, "open"))
+    print("  Reader     /system/bin/open %d KB" % (os.path.getsize(prog) // 1024))
 
 
 def build_wifi():
@@ -665,6 +696,7 @@ def main():
     build_apps(sdk)
     build_viewers(sdk)
     build_commands(sdk)
+    build_reader(sdk)
     build_runtimes()
     build_nvidia()
     build_wifi()

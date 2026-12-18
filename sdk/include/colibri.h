@@ -109,7 +109,17 @@ char *c_paste_text(size_t *n);                                   /* malloc'd, wi
 void c_size_text(char *out, int max, unsigned long long bytes);  /* "512 bytes", "1.5 KB", "12.3 MB", "2.0 GB" */
 float c_ease(float t);                        /* animations: 0..1 -> 0..1, slow at both ends (outside 0..1: clamped) */
 
-/* --- Theme (follows glass and light/dark from the settings) ----------------- */
+/* --- Theme: the colours to draw with -----------------------------------------
+   c_theme follows the settings (light or dark, glass or not) by itself: draw with c_theme.text,
+   c_theme.surface ... and every control does too. c_theme.dark / c_theme.glass say how it looks
+   now; system_dark / system_glass what the settings say (also when the app chose otherwise).
+   An app decides for itself:
+     c_look(C_LOOK_LIGHT, C_LOOK_SYSTEM);   always light (a drawing program), glass as the settings say
+     c_look(C_LOOK_SYSTEM, C_LOOK_OFF);     light or dark as the settings say, never glass
+     c_look(C_LOOK_SYSTEM, C_LOOK_SYSTEM);  back to following the settings (the start value)
+   Only one part looks different (a dark picture area in a light window):
+     CTheme keep = c_theme;  c_theme_make(&c_theme, 1, 0);  ...draw that part...  c_theme = keep;
+   When the settings change, the window gets EV_REDRAW and c_theme is made again. */
 typedef struct {
     CColor background;          /* window background (transparent with glass) */
     CColor surface;             /* cards, fields */
@@ -117,10 +127,14 @@ typedef struct {
     CColor text, text_dim;
     CColor line;
     CColor accent, accent_text;
-    int glass, dark;
+    int glass, dark;            /* how it looks in this app now */
+    int system_glass, system_dark;  /* what the settings say */
 } CTheme;
 extern CTheme c_theme;
 void c_theme_load(void);        /* c_event calls it on EV_REDRAW, c_window_open too */
+enum { C_LOOK_SYSTEM, C_LOOK_LIGHT, C_LOOK_DARK, C_LOOK_OFF };
+void c_look(int dark, int glass);                    /* dark: C_LOOK_SYSTEM / LIGHT / DARK; glass: C_LOOK_SYSTEM / OFF */
+void c_theme_make(CTheme *out, int dark, int glass); /* the colours for a part that looks different */
 
 /* --- Controls (immediate mode: draw everything again each frame) ------------ */
 #define C_DOUBLE_CLICK 450      /* two clicks within so many milliseconds are a double click */
@@ -236,6 +250,16 @@ void c_language_set(int lang);              /* for everyone, at once (Setup, Set
 const char *c_language_code(int lang);      /* "en", "de" ("" = no such language) */
 const char *c_language_name(int lang);      /* "English", "Deutsch" -- each in its own language */
 int c_language_check(void);                 /* (c_event) asks again: 1 = it changed since the last time */
+/* Region: the cities to pick a time zone by (one list for Setup, Settings and "timezone") */
+typedef struct { const char *city, *country; int minutes, dst; } CCity;   /* minutes ahead of UTC; dst 1 = Europe's summer time, 2 = North America's */
+int c_city_count(void);
+const CCity *c_city(int i);                 /* 0 = no such */
+int c_city_find(const char *name);          /* "berlin", "Mün", "Munich" -> its number, -1 = none */
+int c_city_offset(int city, long long utc); /* minutes ahead of UTC there at that moment (with summer time) */
+int c_time_zone(void);                      /* the city the clock follows, -1 = none chosen */
+int c_time_zone_set(int city);              /* the clock follows that city from now on; 0 = ok */
+long long c_days(int y, int m, int d);      /* days since 1 January 1970 */
+const char *c_keyboard_name(int layout);    /* C_KEYS_DE -> "German (QWERTZ)" (pass it through c_tr); the layout: c_setting(SET_KEYBOARD) */
 char c_decimal_point(void);                 /* '.' or ',' (German: 1,5 MB) */
 const char *c_tr_keys(const char *keys, char *out, int max);   /* "Ctrl+Shift+S" -> "Strg+Umschalt+S" (the key names translated); -> out */
 
@@ -383,28 +407,49 @@ float c_outline_advance(const COutline *o, int glyph);              /* how far t
 int c_outline_name(const COutline *o, int which, char *out, int max);   /* its own name (TrueType, OpenType): 1 family, 2 style, 4 full name, 5 version. -> length, 0 = none */
 void c_outline_lines(const COutline *o, float *up, float *down);    /* above and below the line (down < 0) */
 
-/* --- ZIP files (sdk/lib/archive.c) ----------------------------------------------------------------------
-   What is inside, and one file out of it (whole and with the right checksum, or not at all). The ZIP
-   is read from memory (data must stay while it is open) or from its file. Names are as the ZIP says
-   them (UTF-8): before writing anything with them, check them */
-typedef struct CZip CZip;
-typedef struct { const char *name; uint64_t size, packed; int folder, locked, readable, link; } CZipEntry;    /* locked: a password; link: a Unix link */
-CZip *c_zip_open(const unsigned char *data, size_t n, char *why, int max);    /* 0 = not a (whole) ZIP; why says it */
-CZip *c_zip_open_file(const char *path, char *why, int max);
-int c_zip_count(const CZip *z);
-int c_zip_entry(const CZip *z, int i, CZipEntry *e);                         /* 0 = ok */
-int c_zip_find(const CZip *z, const char *name);                             /* -> its number, -1 = not there */
-unsigned char *c_zip_read(const CZip *z, int i, size_t most, size_t *n, char *why, int max);   /* malloc'd (a 0 is not added) */
-void c_zip_close(CZip *z);
-/* Any archive: ZIP, TAR, TAR packed with gzip (.tar.gz, .tgz), one gzip file (.gz) */
-typedef struct CArchive CArchive;
-typedef struct { const char *name; uint64_t size; int folder, link, locked, readable; } CArchiveEntry;
-CArchive *c_archive_open(const char *path, char *why, int max);
-int c_archive_count(const CArchive *a);
-int c_archive_entry(const CArchive *a, int i, CArchiveEntry *e);
-unsigned char *c_archive_read(const CArchive *a, int i, size_t most, size_t *n, char *why, int max);
-const char *c_archive_kind(const CArchive *a);                               /* "ZIP", "TAR (gzip)" ... */
-void c_archive_close(CArchive *a);
+/* --- Reading files: the system's file reader (/system/bin/open, source reader/) ---------------------------
+   Nothing in a program reads pictures, PDF, 3D models, Office files, archives ... itself: it asks the reader,
+   which runs confined (it may read only the file's folder; C_READ_FOLDERS: also the folders below it, for a
+   glTF model's pictures). A broken or wicked file can only end the reader: the answer is then 0 and why
+   says so; the next question starts a new reader. The questions are the same as the command's:
+     open --info FILE    "info"            what it is: lines "name TAB value" (type, kind, size, pages, width ...)
+     open --text FILE    "text"            its text, UTF-8 (documents, PDF, text files)
+     open --list FILE    "list"            an archive: a head line "kind TAB files", then "size TAB how TAB name"
+                         "part N"          the bytes of file N of an archive (checked)
+     open --table FILE   "table"           a table: "rows TAB cols", then the cells, TSV (\t \n \\ inside are written so)
+                         "picture W H"     pixels that fit into W x H (0 0 = as big as it is): pictures, drawings, PDF
+                         "page N SCALE X Y W H"  page N of a PDF, SCALE pixels per point (its part X, Y, W x H; W 0 = all)
+                         "pagesizes"       a line "w h" (points) for each page; "note": what a page could not show
+                         "pagetext N"      its letters and where they are (CPdfChar); "links N" (CPdfLink)
+                         "drawing K X Y W H"  an SVG drawing, K pixels per point: its part X, Y, W x H
+                         "sample W K"      a font's letters and sentences, W real pixels wide, K pixels per point
+                         "workbook"        an Excel workbook (.xlsx) to take over: sheets, cells, formulas, looks (reader/workbook.c)
+                         "model"           a 3D model (c_read_model)
+                         "markdown W ZOOM" Markdown laid out for a width (c_read_markdown)
+   CRead *r = c_read_open(path, 0); char *t = c_read_text(r, &n, why, sizeof(why)); ... c_read_close(r); */
+typedef struct CRead CRead;
+enum { C_READ_FOLDERS = 1 };
+CRead *c_read_open(const char *path, int how);                      /* starts the reader at the first question; 0 = no memory */
+void c_read_close(CRead *r);
+void c_read_wait(CRead *r, int ms);                                 /* how long one answer may take (60 s at first) */
+void *c_read_ask(CRead *r, const char *question, size_t *n, char *why, int max);   /* malloc'd, a 0 behind it; 0 = no (why) */
+void *c_read_ask_data(CRead *r, const char *question, const void *data, size_t n, const char *name, size_t *out_n, char *why, int max);   /* about these bytes (name: for its kind) */
+int c_read_fact(const char *info, const char *name, char *out, int max);    /* one line of an "info" answer -> 1 = there */
+int c_read_fields(char *line, char **f, int most);                 /* a line of an answer into its fields (in place, \t \n \\ undone) -> how many */
+typedef struct { const char *name; uint64_t size; int folder, link, locked, readable; } CReadEntry;   /* locked: a password */
+typedef struct { char kind[32], single[256]; int n; CReadEntry *e; char *text; } CReadList;    /* single: a lone .gz, what is in it */
+CReadList *c_read_list(CRead *r, char *why, int max);              /* what is in an archive ("list") */
+void c_read_list_free(CReadList *l);
+char *c_read_text(CRead *r, size_t *n, char *why, int max);
+uint32_t *c_read_pixels(CRead *r, const char *question, int *w, int *h, char *why, int max);         /* any question whose answer is a picture */
+uint32_t *c_read_picture(CRead *r, int w, int h, int *pw, int *ph, int *alpha, char *why, int max);   /* malloc'd pixels */
+uint32_t *c_read_page(CRead *r, int page, float scale, int x, int y, int w, int h, char *why, int max);    /* a PDF page (1 ...): its part x, y, w x h
+                                                                    (real pixels) at scale pixels per point, w * h pixels; w = 0: all of it */
+typedef struct CTable CTable;                                       /* a table: CSV, TSV (sdk/lib/table.c) */
+CTable *c_read_table(CRead *r, char *why, int max);
+void c_table_size(const CTable *t, int *rows, int *cols);
+const char *c_table_cell(const CTable *t, int row, int col);        /* a cell that is not there: "" */
+void c_table_free(CTable *t);
 /* Unpacking, like the Mac's Archive Utility: into a new folder next to the archive ("Photos", "Photos 2"
    ...; where nothing may be written: in Documents), a single .gz file as its file. Nothing is ever
    overwritten, the archive stays. First all is checked -- names with .. or from the top, passwords,
@@ -413,115 +458,44 @@ void c_archive_close(CArchive *a);
    0 = done (made: where; why: a note, e.g. links that were left out), < 0 = not (why says why) */
 int c_unpack(const char *path, char *made, int made_max, char *why, int max, int (*step)(void *ctx, uint64_t done, uint64_t all), void *ctx);
 
-/* --- JSON (sdk/lib/json.c) --------------------------------------------------------------------------
-   The whole text becomes a tree; asking for what is not there gives an empty node, never 0:
-   c_json_num(c_json_at(c_json_get(root, "scale"), 1), 1) */
-enum { C_JSON_NONE, C_JSON_NULL, C_JSON_FALSE, C_JSON_TRUE, C_JSON_NUMBER, C_JSON_TEXT, C_JSON_LIST, C_JSON_OBJECT };
-typedef struct CJson { int type, n; double num; const char *text; struct CJson *items; const char **keys; struct CJsonDoc *doc; } CJson;
-CJson *c_json_parse(const char *text, size_t n, char *why, int max);         /* 0 = broken (why says where) */
-void c_json_free(CJson *root);
-const CJson *c_json_get(const CJson *object, const char *key);
-const CJson *c_json_at(const CJson *list, int i);
-int c_json_count(const CJson *list_or_object);
-double c_json_num(const CJson *o, double otherwise);
-const char *c_json_text(const CJson *o);                                     /* "" when it is no text */
+/* --- 3D models, drawn (sdk/lib/model.c); the reader reads them: c_read_model -------------------------------
+   Up is +Y; models made for 3D printers (+Z up) are turned. Drawing: into a rectangle of a window, over what
+   is there; fine = smooth edges (slower, when still) */
+typedef struct CModel CModel;
+typedef struct { int points, triangles, parts, pictures; float size[3]; char format[24], units[16], note[160]; } CModelInfo;   /* size: x, y (up), z */
+typedef struct { float turn, tilt, distance, x, y; } CModelView;     /* turn about up, tilt (radians); how far; moved (model units) */
+CModel *c_read_model(CRead *r, char *why, int max);
+CModel *c_model_unpack(const void *data, size_t n, char *why, int max);   /* as the reader sends it: every number is checked */
+void c_model_free(CModel *m);
+void c_model_info(const CModel *m, CModelInfo *info);
+void c_model_view_fit(const CModel *m, CModelView *v);                /* all of it, a little from above */
+void c_model_draw(CModel *m, const CModelView *v, CWindow *c, int x, int y, int w, int h, int fine);
+
+/* --- Markdown to read (sdk/lib/markdown.c): laid out by the reader for a width (points) and a zoom (1 =
+   normal); c_markdown_draw draws it at x, y, scrolled by scroll, h high */
+typedef struct CMarkdown CMarkdown;
+CMarkdown *c_read_markdown(CRead *r, int width, float zoom, char *why, int max);
+CMarkdown *c_markdown_unpack(const void *data, size_t n, float zoom);
+int c_markdown_height(const CMarkdown *m);
+void c_markdown_draw(CMarkdown *m, CWindow *c, int x, int y, int scroll, int h);
+int c_markdown_find(CMarkdown *m, const char *what);        /* lights up where it is -> how many; "" = none */
+int c_markdown_found(CMarkdown *m, int which, int *y);      /* the place to show (1 ... found): its y; -> which, 0 = none */
+void c_markdown_free(CMarkdown *m);
+
+/* --- PDF pages: their letters and links, as "pagetext N" and "links N" send them -------------------------- */
+typedef struct { int code; float x0, y0, x1, y1; } CPdfChar;             /* a letter (Unicode) and its box on the page, in points from the top left; '\n' and ' ' are put in where they belong */
+typedef struct { float x0, y0, x1, y1; int page; } CPdfLink;             /* a place to click, and the page it leads to */
+CPdfChar *c_read_page_text(CRead *r, int page, int *n);                  /* malloc'd, 0 = none */
+int c_read_page_links(CRead *r, int page, CPdfLink *out, int max);       /* -> how many */
+
 /* A number (12, -3.5e-2) at s, not reading at or behind end. *after: behind it, = s when there is none */
 double c_number_read(const char *s, const char *end, const char **after);
 /* base64 (sdk/lib/base64.c): what is not a base64 letter is passed over; also the kind for links (- _). malloc'd */
 unsigned char *c_base64_decode(const char *s, size_t n, size_t *out_n);
 char *c_base64_encode(const void *data, size_t n);                              /* with = at the end, and a 0 */
 
-/* --- XML, piece by piece (sdk/lib/xml.c) -----------------------------------------------------------
-   CXml x; c_xml_start(&x, text, n); while ((k = c_xml_next(&x)) != C_XML_END) ... For a tag: x.name
-   ("m:color"), x.local ("color"), x.closing (</...>), x.empty (<.../>), and c_xml_attr. For text:
-   x.text, x.text_n as they are (c_xml_decode makes &amp; ... into letters; x.raw: CDATA, nothing to decode) */
-enum { C_XML_END, C_XML_TAG, C_XML_TEXT };
-typedef struct { const char *d; size_t n, at; char name[64]; const char *local; int closing, empty, raw; const char *attrs, *text; size_t attrs_n, text_n; } CXml;
-void c_xml_start(CXml *x, const char *data, size_t n);
-int c_xml_next(CXml *x);
-int c_xml_attr(const CXml *x, const char *name, char *out, int max);         /* 1 = it has it. "x" finds x and m:x */
-int c_xml_decode(const char *s, size_t n, char *out, int max);               /* -> its length */
-
-/* --- 3D models (sdk/lib/model.c) ---------------------------------------------------------------------
-   STL, OBJ (with its .mtl and pictures), PLY, glTF / GLB and 3MF. c_model_open also reads the files the
-   model names next to it (never above it). Up is +Y; models made for 3D printers (+Z up) are turned.
-   Drawing: into a rectangle of a window, over what is there; fine = smooth edges (slower, when still) */
-typedef struct CModel CModel;
-typedef struct { int points, triangles, parts, pictures; float size[3]; char format[24], units[16], note[160]; } CModelInfo;   /* size: x, y (up), z */
-typedef struct { float turn, tilt, distance, x, y; } CModelView;     /* turn about up, tilt (radians); how far; moved (model units) */
-CModel *c_model_open(const char *path, char *why, int max);
-CModel *c_model_load(const unsigned char *data, size_t n, const char *name, const char *folder, char *why, int max);   /* folder: for its other files, may be 0 */
-void c_model_free(CModel *m);
-void c_model_info(const CModel *m, CModelInfo *info);
-void c_model_view_fit(const CModel *m, CModelView *v);                /* all of it, a little from above */
-void c_model_draw(CModel *m, const CModelView *v, CWindow *c, int x, int y, int w, int h, int fine);
-
-/* --- Tables in text: CSV, TSV (sdk/lib/table.c) ----------------------------------------------------
-   sep: ',', ';', '\t', or 0 = guess it. A cell that is not there is "" */
-typedef struct CTable CTable;
-CTable *c_table_read(const char *text, size_t n, int sep);
-void c_table_size(const CTable *t, int *rows, int *cols);
-const char *c_table_cell(const CTable *t, int row, int col);
-void c_table_free(CTable *t);
-
-/* --- SVG drawings (sdk/lib/svg.c) -------------------------------------------------------------------
-   c_svg_size: how big (points); c_svg_draw: m goes from the drawing's points to the window's REAL pixels */
-typedef struct CSvg CSvg;
-CSvg *c_svg_load(const char *text, size_t n, char *why, int max);
-void c_svg_size(const CSvg *s, float *w, float *h);
-void c_svg_draw(const CSvg *s, CWindow *c, CMatrix m);
-const char *c_svg_note(const CSvg *s);                          /* "" or what could not be shown */
-int c_svg_count(const CSvg *s);                                 /* how many shapes */
-void c_svg_free(CSvg *s);
-
-/* --- What is in a sound or film file (sdk/lib/media.c): its head only, nothing is played ---------------
-   WAV, MP3, FLAC, Ogg (Vorbis, Opus), MPEG-4 (.m4a .mp4 .mov), Matroska / WebM, AVI, MIDI. 0 = known */
-typedef struct {
-    char kind[24], codec[24], codec2[24];   /* codec: of the sound; codec2: of the pictures */
-    double seconds;
-    int rate, channels, bits, kbits, width, height, tracks, format;
-    char title[128], artist[128], album[128], year[16];
-} CMediaInfo;
-int c_media_info(const char *path, CMediaInfo *m, char *why, int max);
-
-/* --- The text of documents (sdk/lib/doctext.c) ------------------------------------------------------
-   Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, PageBird, PowerBird, CountBird -> UTF-8 (malloc'd);
-   table cells with tabs between. kind: what it is. 0 = none (why says why); why may also hold a note */
-char *c_document_text(const char *path, size_t *n, char *kind, int kind_max, char *why, int max);
-
-/* --- Markdown laid out to read (sdk/lib/markdown.c) ------------------------------------------------
-   c_markdown_layout places it for a width (points) and a zoom (1 = normal) and says how high it is;
-   c_markdown_draw draws it at x, y, scrolled by scroll, h high. The text is copied */
-typedef struct CMarkdown CMarkdown;
-CMarkdown *c_markdown_new(const char *text, size_t n);
-int c_markdown_layout(CMarkdown *m, int width, float zoom);
-void c_markdown_draw(CMarkdown *m, CWindow *c, int x, int y, int scroll, int h);
-int c_markdown_find(CMarkdown *m, const char *what);        /* lights up where it is (after layout) -> how many; "" = none */
-int c_markdown_found(CMarkdown *m, int which, int *y);      /* the place to show (1 ... found): its y; -> which, 0 = none */
-void c_markdown_free(CMarkdown *m);
-
-/* --- PDF (sdk/lib/pdf.c, pdfdraw.c, pdffont.c) ------------------------------------------------------
-   Read files from others only in a confined program (a viewer), see C_SPAWN_CONFINED.
-     CPdf *p = c_pdf_open(data, n, why, sizeof(why));       the data must stay
-     c_pdf_size(p, 1, &w, &h);                              in points (1/72 inch)
-     c_pdf_draw(p, 1, &canvas, 0, 0, scale);                onto white, e.g. c_canvas of w * scale x h * scale real pixels */
-typedef struct CPdf CPdf;
-CPdf *c_pdf_open(const void *data, size_t n, char *why, int max);       /* 0: why says it in words */
-void c_pdf_close(CPdf *p);
-int c_pdf_pages(const CPdf *p);
-void c_pdf_size(const CPdf *p, int page, float *w, float *h);            /* page: 1 ... */
-void c_pdf_draw(CPdf *p, int page, CWindow *win, float x, float y, float scale);    /* x, y: where its top left corner goes (real pixels); scale: pixels per point. Inside win's c_clip */
-typedef struct { int code; float x0, y0, x1, y1; } CPdfChar;             /* a letter (Unicode) and its box on the page, in points from the top left; '\n' and ' ' are put in where they belong */
-typedef struct { int n; CPdfChar *ch; } CPdfText;
-CPdfText *c_pdf_text(CPdf *p, int page);
-void c_pdf_text_free(CPdfText *t);
-typedef struct { float x0, y0, x1, y1; int page; } CPdfLink;             /* a place to click, and the page it leads to */
-int c_pdf_links(CPdf *p, int page, CPdfLink *out, int max);
-int c_pdf_about(CPdf *p, const char *key, char *out, int max);           /* "Title", "Author" ...: 1 = it is there */
-const char *c_pdf_note(const CPdf *p);                                   /* what could not be shown on the pages drawn so far, "" = nothing */
-
 /* --- What is this file? ------------------------------------------------------------
-   By its first bytes and by its ending (sdk/lib/filetype.c has the tables). */
+   By its first bytes and by its ending: the file reader knows (reader/types.c has the tables). */
 enum { C_TYPE_DATA, C_TYPE_IMAGE, C_TYPE_VECTOR, C_TYPE_PDF, C_TYPE_OFFICE, C_TYPE_COLIBRI, C_TYPE_MODEL, C_TYPE_TABLE,
        C_TYPE_ARCHIVE, C_TYPE_FONT, C_TYPE_SOUND, C_TYPE_FILM, C_TYPE_PROGRAM,
        C_TYPE_MARKDOWN, C_TYPE_TEXT, C_TYPE_CODE };         /* (from here on: text) */
@@ -667,6 +641,21 @@ int c_ssh_host_save(const char *old, const CSshHost *h);         /* old: the nam
 int c_ssh_host_delete(const char *name);
 int c_ssh_name_ok(const char *name);                             /* letters, digits, - _ . */
 int c_ssh_forget(const char *key);      /* this computer may no longer sign in (key: "AAAA..." from C_SSH_LIST_FILE) */
+/* The connection test (Settings → Network, the command "nettest"): pings the router and the internet
+   count times each, then looks up a name. Start it, then call c_net_test_step until it gives 0 (one
+   ping per call, at most a second each), and show what it found as you like. */
+enum { C_NETTEST_RUNNING = 1, C_NETTEST_DONE, C_NETTEST_NO_NETWORK };
+typedef struct {
+    int state, count;                   /* C_NETTEST_...; pings to each */
+    unsigned target[2];                 /* 0 = the router, 1 = the internet (1.1.1.1) */
+    int sent[2], got[2], total_ms[2], least[2], most[2];
+    int dns_ms;                         /* how long finding a name took; -1 = not found, 0 = not tried yet */
+} CNetTest;
+void c_net_test_start(CNetTest *t, int count);
+int c_net_test_step(CNetTest *t);                       /* one more ping; 0 = finished */
+int c_net_test_average(const CNetTest *t, int which);   /* ms, -1 = no answer */
+int c_net_test_lost(const CNetTest *t, int which);      /* percent */
+const char *c_net_test_verdict(const CNetTest *t);      /* in plain words (pass it through c_tr) */
 int c_dns_lookup(const char *name, unsigned *ip, int timeout_ms);   /* 0 = ok; also takes "1.2.3.4" */
 int c_tcp_connect(unsigned ip, int port, int timeout_ms);            /* handle >= 0, or < 0 */
 int c_tcp_send(int h, const void *buf, int len);                     /* sends all of it; < 0 = error */
@@ -803,14 +792,23 @@ int c_load_wallpaper(uint32_t *out, int w, int h);
 #define C_ROW_H      44     /* one row in a group */
 #define C_BUTTON_H   30
 
-/* Small symbols for sidebars (white on a coloured square) */
+/* The system's symbols (sdk/lib/symbols.c): smooth, sharp at every size. c_draw_symbol: on a coloured tile
+   (sidebars), c_draw_glyph: the drawing alone in a colour of your choice */
 enum { C_SYM_NONE, C_SYM_INFO, C_SYM_APPEARANCE, C_SYM_APPS, C_SYM_KEYBOARD, C_SYM_FOLDER,
-       C_SYM_DESKTOP, C_SYM_DOCUMENTS, C_SYM_SYSTEM, C_SYM_COMPUTER, C_SYM_FONTS, C_SYM_DOWNLOADS, C_SYM_NETWORK, C_SYM_USERS };
+       C_SYM_DESKTOP, C_SYM_DOCUMENTS, C_SYM_SYSTEM, C_SYM_COMPUTER, C_SYM_FONTS, C_SYM_DOWNLOADS, C_SYM_NETWORK, C_SYM_USERS, C_SYM_GLOBE,
+       C_SYM_GEAR, C_SYM_BATTERY, C_SYM_REMOTE };
 /* The WiFi fan (like on the Mac) in a box of s x s points: level 0..3 = how
    many arcs are bright (the point at the bottom is always bright), the rest
    in "off". level < 0 = everything in "off" (not connected). */
 void c_draw_wifi(CWindow *win, int x, int y, int s, int level, CColor on, CColor off);
-void c_draw_symbol(CWindow *win, int x, int y, int size, int symbol, CColor color);
+void c_draw_symbol(CWindow *win, int x, int y, int size, int symbol, CColor color);   /* on a tile of that colour */
+void c_draw_glyph(CWindow *win, int x, int y, int size, int symbol, CColor color);    /* only the drawing, in that colour (c_theme.text: follows light and dark) */
+enum { C_ICON_TILE = 1,     /* white on a tile of the colour (= c_draw_symbol) */
+       C_ICON_CIRCLE,       /* white on a circle of the colour */
+       C_ICON_TINT,         /* in the colour, on a tile lightly tinted with it (fits light and dark) */
+       C_ICON_DUO,          /* lines in the colour, surfaces in a lighter shade of it */
+       C_ICON_PLAIN };      /* only the drawing, in the colour (= c_draw_glyph) */
+void c_draw_icon(CWindow *win, int x, int y, int size, int symbol, int style, CColor color);
 
 typedef struct { const char *label; int symbol; CColor color; } CSidebarItem;
 /* Sidebar on the left (full height). Returns the index of a clicked item, else -1. */
@@ -881,7 +879,7 @@ uint32_t *c_icon_scaled(const uint32_t *icon_rgba, int size);   /* a raw C_ICON_
    negative = wrong (C_EPERM) or too fast after a wrong one (C_EAGAIN).
    c_sudo(0, new) sets the first password (or a new one while allowed). */
 int c_sudo(const char *password, const char *new_password);
-const char *c_sudo_text(int r);             /* why c_sudo / c_sudo_ticket said no, in words ("" = it said yes) */
+const char *c_sudo_text(int r);             /* why c_sudo / c_sudo_ticket said no, in words of the system language ("" = it said yes) */
 
 /* --- Settings store --------------------------------------------------------
    Remembered across restarts (saved in /system/settings.db with a checksum
@@ -942,6 +940,12 @@ int c_ends_with(const char *s, const char *end);        /* 1 = s ends with end (
 /* The program in an app folder, e.g. "/apps/powerbird" -> "/apps/powerbird/PowerBird.app"
    (older apps: ".../program"). 1 = found */
 int c_app_program(const char *folder, char *out, int max);
+int c_app_version(const char *app, char *out, int max);     /* "powerbird" -> "2.7" (as installed); 0 = part of Colibri, no version of its own */
+long long c_folder_size(const char *path);                  /* bytes in it, with everything inside */
+/* the accent colours to choose from (Settings, "accent"); the colour itself: c_setting(SET_ACCENT) */
+typedef struct { const char *name; unsigned rgb; } CAccent;
+int c_accent_count(void);
+const CAccent *c_accent(int i);                             /* "teal" 0x2EC4B6 ...; 0 = no such */
 /* Start an app by its folder name in /apps, e.g. c_spawn_app("texteditor", file); file may be 0 */
 int c_spawn_app(const char *app, const char *file);
 /* Open like a double click: folder -> Files, app folder -> start it,

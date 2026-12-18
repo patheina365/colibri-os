@@ -28,3 +28,6 @@ uint32_t c_crc32(const void *data, size_t len) {
     while (len--) { c ^= *p++; for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320 & -(c & 1)); }
     return ~c;
 }
+void c_theme_load(void) {}
+void c_size_text(char *out, int max, unsigned long long n) { snprintf(out, (size_t)max, "%llu bytes", n); }
+const char *c_tr(const char *t) { return t; }        /* (no translations here) */

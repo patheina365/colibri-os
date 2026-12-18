@@ -1,0 +1,52 @@
+# Text Editor -- German texts (format: sdk/langtab.h)
+
+Text Editor
+= Texteditor
+New
+= Neu
+Open
+= Öffnen
+Save
+= Speichern
+Untitled
+= Ohne Titel
+Untitled.txt
+= Ohne Titel.txt
+Saved
+= Gespeichert
+Could not save (the old file is unchanged)
+= Konnte nicht speichern (die alte Datei ist unverändert)
+%d line
+= %d Zeile
+%d lines
+= %d Zeilen
+Line %d, Column %d
+= Zeile %d, Spalte %d
+Save in a system folder?
+= In einem Systemordner speichern?
+This file is part of Colibri.
+= Diese Datei gehört zu Colibri.
+
+# --- The menu bar ---
+File
+= Datei
+Open...
+= Öffnen …
+Save As...
+= Speichern unter …
+Edit
+= Bearbeiten
+Undo
+= Rückgängig
+Redo
+= Wiederholen
+Cut
+= Ausschneiden
+Copy
+= Kopieren
+Paste
+= Einfügen
+Select All
+= Alles auswählen
+Find
+= Suchen

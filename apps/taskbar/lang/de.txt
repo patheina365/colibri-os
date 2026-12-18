@@ -1,0 +1,89 @@
+# Taskbar (menu bar, dock, start panel) -- German texts (format: sdk/langtab.h)
+
+# --- The clock in the menu bar: "Fr. 18. Dez.   14:05" (the names of days and months: lang/de/sdk.txt) ---
+{weekday} {month} {day}   {time}
+= {weekday}. {day}. {month}   {time}
+
+# --- Start panel and the Colibri menu ---
+Apps
+= Apps
+Drag an app to the dock to keep it there
+= Zieh eine App ins Dock, um sie dort zu behalten
+No apps yet (folder \\COLIBRI\\APPS on the stick).
+= Noch keine Apps (Ordner \\COLIBRI\\APPS auf dem Stick).
+Ctrl+Alt+L locks the screen
+= Sperren mit Strg+Alt+L
+Lock
+= Sperren
+Restart
+= Neu starten
+Shut down
+= Ausschalten
+Lock screen
+= Bildschirm sperren
+
+# --- The front app's menu and the dock ---
+Minimize
+= Im Dock ablegen
+Quit %s
+= %s beenden
+Quit
+= Beenden
+All Apps
+= Alle Apps
+Remove from Dock
+= Aus dem Dock entfernen
+Keep in Dock
+= Im Dock behalten
+
+# --- Wi-Fi ---
+Wi-Fi
+= WLAN
+Network
+= Netzwerk
+Networks
+= Netzwerke
+Wi-Fi password
+= WLAN-Passwort
+"%s" needs a password.
+= „%s“ braucht ein Passwort.
+Colibri remembers it for the next start.
+= Colibri merkt es sich für den nächsten Start.
+Password
+= Passwort
+Cancel
+= Abbrechen
+Join
+= Verbinden
+A Wi-Fi password has at least 8 characters.
+= Ein WLAN-Passwort hat mindestens 8 Zeichen.
+Joining ...
+= Verbindet …
+Could not join "%s". Wrong password?
+= Keine Verbindung mit „%s“. Falsches Passwort?
+Could not start joining "%s".
+= Konnte die Verbindung mit „%s“ nicht starten.
+"%s" uses WPA3 only: not possible yet.
+= „%s“ nutzt nur WPA3: Das geht noch nicht.
+Switching on ...
+= Wird eingeschaltet …
+Ethernet (cable)
+= Ethernet (Kabel)
+Connected
+= Verbunden
+Starting ...
+= Startet …
+No cable
+= Kein Kabel
+No Wi-Fi card in this PC.
+= Dieser PC hat keine WLAN-Karte.
+The Wi-Fi card did not start.
+= Die WLAN-Karte ist nicht gestartet.
+Wi-Fi is off.
+= WLAN ist aus.
+Looking for networks ...
+= Sucht Netzwerke …
+No networks found.
+= Keine Netzwerke gefunden.
+Network Settings ...
+= Netzwerkeinstellungen …

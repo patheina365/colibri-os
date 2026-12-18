@@ -1,0 +1,122 @@
+# Installer -- German texts (format: sdk/langtab.h)
+
+Installer
+= Installationsprogramm
+Install %s
+= %s installieren
+
+# --- Steps
+Introduction
+= Einführung
+Password
+= Passwort
+Install
+= Installieren
+Uninstall
+= Entfernen
+Remove
+= Entfernen
+Summary
+= Abschluss
+Reinstall
+= Neu installieren
+Cancel
+= Abbrechen
+Back
+= Zurück
+Close
+= Schließen
+Open now
+= Jetzt öffnen
+
+# --- Introduction
+Version %s  ·  by %s
+= Version %s  ·  von %s
+unknown
+= unbekannt
+Kind
+= Art
+Size
+= Größe
+Goes to
+= Kommt nach
+Files
+= Dateien
+Opens
+= Öffnet
+Runtime (for other programs)
+= Laufzeitumgebung (für andere Programme)
+App
+= App
+every kind of file
+= alle Arten von Dateien
+Needs first: %s. Install that runtime, then this package.
+= Braucht zuerst: %s. Installiere diese Laufzeitumgebung, dann dieses Paket.
+Installed. %s needs it, so it cannot be removed.
+= Installiert. %s braucht es, darum kann es nicht entfernt werden.
+Version %s is installed already -- it will be replaced.
+= Version %s ist schon installiert – sie wird ersetzt.
+%s is installed already -- it will be replaced.
+= %s ist schon installiert – es wird ersetzt.
+
+# --- Password
+Choose a password
+= Wähle ein Passwort
+Your password, please
+= Dein Passwort, bitte
+Colibri only lets programs be installed with the sudo password. There is none yet -- choose one now (you will need it for sudo in the Terminal, too).
+= Colibri installiert Programme nur mit dem sudo-Passwort. Es gibt noch keins – wähle jetzt eins (du brauchst es auch für sudo im Terminal).
+Removing a program needs the sudo password.
+= Zum Entfernen eines Programms brauchst du das sudo-Passwort.
+Installing a new program needs the sudo password.
+= Zum Installieren eines neuen Programms brauchst du das sudo-Passwort.
+Repeat the password
+= Passwort wiederholen
+At least 4 characters, please.
+= Bitte mindestens 4 Zeichen.
+The two passwords are not the same.
+= Die beiden Passwörter sind nicht gleich.
+
+# --- Work and summary
+Removing ...
+= Wird entfernt …
+Installing ...
+= Wird installiert …
+Removing %s ...
+= %s wird entfernt …
+Removed
+= Entfernt
+Installed
+= Installiert
+%s was removed from this PC.
+= %s wurde von diesem PC entfernt.
+%s %s is ready. Programs that need it can use it now (it is not an app, so it is not in the app list).
+= %s %s ist bereit. Programme, die es brauchen, können es jetzt nutzen (es ist keine App, darum steht es nicht in der App-Liste).
+%s %s is ready. You find it in All Apps (the dots at the left of the dock); drag it to the dock to keep it there.
+= %s %s ist bereit. Du findest es unter „Alle Apps“ (die Punkte links im Dock). Zieh es ins Dock, damit es dort bleibt.
+
+# --- Problems
+That did not work
+= Das hat nicht geklappt
+The package could not be opened.
+= Das Paket konnte nicht geöffnet werden.
+The package could not be read.
+= Das Paket konnte nicht gelesen werden.
+This is not a Colibri package.
+= Das ist kein Colibri-Paket.
+This package needs a newer Colibri.
+= Dieses Paket braucht ein neueres Colibri.
+The package is damaged (checksum wrong). Download it again.
+= Das Paket ist beschädigt (Prüfsumme falsch). Lade es noch einmal herunter.
+The package contains a file it must not: %s
+= Das Paket enthält eine Datei, die nicht erlaubt ist: %s
+The package has a bad name.
+= Das Paket hat einen ungültigen Namen.
+%s could not be removed.
+= %s konnte nicht entfernt werden.
+%s is damaged in the package.
+= %s ist im Paket beschädigt.
+Could not write %s (stick full or not allowed).
+= %s konnte nicht geschrieben werden (Stick voll oder nicht erlaubt).
+Open a .colibri package to install it (double-click it in Files or on the desktop).
+= Öffne ein .colibri-Paket, um es zu installieren (mit einem Doppelklick in „Dateien“ oder auf dem Schreibtisch).

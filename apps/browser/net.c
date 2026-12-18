@@ -262,39 +262,39 @@ static void make_detail(Fetch *f) {
     int max = sizeof(f->detail), n = 0;
     uint64_t now = c_millis();
     if (!f->started) f->started = f->step_started = now;
-    n += snprintf(d + n, max - n, "Failed while %s, after %.1f s (%.1f s in total).\n", step_name(f->state),
+    n += snprintf(d + n, max - n, c_tr("Failed while %s, after %.1f s (%.1f s in total).\n"), c_tr(step_name(f->state)),
                   (now - f->step_started) / 1000.0, (now - f->started) / 1000.0);
-    n += snprintf(d + n, max - n, "Server: %s", f->u.host);
+    n += snprintf(d + n, max - n, c_tr("Server: %s"), f->u.host);
     if (f->ip) n += snprintf(d + n, max - n, " = %s", c_ip_text(f->ip));
-    n += snprintf(d + n, max - n, ", port %d.\n", f->u.port);
+    n += snprintf(d + n, max - n, c_tr(", port %d.\n"), f->u.port);
 #ifndef HOST_TEST
     CNetInfo ni;
     if (c_net_info(&ni) == 0) {
         static const char *st[] = {"no network card", "no cable / not connected", "getting an address", "connected"};
-        n += snprintf(d + n, max - n, "Network: %s%s", ni.state >= 0 && ni.state <= 3 ? st[ni.state] : "?", ni.wifi ? " over WiFi" : "");
+        n += snprintf(d + n, max - n, c_tr("Network: %s%s"), ni.state >= 0 && ni.state <= 3 ? c_tr(st[ni.state]) : "?", ni.wifi ? c_tr(" over WiFi") : "");
         if (ni.ip) {
-            n += snprintf(d + n, max - n, ", this PC %s", c_ip_text(ni.ip));
+            n += snprintf(d + n, max - n, c_tr(", this PC %s"), c_ip_text(ni.ip));
             n += snprintf(d + n, max - n, ", router %s", c_ip_text(ni.gateway));
             n += snprintf(d + n, max - n, ", DNS %s", c_ip_text(ni.dns));
         }
-        n += snprintf(d + n, max - n, " (%llu packets in, %llu out).\n", ni.rx, ni.tx);
+        n += snprintf(d + n, max - n, c_tr(" (%llu packets in, %llu out).\n"), ni.rx, ni.tx);
     }
 #endif
     time_t t = time(0);
     struct tm *tm = gmtime(&t);
-    if (tm) n += snprintf(d + n, max - n, "Colibri's clock: %04d-%02d-%02d %02d:%02d UTC.", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min);
+    if (tm) n += snprintf(d + n, max - n, c_tr("Colibri's clock: %04d-%02d-%02d %02d:%02d UTC."), tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min);
 }
 
-static void fail(Fetch *f, const char *fmt, const char *arg) {
+static void fail(Fetch *f, const char *fmt, const char *arg) {      /* fmt: for the error page, translated (c_tr) */
     snprintf(f->error, sizeof(f->error), fmt, arg ? arg : "");
     make_detail(f);
     f->state = F_ERROR;
     if (f->conn) { conn_close(f->conn); f->conn = 0; }
 }
 
-static void fail_code(Fetch *f, const char *what, int code) {
+static void fail_code(Fetch *f, const char *what, int code) {      /* what: translated already */
     char msg[200];
-    snprintf(msg, sizeof(msg), "%s: %s (code %d)", what, errno_text(code), code);
+    snprintf(msg, sizeof(msg), c_tr("%s: %s (code %d)"), what, c_tr(errno_text(code)), code);
     fail(f, "%s", msg);
 }
 
@@ -304,8 +304,8 @@ static void conn_key(const Url *u, char *out, int max) {
 
 static int begin(Fetch *f, const char *url) {
     snprintf(f->url, sizeof(f->url), "%s", url);
-    if (url_parse(url, &f->u) || !f->u.host[0]) { fail(f, "That is not a web address", 0); return -1; }
-    if (strcmp(f->u.scheme, "http") && strcmp(f->u.scheme, "https")) { fail(f, "Unsupported address type: %s", f->u.scheme); return -1; }
+    if (url_parse(url, &f->u) || !f->u.host[0]) { fail(f, c_tr("That is not a web address"), 0); return -1; }
+    if (strcmp(f->u.scheme, "http") && strcmp(f->u.scheme, "https")) { fail(f, c_tr("Unsupported address type: %s"), f->u.scheme); return -1; }
     f->status = 0;
     f->content_length = -1;
     f->chunked = f->gzip = f->deflate = f->close_after = 0;
@@ -517,7 +517,7 @@ static void finish(Fetch *f, int conn_reusable) {
     if (f->status >= 300 && f->status < 400 && f->status != 304 && f->location[0]) {
         if (conn_reusable && !f->close_after) pool_put(f->conn); else conn_close(f->conn);
         f->conn = 0;
-        if (++f->redirects > 10) { fail(f, "Too many redirects", 0); return; }
+        if (++f->redirects > 10) { fail(f, c_tr("Too many redirects"), 0); return; }
         char next[2048];
         url_resolve(f->url, f->location, next, sizeof(next));
         if (f->method[0]) {                              /* a script's request sent to another site: no cookies there */
@@ -572,29 +572,29 @@ int fetch_pump(Fetch *f) {
         case F_DNS: {
             int r = c_dns_lookup(f->u.host, &f->ip, 1);
             if (r == 0) { f->state = F_CONNECT; break; }
-            if (r == -C_ENOENT) { fail(f, "The name %s does not exist (the DNS server said no, or did not answer 4 times)", f->u.host); return 1; }
-            if (r == -C_ENETUNREACH) { fail(f, "There is no network connection (DNS for %s)", f->u.host); return 1; }
-            if (r != -C_ETIMEDOUT && r < 0) { fail_code(f, "Looking up the name failed", r); return 1; }
-            if (now - f->last_activity > 12000) { fail(f, "The DNS server did not answer for %s within 12 seconds", f->u.host); return 1; }
+            if (r == -C_ENOENT) { fail(f, c_tr("The name %s does not exist (the DNS server said no, or did not answer 4 times)"), f->u.host); return 1; }
+            if (r == -C_ENETUNREACH) { fail(f, c_tr("There is no network connection (DNS for %s)"), f->u.host); return 1; }
+            if (r != -C_ETIMEDOUT && r < 0) { fail_code(f, c_tr("Looking up the name failed"), r); return 1; }
+            if (now - f->last_activity > 12000) { fail(f, c_tr("The DNS server did not answer for %s within 12 seconds"), f->u.host); return 1; }
             return 0;                                   /* the answer is on its way: ask again later */
         }
         case F_CONNECT: {
             int s = c_tcp_connect(f->ip, f->u.port, 10000);
             if (s < 0) {
                 char what[300];
-                snprintf(what, sizeof(what), "Could not connect to %s", f->u.host);
+                snprintf(what, sizeof(what), c_tr("Could not connect to %s"), f->u.host);
                 fail_code(f, what, s);
                 return 1;
             }
             Conn *c = calloc(1, sizeof(Conn));
-            if (!c) { c_tcp_close(s); fail(f, "Out of memory", 0); return 1; }
+            if (!c) { c_tcp_close(s); fail(f, c_tr("Out of memory"), 0); return 1; }
             c->sock = s;
             conn_key(&f->u, c->key, sizeof(c->key));
             f->conn = c;
             f->last_activity = now;
             if (!strcmp(f->u.scheme, "https")) {
                 c->tls = tls_new(s, f->u.host);
-                if (!c->tls) { fail(f, "Secure connection (HTTPS) is not available", 0); return 1; }
+                if (!c->tls) { fail(f, c_tr("Secure connection (HTTPS) is not available"), 0); return 1; }
                 f->state = F_HANDSHAKE;
             } else f->state = F_SEND;
             break;
@@ -603,13 +603,13 @@ int fetch_pump(Fetch *f) {
             int r = tls_handshake(f->conn->tls);
             if (r > 0) { f->state = F_SEND; f->last_activity = now; break; }
             if (r < 0) { fail(f, "%s", tls_error(f->conn->tls)); return 1; }
-            if (now - f->last_activity > IDLE_TIMEOUT) { fail(f, "TLS handshake with %s: no answer for 25 seconds", f->u.host); return 1; }
+            if (now - f->last_activity > IDLE_TIMEOUT) { fail(f, c_tr("TLS handshake with %s: no answer for 25 seconds"), f->u.host); return 1; }
             return 0;
         }
         case F_SEND:
             if (send_request(f) < 0) {
                 if (retry_fresh(f)) break;
-                fail(f, "Could not send the request to %s", f->u.host);
+                fail(f, c_tr("Could not send the request to %s"), f->u.host);
                 return 1;
             }
             f->state = F_HEAD;
@@ -624,7 +624,7 @@ int fetch_pump(Fetch *f) {
             } else if (n == 0) {
                 if (now - f->last_activity > IDLE_TIMEOUT) {
                     char what[300];
-                    snprintf(what, sizeof(what), "%s stopped sending for 25 seconds (%lu bytes came)", f->u.host, (unsigned long)(f->body.len + f->in.len));
+                    snprintf(what, sizeof(what), c_tr("%s stopped sending for 25 seconds (%lu bytes came)"), f->u.host, (unsigned long)(f->body.len + f->in.len));
                     fail(f, "%s", what);
                     return 1;
                 }
@@ -634,7 +634,7 @@ int fetch_pump(Fetch *f) {
                 if (f->state == F_HEAD) {
                     if (retry_fresh(f)) break;
                     if (n < -1 && f->conn->tls) { fail(f, "%s", tls_error(f->conn->tls)); return 1; }
-                    fail(f, "%s closed the connection without an answer", f->u.host);
+                    fail(f, c_tr("%s closed the connection without an answer"), f->u.host);
                     return 1;
                 }
                 take_body(f);
@@ -649,18 +649,18 @@ int fetch_pump(Fetch *f) {
                 for (size_t i = 3; i < f->in.len; i++)
                     if (f->in.data[i] == '\n' && f->in.data[i - 1] == '\r' && f->in.data[i - 2] == '\n' && f->in.data[i - 3] == '\r') { end = f->in.data + i + 1; break; }
                 if (!end) {
-                    if (f->in.len > 256 * 1024) { fail(f, "The answer from %s is broken", f->u.host); return 1; }
+                    if (f->in.len > 256 * 1024) { fail(f, c_tr("The answer from %s is broken"), f->u.host); return 1; }
                     break;
                 }
                 size_t hl = end - f->in.data;
-                if (parse_head(f, hl) < 0) { fail(f, "The answer from %s is broken", f->u.host); return 1; }
+                if (parse_head(f, hl) < 0) { fail(f, c_tr("The answer from %s is broken"), f->u.host); return 1; }
                 memmove(f->in.data, end, f->in.len - hl);
                 f->in.len -= hl;
                 if (f->status == 100) { f->status = 0; break; }   /* "Continue": the real answer follows */
                 f->state = F_BODY;
             }
             int r = take_body(f);
-            if (r < 0) { fail(f, "The file is too big", 0); return 1; }
+            if (r < 0) { fail(f, c_tr("The file is too big"), 0); return 1; }
             if (r) { finish(f, 1); if (f->state == F_DONE || f->state == F_ERROR) return 1; }
             break;
         }

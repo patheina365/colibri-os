@@ -1,7 +1,9 @@
-/* Viewer for pictures: fits them into the window, zooms to the mouse, turns them */
+/* Viewer for pictures: fits them into the window, zooms to the mouse, turns them. The file reader
+   (c_read_picture) reads them. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <colibri.h>
 
 static CPicture pic;
@@ -36,20 +38,19 @@ static void zoom_to(float z, int mx, int my) {      /* the place under the mouse
 }
 
 static int open_(const char *path, int w, int h, CViewInfo *info) {
-    size_t n;
-    unsigned char *d = c_file_load(path, 256u << 20, &n, 0);
+    CRead *r = c_read_open(path, 0);
     const CFileType *t = c_file_type(path);
     int alpha = 0, pw, ph;
-    char size[32];
+    char size[32], why[200] = "";
+    struct stat st;
     W = w; H = h;
-    if (!d) { snprintf(info->why, sizeof(info->why), "This picture is too big for the memory."); return -1; }
-    pixels = c_image_decode(d, n, &pw, &ph, &alpha);
-    free(d);
+    pixels = c_read_picture(r, 0, 0, &pw, &ph, &alpha, why, sizeof(why));        /* (the file reader reads it: /system/bin/open) */
+    c_read_close(r);
     if (!pixels || c_picture_make(&pic, pixels, pw, ph) < 0) {
-        snprintf(info->why, sizeof(info->why), "%s: Colibri cannot read this kind of picture yet, or the file is damaged.", t ? t->name : "Picture");
+        snprintf(info->why, sizeof(info->why), "%s", why[0] ? why : "There is not enough memory for this picture.");
         return -1;
     }
-    c_size_text(size, sizeof(size), n);
+    c_size_text(size, sizeof(size), stat(path, &st) == 0 ? (unsigned long long)st.st_size : 0);
     snprintf(info->kind, sizeof(info->kind), "%s, %d x %d", t ? t->name : "Picture", pw, ph);
     snprintf(info->facts, sizeof(info->facts), "Size\t%d x %d pixels\nMegapixels\t%.1f\nFile size\t%s\nSee-through\t%s\n", pw, ph, pw * (double)ph / 1e6, size, alpha ? "yes" : "no");
     inside();

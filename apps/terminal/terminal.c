@@ -185,6 +185,7 @@ static void b_help(void) {
     out(COL_TEXT, "  ps / top / kill       programs: list / live / end one");
     out(COL_TEXT, "  df / free             free space on the stick / free memory");
     out(COL_TEXT, "  ip / ping google.com  internet: is it connected? does a computer answer?");
+    out(COL_TEXT, "  nettest               how fast router and internet answer, how much is lost");
     out(COL_TEXT, "  clear                 empty the screen");
     out(COL_YELLOW, "With the password (sudo):");
     out(COL_TEXT, "  sudo shutdown -r +10  restart in 10 min (-h = off, -c = cancel)");
@@ -224,6 +225,9 @@ static void b_help(void) {
     out(COL_TEXT, "  update / sudo update  a newer Colibri on a USB stick? / install it");
     out(COL_TEXT, "  sudo reset-pc         erase everything and start like a new PC");
     out(COL_TEXT, "  accent colour         accent colour, e.g. accent red or accent #FF8800");
+    out(COL_TEXT, "  language / keyboard   the system language / the keyboard layout (de, us)");
+    out(COL_TEXT, "  timezone [city]       the time zone, e.g. timezone Tokyo (timezone list: all)");
+    out(COL_TEXT, "  apps                  the installed apps: version and size");
     out(COL_TEXT, "  glass [on|off]        the glass look");
     out(COL_TEXT, "  settings [get|set|delete] [key] [value]   the settings store");
     out(COL_YELLOW, "Network:");
@@ -250,8 +254,6 @@ static void b_help(void) {
     out(COL_TEXT, "  sudo crash nmi        pretend the mainboard sent an emergency signal");
     out(COL_TEXT, "  hollywood             look very busy (any key stops it)");
 }
-
-/* --- accent: the accent colour (only here, not in the Settings app) --------- */
 
 static void draw_now(void);
 /* --- Network ------------------------------------------------------------- */
@@ -1003,10 +1005,10 @@ static int history_expand(char *s, int max) {
 /* Tab: complete the command (first word) or a name from the folder.
    Several fit: complete what they share; a second Tab lists them. */
 static const char *commands[] = {
-    "accent", "battery", "brightness", "cat", "cd", "clear", "cores", "cp", "gamemode", "curl", "date", "devices", "df", "disk", "disks", "du", "echo", "env", "exit", "export",
-    "find", "free", "glass", "gpu", "grep", "hardware", "sensors", "head", "help", "history", "hollywood", "info", "ip", "kill",
-    "ls", "mkdir", "mv", "nslookup", "open", "ping", "ps", "pwd", "reset-pc", "rm", "rmdir", "runtimes", "settings", "sort", "start", "sudo",
-    "tail", "top", "touch", "traceroute", "tree", "uname", "unset", "update", "unzip", "uptime", "version", "wc", "wget", "whoami", "wifi", 0};
+    "accent", "apps", "battery", "brightness", "cat", "cd", "clear", "cores", "cp", "gamemode", "curl", "date", "devices", "df", "disk", "disks", "du", "echo", "env", "exit", "export",
+    "find", "free", "glass", "gpu", "grep", "hardware", "sensors", "head", "help", "history", "hollywood", "info", "ip", "keyboard", "kill", "language",
+    "ls", "mkdir", "mv", "nettest", "nslookup", "open", "ping", "ps", "pwd", "reset-pc", "rm", "rmdir", "runtimes", "settings", "sort", "start", "sudo",
+    "tail", "timezone", "top", "touch", "traceroute", "tree", "uname", "unset", "update", "unzip", "uptime", "version", "wc", "wget", "whoami", "wifi", 0};
 static char cand[200][128];
 static int cand_n;
 static void cand_add(const char *name, const char *word, int wl) {

@@ -1,0 +1,20 @@
+# Overlays (the little boxes over a game) -- German texts (format: sdk/langtab.h).
+# "%d FPS", "CPU %d %%" and "RAM %d %%" stay as they are (short, the same in German).
+
+# --- The names (from the SDK: c_overlay_names; also the window titles)
+Pictures a second
+= Bilder pro Sekunde
+Processor
+= Prozessor
+Memory
+= Arbeitsspeicher
+Temperature
+= Temperatur
+Clock
+= Uhr
+
+FPS: game mode off
+= FPS: Spielmodus aus
+# the clock's date: Monday, 18 December -> Montag, 18. Dezember (the names: lang/de/sdk.txt)
+%s, %d %s
+= %s, %d. %s

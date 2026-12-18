@@ -1,4 +1,4 @@
-/* Colibri SDK -- SVG drawings: paths and shapes, colours, colour runs (linear and round), see-through,
+/* Colibri's file reader -- SVG drawings: paths and shapes, colours, colour runs (linear and round), see-through,
    thick and dashed lines, transforms, <use>, CSS classes in <style>, text (with Colibri's own fonts).
    Read once into a list of shapes; c_svg_draw paints them with c_paint (smooth edges).
    Not (yet): filters, masks, clipping paths, patterns, markers, pictures inside, animations. */
@@ -9,6 +9,7 @@
 #include <ctype.h>
 #include <math.h>
 #include "colibri.h"
+#include "reader.h"
 #include "ttf.h"
 
 #define MOST_SHAPES 200000

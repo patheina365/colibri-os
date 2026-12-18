@@ -193,6 +193,10 @@ enum { C_CLIPBOARD_SET, C_CLIPBOARD_GET };      /* GET: -> the whole length, eve
 #define C_LANG_EN       0
 #define C_LANG_DE       1
 #define C_LANG_COUNT    2
+#define SET_KEYBOARD    12  /* the keyboard layout: C_KEYS_... (kept as "system.keyboard"; PS/2 and USB alike) */
+#define C_KEYS_DE       0   /* German, QWERTZ */
+#define C_KEYS_US       1   /* US English, QWERTY */
+#define C_KEYS_COUNT    2
 
 /* Window flags for SYS_WINDOW_NEW (in the upper bits of the width) */
 #define WINDOW_RESIZABLE    0x10000
@@ -423,11 +427,13 @@ typedef struct {
 enum { C_SPAWN_SUDO = 1,                /* the starter's sudo goes along (only while it has it) */
        C_SPAWN_CONFINED = 2,            /* it may only compute, read (the files right in "cwd" when that is given, the
                                            fonts, and what lies next to the program) and use the files it was given: no
-                                           writing, no windows, no network, no other programs, no settings, no sudo,
-                                           not a word in the system log. It ends when its starter ends. For code that
-                                           reads files from strangers. */
+                                           writing, no windows, no network, no settings, no sudo, not a word in the
+                                           system log. Other programs: only the system's commands (/system/bin, e.g. the
+                                           file reader), three at a time, confined like itself in its folder; they may start
+                                           none and make no shared memory. It ends when its starter ends. For code that reads files from strangers. */
        C_SPAWN_FOLDERS = 4,             /* ... also what is in the folders inside "cwd" */
-       C_SPAWN_FILES_HERE = 8 };        /* (only the kernel: "cwd" was given) */
+       C_SPAWN_FILES_HERE = 8,          /* (only the kernel: "cwd" was given) */
+       C_SPAWN_STARTED_CONFINED = 16 }; /* (only the kernel: a confined program started it; it may start nothing) */
 typedef struct {
     const char *path;
     const char *const *argv;

@@ -196,3 +196,7 @@ Your changes could not be saved first
 = Deine Änderungen ließen sich vorher nicht speichern
 Please do not switch off the PC or pull out the stick.
 = Bitte schalte den PC nicht aus und zieh den Stick nicht ab.
+Repaired: %d system files were missing or broken and are back
+= Repariert: %d Systemdateien fehlten oder waren kaputt und sind wieder da
+Checked: all system apps are fine.
+= Geprüft: Alle System-Apps sind in Ordnung.

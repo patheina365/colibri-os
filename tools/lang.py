@@ -46,7 +46,7 @@ def read(path):
     with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             line = line.rstrip("\r\n")
-            if line.startswith("= "):
+            if line.startswith("= "):                   # (a text starting with "#" or "= " is written "\#", "\= ")
                 if english is None:
                     raise ValueError("%s:%d: a translation without its English text above it" % (path, n))
                 pairs.append((unescape(english), unescape(line[2:]), at))
@@ -98,7 +98,7 @@ def build_system(code, dst):
                 continue
             seen[en] = (tr, where)
             out.append((en, tr))
-    escape = lambda s: s.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
+    escape = lambda s: ("\\" if s.startswith("#") or s.startswith("= ") else "") + s.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
     with open(dst, "w", encoding="utf-8") as f:
         f.write("# Colibri OS -- built from lang/%s/ by build.py. The format: sdk/langtab.h\n" % code)
         for en, tr in out:

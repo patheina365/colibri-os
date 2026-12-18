@@ -159,7 +159,7 @@ static void draw_field(CWindow *win, const Item *it, int x, int y) {
     }
     case 1: {                                         /* button */
         const char *v = node_attr(n, "value");
-        if (!v) { const char *t = node_attr(n, "type"); v = t && str_ieq(t, "reset") ? "Reset" : "Submit"; }
+        if (!v) { const char *t = node_attr(n, "type"); v = t && str_ieq(t, "reset") ? c_tr("Reset") : c_tr("Submit"); }   /* (the browser's own words) */
         int tw = c_text_width(v, font);
         c_text(win, x + (w - tw) / 2, y + (h - fh) / 2, v, font, text);
         return;
@@ -167,12 +167,12 @@ static void draw_field(CWindow *win, const Item *it, int x, int y) {
     }
     if (n && n->tag == T_INPUT && node_attr(n, "type") && str_ieq(node_attr(n, "type"), "file")) {
         /* <input type=file>: a button and the chosen file's name (the system Open window picks it) */
-        int bw = c_text_width("Choose File", font) + 16;
+        int bw = c_text_width(c_tr("Choose File"), font) + 16;
         if (bw > w) bw = w;
         c_round_rect(win, x, y, bw, h, 3, C_RGB(239, 239, 239));
         c_round_outline(win, x, y, bw, h, 3, C_RGB(118, 118, 118));
-        c_text(win, x + 8, y + (h - fh) / 2, "Choose File", font, text);
-        const char *name = "No file chosen";
+        c_text(win, x + 8, y + (h - fh) / 2, c_tr("Choose File"), font, text);
+        const char *name = c_tr("No file chosen");
         if (n->form_value && n->form_value[0]) { const char *sl = strrchr(n->form_value, '/'); name = sl ? sl + 1 : n->form_value; }
         int cx0 = win->cx0, cx1 = win->cx1, S = win->scale;
         if (win->cx0 < (x + bw) * S) win->cx0 = (x + bw) * S;

@@ -29,7 +29,7 @@ static int value(int n, char *out, int max) {
     switch (n) {
     case C_OV_FPS:
         if (st.game_pid) snprintf(out, max, "%d FPS", st.fps);
-        else snprintf(out, max, "FPS: game mode off");
+        else snprintf(out, max, "%s", c_tr("FPS: game mode off"));
         return st.fps;
     case C_OV_CPU: snprintf(out, max, "CPU %d %%", st.cpu); return st.cpu;
     case C_OV_MEMORY: snprintf(out, max, "RAM %d %%", mem); return mem;
@@ -65,12 +65,19 @@ static void draw_box(int n) {
     } else {
         int top = graph_top(n), gx = 12, gy = 40, gw = b->w - 24, gh = b->h - 50, px = -1, py = 0;
         CColor col = n == C_OV_FPS ? C_COLOR_GOOD : C_COLOR_LEVEL(v);
-        c_text(w, 12, 8, c_overlay_names[n], C_FONT_NORMAL, DIM);
+        c_text(w, 12, 8, c_tr(c_overlay_names[n]), C_FONT_NORMAL, DIM);
         c_text_right(w, b->w - 12, 8, text, C_FONT_BOLD, TEXT);
         if (n == C_OV_CLOCK) {                          /* the clock: the date instead of a graph */
             time_t t = time(0);
             struct tm *tm = localtime(&t);
-            if (tm) { strftime(text, sizeof(text), "%A, %d %B", tm); c_text(w, 12, 46, text, C_FONT_NORMAL, DIM); }
+            static const char *const days[7] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+            static const char *const months[12] = {"January", "February", "March", "April", "May", "June", "July",
+                                                   "August", "September", "October", "November", "December"};
+            if (tm && tm->tm_wday >= 0 && tm->tm_wday < 7 && tm->tm_mon >= 0 && tm->tm_mon < 12) {   /* (in the system's language) */
+                snprintf(text, sizeof(text), c_tr("%s, %d %s"), c_tr(days[tm->tm_wday]), tm->tm_mday, c_tr(months[tm->tm_mon]));
+                c_text(w, 12, 46, text, C_FONT_NORMAL, DIM);
+            }
+
         } else for (int i = HIST - nhist; i < HIST; i++) {
             int x = gx + gw * i / (HIST - 1), hv = hist[n][i] > top ? top : hist[n][i];
             int y = gy + gh - (top ? gh * hv / top : 0);

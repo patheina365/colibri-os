@@ -1,5 +1,8 @@
-/* Feeds the SDK's file readers with damaged files, on the Mac, with the compiler's
-   memory checker on: tests/host/fuzz.py builds and starts it.
+/* Feeds the file reader (reader/, /system/bin/open) with damaged files, on the Mac, with the compiler's
+   memory checker on: tests/host/fuzz.py builds and starts it. The questions are asked as programs ask them
+   (c_read_..., c_image_decode, c_unpack ...), the reader answers them right here (read_here), and what it
+   sends is taken apart by the SDK as in a program. What the reader sends is also damaged and given to the
+   SDK: it must believe the reader nothing.
      fuzz <reader> <rounds> <seed> files... */
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +12,24 @@
 #include "colibri.h"
 #include "textview.h"
 #include "stubs.h"
+
+void reader_here(void);                 /* reader/open.c: every question is answered in this program */
+
+/* the damaged file, written with the right ending (the reader reads files) */
+static const char *as_file(const unsigned char *d, size_t n, const char *ending) {
+    static char file[400];
+    FILE *f;
+    snprintf(file, sizeof(file), "%s/fuzz-%d.%s", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid(), getenv("NAME") ? getenv("NAME") : ending);
+    if (!(f = fopen(file, "wb"))) return 0;
+    fwrite(d, 1, n, f);
+    fclose(f);
+    return file;
+}
+static void ask(CRead *r, const char *q) { size_t n; free(c_read_ask(r, q, &n, 0, 0)); }
+static unsigned rnd(void);
+static void damage(unsigned char *d, size_t n) {           /* a few bytes of an answer changed */
+    for (unsigned k = 1 + rnd() % 6; k && n; k--) d[rnd() % n] = (unsigned char)rnd();
+}
 
 static unsigned rnd_state;
 static unsigned rnd(void) { rnd_state = rnd_state * 1103515245u + 12345u; return rnd_state >> 8; }
@@ -102,6 +123,13 @@ static void try_edit(const unsigned char *d, size_t n) {
 static void try_font(const unsigned char *d, size_t n) {
     COutline *o = c_outline_open(d, n);
     CPath p = {0};
+    const char *file = as_file(d, n, "ttf");
+    CRead *r = c_read_open(file, 0);
+    int w, h;
+    ask(r, "info");
+    free(c_read_pixels(r, "sample 200 0.5", &w, &h, 0, 0));
+    c_read_close(r);
+    remove(file);
     if (!o) return;
     for (int g = 0, c = c_outline_count(o); g < c && g < 300; g++) { c_path_clear(&p); c_outline_glyph(o, g, &p, c_matrix_none); c_outline_advance(o, g); }
     { char nm[100]; for (int k = 0; k < 8; k++) c_outline_name(o, k, nm, sizeof(nm)); } c_outline_char(o, 'A'); c_outline_named(o, "Aacute"); c_outline_code(o, 65); c_outline_cid(o, 100); c_outline_mapped(o, 1, 0, 65);
@@ -109,45 +137,58 @@ static void try_font(const unsigned char *d, size_t n) {
     c_outline_free(o);
 }
 static void try_pdf(const unsigned char *d, size_t n) {
-    extern const char *c_fonts_folder;
-    char why[200];
-    CPdf *p;
-    CWindow w = {0};
-    if (getenv("FONTS")) c_fonts_folder = getenv("FONTS");
-    p = c_pdf_open(d, n, why, sizeof(why));
-    if (!p) return;
-    w.scale = 1;
-    w.pw = w.w = w.cx1 = 300; w.ph = w.h = w.cy1 = 400;
-    w.pixels = calloc(300 * 400, 4);
-    for (int i = 1; i <= c_pdf_pages(p) && i <= 2; i++) {
-        CPdfLink l[20];
-        float a, b;
-        c_pdf_size(p, i, &a, &b);
-        c_pdf_draw(p, i, &w, 0, 0, 0.5f);
-        c_pdf_text_free(c_pdf_text(p, i));
-        c_pdf_links(p, i, l, 20);
+    const char *file = as_file(d, n, "pdf");
+    CRead *r = c_read_open(file, 0);
+    uint32_t *px;
+    int k;
+    CPdfLink l[20];
+    if (!r) return;
+    ask(r, "info");
+    ask(r, "pagesizes");
+    for (int i = 1; i <= 2; i++) {
+        free(c_read_page(r, i, 0.5f, 0, 0, 300, 400, 0, 0));
+        free(c_read_page_text(r, i, &k));
+        c_read_page_links(r, i, l, 20);
+        ask(r, "note");
     }
-    c_pdf_about(p, "Title", why, sizeof(why));
-    free(w.pixels);
-    c_pdf_close(p);
+    px = c_read_page(r, 1, 0.2f, 0, 0, 0, 0, 0, 0);
+    free(px);
+    ask(r, "text");
+    c_read_close(r);
+    remove(file);
 }
 
 static void try_model(const unsigned char *d, size_t n) {
-    char why[200];
-    CModel *m = c_model_load(d, n, getenv("NAME") ? getenv("NAME") : "x", 0, why, sizeof(why));
+    const char *file = as_file(d, n, "stl");
+    CRead *r = c_read_open(file, C_READ_FOLDERS);
+    CModel *m = c_read_model(r, 0, 0);
     CWindow w = {0};
     CModelView v;
     CModelInfo i;
-    if (!m) return;
-    c_model_info(m, &i);
-    w.scale = 1;
-    w.pw = w.w = w.cx1 = 64; w.ph = w.h = w.cy1 = 48;
-    w.pixels = calloc(64 * 48, 4);
-    c_model_view_fit(m, &v);
-    c_model_draw(m, &v, &w, 0, 0, 64, 48, 1);
-    v.distance *= 0.05f; v.tilt = 1.5f;                 /* (into the model: the cut at the eye) */
-    c_model_draw(m, &v, &w, 0, 0, 64, 48, 0);
-    free(w.pixels);
+    size_t pn;
+    unsigned char *pk = c_read_ask(r, "model", &pn, 0, 0);
+    ask(r, "info");
+    c_read_close(r);
+    remove(file);
+    for (int round = 0; round < 2; round++) {
+        if (round) {                                        /* the reader's answer damaged: the SDK checks it */
+            if (!pk) break;
+            damage(pk, pn);
+            c_model_free(m);
+            m = c_model_unpack(pk, pn, 0, 0);
+        }
+        if (!m) continue;
+        c_model_info(m, &i);
+        w.scale = 1;
+        w.pw = w.w = w.cx1 = 64; w.ph = w.h = w.cy1 = 48;
+        w.pixels = calloc(64 * 48, 4);
+        c_model_view_fit(m, &v);
+        c_model_draw(m, &v, &w, 0, 0, 64, 48, 1);
+        v.distance *= 0.05f; v.tilt = 1.5f;                 /* (into the model: the cut at the eye) */
+        c_model_draw(m, &v, &w, 0, 0, 64, 48, 0);
+        free(w.pixels);
+    }
+    free(pk);
     c_model_free(m);
 }
 
@@ -162,7 +203,7 @@ int c_remove_all(const char *p) { return nftw(p, rm1, 16, FTW_DEPTH | FTW_PHYS);
 static void try_archive(const unsigned char *d, size_t n) {
     char dir[300], file[400], made[600], why[200];
     const char *tmp = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
-    CArchive *a;
+    CRead *r;
     FILE *f;
     snprintf(dir, sizeof(dir), "%s/fuzz-archive-%d", tmp, (int)getpid());
     c_remove_all(dir);
@@ -171,14 +212,12 @@ static void try_archive(const unsigned char *d, size_t n) {
     if (!(f = fopen(file, "wb"))) return;
     fwrite(d, 1, n, f);
     fclose(f);
-    if ((a = c_archive_open(file, why, sizeof(why)))) {
-        for (int i = 0; i < c_archive_count(a); i++) {
-            CArchiveEntry e;
-            size_t m;
-            c_archive_entry(a, i, &e);
-            free(c_archive_read(a, i, 1 << 24, &m, why, sizeof(why)));
-        }
-        c_archive_close(a);
+    if ((r = c_read_open(file, 0))) {
+        char q[32];
+        ask(r, "info");
+        ask(r, "list");
+        for (int i = 0; i < 40; i++) { snprintf(q, sizeof(q), "part %d", i); ask(r, q); }
+        c_read_close(r);
     }
     if (c_unpack(file, made, sizeof(made), why, sizeof(why), 0, 0) < 0) {        /* nothing may be left but the archive */
         int left = 0;
@@ -192,67 +231,125 @@ static void try_archive(const unsigned char *d, size_t n) {
 }
 
 static void try_table(const unsigned char *d, size_t n) {
-    CTable *t = c_table_read((const char *)d, n, 0);
-    int r, c;
+    const char *file = as_file(d, n, "csv");
+    CRead *r = c_read_open(file, 0);
+    CTable *t = c_read_table(r, 0, 0);
+    int rows, cols;
+    c_read_close(r);
+    remove(file);
     if (!t) return;
-    c_table_size(t, &r, &c);
-    for (int i = 0; i < r && i < 200; i++) for (int k = 0; k < c && k < 50; k++) (void)strlen(c_table_cell(t, i, k));
+    c_table_size(t, &rows, &cols);
+    for (int i = 0; i < rows && i < 200; i++) for (int k = 0; k < cols && k < 50; k++) (void)strlen(c_table_cell(t, i, k));
+    (void)strlen(c_table_cell(t, rows, cols));
     c_table_free(t);
 }
 static void try_markdown(const unsigned char *d, size_t n) {
-    CMarkdown *m = c_markdown_new((const char *)d, n);
+    const char *file = as_file(d, n, "md");
+    CRead *r = c_read_open(file, 0);
+    CMarkdown *m = c_read_markdown(r, 400, 1, 0, 0), *m2 = c_read_markdown(r, 120, 1.5f, 0, 0);
     CWindow w = {0};
-    if (!m) return;
-    c_markdown_layout(m, 400, 1);
-    c_markdown_layout(m, 120, 1.5f);
-    c_markdown_draw(m, &w, 0, 0, 0, 300);
+    size_t pn;
+    unsigned char *pk = c_read_ask(r, "markdown 300 1", &pn, 0, 0);
+    int y;
+    c_read_close(r);
+    remove(file);
+    if (pk) { damage(pk, pn); c_markdown_free(c_markdown_unpack(pk, pn, 1)); }   /* (damaged: checked) */
+    free(pk);
+    for (CMarkdown *k = m; k; k = k == m ? m2 : 0) {
+        c_markdown_draw(k, &w, 0, 0, 0, 300);
+        if (c_markdown_find(k, "a b")) c_markdown_found(k, 1, &y);
+        c_markdown_draw(k, &w, 0, 0, 0, 300);
+    }
     c_markdown_free(m);
+    c_markdown_free(m2);
 }
 
 static void try_document(const unsigned char *d, size_t n) {       /* (through a file: the readers open it themselves) */
-    char file[400], kind[64], why[200];
-    size_t m;
-    FILE *f;
-    snprintf(file, sizeof(file), "%s/fuzz-doc-%d.%s", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid(), getenv("NAME") ? getenv("NAME") : "docx");
-    if (!(f = fopen(file, "wb"))) return;
-    fwrite(d, 1, n, f);
-    fclose(f);
-    free(c_document_text(file, &m, kind, sizeof(kind), why, sizeof(why)));
+    const char *file = as_file(d, n, "docx");
+    CRead *r = c_read_open(file, 0);
+    ask(r, "text");
+    ask(r, "info");
+    c_read_close(r);
     remove(file);
 }
 
 static void try_svg(const unsigned char *d, size_t n) {
-    char why[200];
-    CSvg *g = c_svg_load((const char *)d, n, why, sizeof(why));
-    CWindow w = {0};
-    if (!g) return;
-    w.scale = 1;
-    w.pw = w.w = w.cx1 = 80; w.ph = w.h = w.cy1 = 60;
-    w.pixels = calloc(80 * 60, 4);
-    c_svg_draw(g, &w, (CMatrix){0.2f, 0, 0, 0.2f, 0, 0});
-    free(w.pixels);
-    c_svg_free(g);
+    const char *file = as_file(d, n, "svg");
+    CRead *r = c_read_open(file, 0);
+    int w, h;
+    ask(r, "info");
+    free(c_read_pixels(r, "drawing 0.2 0 0 80 60", &w, &h, 0, 0));
+    free(c_read_picture(r, 50, 40, &w, &h, 0, 0, 0));
+    c_read_close(r);
+    remove(file);
+}
+/* an Excel workbook for CountBird, a Word document, a 3MF model (NAME=docx, 3mf). The input is a bundle of its parts ("@@@ name" lines before each), damaged
+   as a whole and packed into a ZIP here with the right checksums: so the damage reaches the XML, not only the ZIP */
+static void put16(FILE *f, unsigned v) { fputc((int)(v & 255), f); fputc((int)(v >> 8 & 255), f); }
+static void put32(FILE *f, uint32_t v) { put16(f, v & 0xFFFF); put16(f, v >> 16); }
+static void try_workbook(const unsigned char *d, size_t n) {
+    const char *file = as_file((const unsigned char *)"", 0, "xlsx");
+    struct { const char *name; size_t nl; const unsigned char *at; size_t len; uint32_t crc, off; } part[16];
+    int np = 0;
+    FILE *f;
+    CRead *r;
+    for (size_t i = 0; i + 4 < n && np < 16; i++)
+        if ((i == 0 || d[i - 1] == '\n') && !memcmp(d + i, "@@@ ", 4)) {
+            const unsigned char *nl = memchr(d + i + 4, '\n', n - i - 4);
+            if (!nl) break;
+            if (np) part[np - 1].len = (size_t)(d + i - part[np - 1].at);
+            part[np].name = (const char *)d + i + 4;
+            part[np].nl = (size_t)(nl - (d + i + 4));
+            part[np].at = nl + 1;
+            part[np].len = (size_t)(d + n - (nl + 1));
+            np++;
+        }
+    if (!(f = fopen(file, "wb"))) return;
+    for (int k = 0; k < np; k++) {                         /* stored, no packing */
+        part[k].crc = c_crc32(part[k].at, part[k].len);
+        part[k].off = (uint32_t)ftell(f);
+        put32(f, 0x04034b50); put16(f, 20); put16(f, 0); put16(f, 0); put16(f, 0); put16(f, 0);
+        put32(f, part[k].crc); put32(f, (uint32_t)part[k].len); put32(f, (uint32_t)part[k].len); put16(f, (unsigned)part[k].nl); put16(f, 0);
+        fwrite(part[k].name, 1, part[k].nl, f); fwrite(part[k].at, 1, part[k].len, f);
+    }
+    {
+        uint32_t dir = (uint32_t)ftell(f), size;
+        for (int k = 0; k < np; k++) {
+            put32(f, 0x02014b50); put16(f, 20); put16(f, 20); put16(f, 0); put16(f, 0); put16(f, 0); put16(f, 0);
+            put32(f, part[k].crc); put32(f, (uint32_t)part[k].len); put32(f, (uint32_t)part[k].len); put16(f, (unsigned)part[k].nl);
+            put16(f, 0); put16(f, 0); put16(f, 0); put16(f, 0); put32(f, 0); put32(f, part[k].off);
+            fwrite(part[k].name, 1, part[k].nl, f);
+        }
+        size = (uint32_t)ftell(f) - dir;
+        put32(f, 0x06054b50); put16(f, 0); put16(f, 0); put16(f, (unsigned)np); put16(f, (unsigned)np); put32(f, size); put32(f, dir); put16(f, 0);
+    }
+    fclose(f);
+    r = c_read_open(file, 0);
+    if (getenv("SHOW")) { size_t m; char w[200] = "", *t = c_read_ask(r, "workbook", &m, w, sizeof(w)); printf("%s\n", t ? t : w); free(t); }   /* (to see it work) */
+    ask(r, "workbook");
+    ask(r, "text");
+    ask(r, "info");
+    c_model_free(c_read_model(r, 0, 0));                   /* (3MF models are ZIPs of XML too: NAME=3mf) */
+    c_read_close(r);
+    remove(file);
 }
 static void try_media(const unsigned char *d, size_t n) {
-    char file[400], why[200];
-    CMediaInfo m;
-    FILE *f;
-    snprintf(file, sizeof(file), "%s/fuzz-media-%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
-    if (!(f = fopen(file, "wb"))) return;
-    fwrite(d, 1, n, f);
-    fclose(f);
-    c_media_info(file, &m, why, sizeof(why));
+    const char *file = as_file(d, n, "mp3");
+    CRead *r = c_read_open(file, 0);
+    ask(r, "info");
+    c_read_close(r);
     remove(file);
 }
 
 static const struct { const char *name; void (*run)(const unsigned char *, size_t); } readers[] = {{"image", try_image}, {"text", try_text}, {"edit", try_edit}, {"font", try_font}, {"pdf", try_pdf},
-                                                                                                    {"model", try_model}, {"archive", try_archive}, {"table", try_table}, {"markdown", try_markdown}, {"document", try_document}, {"svg", try_svg}, {"media", try_media}};
+                                                                                                    {"model", try_model}, {"archive", try_archive}, {"table", try_table}, {"markdown", try_markdown}, {"document", try_document}, {"svg", try_svg}, {"media", try_media}, {"workbook", try_workbook}};
 
 int main(int argc, char **argv) {
     int rounds = argc > 2 ? atoi(argv[2]) : 0;
     void (*run)(const unsigned char *, size_t) = 0;
     for (unsigned i = 0; argc > 4 && i < sizeof(readers) / sizeof(readers[0]); i++) if (!strcmp(argv[1], readers[i].name)) run = readers[i].run;
     if (!run) return 2;
+    reader_here();
     rnd_state = (unsigned)atoi(argv[3]);
     for (int f = 4; f < argc; f++) {
         FILE *in = fopen(argv[f], "rb");

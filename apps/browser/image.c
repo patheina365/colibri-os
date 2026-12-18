@@ -1,5 +1,5 @@
-/* Browser -- pictures. Decoding (PNG, JPEG, GIF, BMP) and inflate are shared
-   building blocks in the SDK (sdk/lib/image.c); this fills the browser's Image
+/* Browser -- pictures. The system's file reader decodes them (PNG, JPEG, GIF, BMP: c_image_decode asks
+   it, sdk/lib/read.c); inflate is the SDK's (sdk/lib/pack.c). This fills the browser's Image
    and adds .ico (site icons), which only the browser needs. */
 #include <stdlib.h>
 #include <string.h>

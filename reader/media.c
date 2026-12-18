@@ -1,4 +1,4 @@
-/* Colibri SDK -- what is in a sound or film file, read from its head (nothing is played: Colibri has
+/* Colibri's file reader -- what is in a sound or film file, read from its head (nothing is played: Colibri has
    no sound driver and no video decoder yet): length, kind of sound or picture, size, title, artist.
    WAV, MP3 (ID3), FLAC, Ogg (Vorbis, Opus), MPEG-4 (.m4a .mp4 .mov), Matroska / WebM, AVI, MIDI.
    Every number of the file is checked against what was read; a broken file gives fewer facts. */
@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "colibri.h"
+#include "reader.h"
 
 typedef struct { const unsigned char *d; size_t n; } Mem;
 static unsigned be16(const unsigned char *p) { return (unsigned)p[0] << 8 | p[1]; }

@@ -1,0 +1,49 @@
+# Desktop -- German texts (format: sdk/langtab.h)
+
+# --- Right click ---
+Open
+= Öffnen
+Open With ...
+= Öffnen mit …
+Rename
+= Umbenennen
+Delete
+= Löschen
+New Folder
+= Neuer Ordner
+New Text File
+= Neue Textdatei
+Open Desktop in Files
+= Schreibtisch in Dateien öffnen
+Change Wallpaper ...
+= Hintergrundbild ändern …
+Name
+= Name
+
+# --- Deleting ---
+Delete “%s”?
+= „%s“ löschen?
+Only the shortcut goes, the app stays.
+= Nur die Verknüpfung geht weg, die App bleibt.
+Deletes the folder and everything in it.
+= Löscht den Ordner und alles darin.
+This cannot be undone.
+= Das kannst du nicht rückgängig machen.
+Could not delete it (is it open?)
+= Konnte es nicht löschen (ist es offen?)
+
+# --- Messages ---
+Could not make a shortcut here
+= Konnte hier keine Verknüpfung anlegen
+A name cannot have / in it or start with a dot
+= Ein Name darf kein / enthalten und nicht mit einem Punkt beginnen
+There is one with this name already
+= Es gibt schon etwas mit diesem Namen
+Could not rename it
+= Konnte es nicht umbenennen
+Could not make it here
+= Konnte es hier nicht anlegen
+This app is not on the PC any more
+= Diese App ist nicht mehr auf dem PC
+There is no app for this kind of file yet
+= Für diese Art Datei gibt es noch keine App

@@ -8,26 +8,25 @@
 static int argc_;
 static char **argv_;
 
-static const struct { const char *name; unsigned rgb; } colours[] = {
-    {"teal", 0x2EC4B6}, {"blue", 0x0A84FF}, {"indigo", 0x5E5CE6}, {"purple", 0xBF5AF2}, {"pink", 0xFF375F},
-    {"red", 0xFF3B30}, {"orange", 0xFF9F0A}, {"yellow", 0xFFCC00}, {"green", 0x30D158}, {"mint", 0x00C7BE},
-    {"brown", 0xA2845E}, {"graphite", 0x8E8E93},
-};
 
 static void b_accent(void) {
     unsigned v = 0;
-    int ok = 0, n = (int)(sizeof(colours) / sizeof(colours[0]));
+    int ok = 0, n = c_accent_count();
     if (argc_ < 2) {
         unsigned cur = (unsigned)c_setting(SET_ACCENT) & 0xFFFFFF;
         const char *name = 0;
-        for (int i = 0; i < n; i++) if (colours[i].rgb == cur) name = colours[i].name;
+        for (int i = 0; i < n; i++) if (c_accent(i)->rgb == cur) name = c_accent(i)->name;
         out(COL_TEXT, "Accent colour: #%06X%s%s", cur, name ? "  " : "", name ? name : "");
         out(COL_DIM, "Change it: accent red  /  accent #FF8800");
-        out(COL_DIM, "Names: teal blue indigo purple pink red orange yellow green mint brown graphite");
+        {
+            char names[200] = "";
+            for (int i = 0; i < n; i++) { strcat(names, " "); strcat(names, c_accent(i)->name); }
+            out(COL_DIM, "Names:%s", names);
+        }
         return;
     }
     const char *a = argv_[1];
-    for (int i = 0; i < n; i++) if (!strcasecmp(a, colours[i].name)) { v = colours[i].rgb; ok = 1; }
+    for (int i = 0; i < n; i++) if (!strcasecmp(a, c_accent(i)->name)) { v = c_accent(i)->rgb; ok = 1; }
     if (!ok) {
         const char *h = a;
         int len;

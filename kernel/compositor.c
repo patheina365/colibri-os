@@ -451,6 +451,7 @@ int setting_get(int nr) {
     if (nr == SET_BRIGHTNESS) return brightness_get();
     if (nr == SET_BRIGHTNESS_REAL) return brightness_real();
     if (nr == SET_LANGUAGE) return lang_get();
+    if (nr == SET_KEYBOARD) return input_layout();
     return 0;
 }
 
@@ -465,6 +466,13 @@ static void broadcast_event(int type) {
 
 void setting_set(int nr, int value) {
     if (nr == SET_BRIGHTNESS) { brightness_set(value); return; }    /* (saved by itself, nobody has to draw again) */
+    if (nr == SET_KEYBOARD) {                           /* only the keys change, nothing to draw */
+        if (value < 0 || value >= C_KEYS_COUNT) return;
+        input_layout_set(value);
+        prefs_set_int("system.keyboard", C_PREF_INT, value);
+        klog("Keyboard layout: %s", value == C_KEYS_US ? "US" : "German");
+        return;
+    }
     if (nr == SET_LANGUAGE) {                           /* every window draws its texts again */
         if (value == lang_get() || !lang_set(value)) return;
         broadcast_event(EV_REDRAW);
@@ -508,6 +516,7 @@ static void load_settings(void) {
     cfg_glass = glass_now();
     cfg_dark = prefs_get_int("system.dark", 0) != 0;
     cfg_accent = (u32)prefs_get_int("system.accent", 0x2EC4B6) & 0xFFFFFF;
+    input_layout_set((int)prefs_get_int("system.keyboard", C_KEYS_DE));
 }
 
 /* --- Notifications: cards at the top right, like on the Mac ---------------

@@ -1,0 +1,6 @@
+# Calculator -- German texts (format: sdk/langtab.h). The keys AC and C stay (like on the Mac).
+
+Calculator
+= Rechner
+Error
+= Fehler

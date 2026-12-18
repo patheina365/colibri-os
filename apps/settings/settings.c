@@ -13,6 +13,8 @@
 #include <string.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <strings.h>
+#include <time.h>
 #include "show.h"
 #include <colibri.h>
 
@@ -30,24 +32,26 @@ static void (*panel_draw)(void);        /* what is open in it, 0 = nothing */
 static char panel_pw[64];
 static const char *panel_msg;
 static int section;
+static int scroll, page_h;              /* the page scrolls (the wheel) when it is taller than the window */
 static void panel_open(void (*draw)(void));
 static void reset_draw(void);
 static void update_draw(void);
 static CUpdate update;
 
-enum { S_GENERAL, S_USERS, S_NETWORK, S_REMOTE, S_DEVICES, S_APPEARANCE, S_POWER, S_FONTS, S_APPS, S_DEFAULTS, S_KEYBOARD, SECTIONS };
+enum { S_GENERAL, S_USERS, S_NETWORK, S_REMOTE, S_DEVICES, S_APPEARANCE, S_POWER, S_REGION, S_KEYBOARD, S_FONTS, S_APPS, S_DEFAULTS, SECTIONS };
 static const CSidebarItem sections[SECTIONS] = {
-    {"General", C_SYM_INFO, C_RGB(142, 146, 160)},
+    {"General", C_SYM_GEAR, C_RGB(142, 146, 160)},
     {"Users", C_SYM_USERS, C_RGB(255, 159, 10)},
     {"Network", C_SYM_NETWORK, C_RGB(10, 132, 255)},
-    {"Remote Login", C_SYM_COMPUTER, C_RGB(46, 196, 182)},
-    {"Devices", C_SYM_COMPUTER, C_RGB(88, 86, 214)},
+    {"Remote Login", C_SYM_REMOTE, C_RGB(46, 196, 182)},
+    {"Devices", C_SYM_SYSTEM, C_RGB(88, 86, 214)},
     {"Appearance", C_SYM_APPEARANCE, C_RGB(10, 132, 255)},
-    {"Battery & Power", C_SYM_SYSTEM, C_RGB(52, 199, 89)},
+    {"Battery & Power", C_SYM_BATTERY, C_RGB(52, 199, 89)},
+    {"Language & Region", C_SYM_GLOBE, C_RGB(10, 132, 255)},
+    {"Keyboard", C_SYM_KEYBOARD, C_RGB(142, 146, 160)},
     {"Fonts", C_SYM_FONTS, C_RGB(175, 82, 222)},
     {"Apps", C_SYM_APPS, C_RGB(255, 149, 0)},
     {"Default Apps", C_SYM_DOCUMENTS, C_RGB(230, 70, 110)},
-    {"Keyboard", C_SYM_KEYBOARD, C_RGB(52, 199, 89)},
 };
 
 /* content area right of the sidebar */
@@ -55,7 +59,7 @@ static const CSidebarItem sections[SECTIONS] = {
 #define CW (W - C_SIDEBAR_W - 48)
 
 /* --- General ---------------------------------------------------------------- */
-static void general(int y) {
+static int general(int y) {
     CSysInfo i;
     char t[96];
     unsigned long long s;
@@ -83,14 +87,34 @@ static void general(int y) {
         c_round_rect(&win, CX + 16, y + C_ROW_H + 16, fill < 12 ? 12 : fill, 12, 6, c_theme.accent);
     }
     y += 2 * C_ROW_H + 24;
+    {   /* where the files are kept: how full it is */
+        CDiskInfo d;
+        if (c_disk_info(&d) == 0 && d.found && d.total) {
+            char a[24], b[24];
+            int bw = CW - 32, known = d.free != ~0ull;
+            unsigned long long used = known ? d.total - d.free : 0;
+            y = c_group(&win, CX, y, CW, "STORAGE", known ? 2 : 1);
+            c_size_text(b, sizeof(b), d.total);
+            if (known) { c_size_text(a, sizeof(a), d.free); snprintf(t, sizeof(t), c_tr("%s free of %s"), a, b); }
+            else snprintf(t, sizeof(t), "%s", b);
+            c_group_row(&win, CX, y, CW, 0, d.saving ? "USB stick" : "Disk", t);
+            if (known) {
+                int fill = (int)((double)bw * used / d.total);
+                c_round_rect(&win, CX + 16, y + C_ROW_H + 16, bw, 12, 6, c_theme.surface2);
+                c_round_rect(&win, CX + 16, y + C_ROW_H + 16, fill < 12 ? 12 : fill, 12, 6, used * 10 > d.total * 9 ? C_COLOR_BAD : c_theme.accent);
+            }
+            y += (known ? 2 : 1) * C_ROW_H + 24;
+        }
+    }
     static int looked;
     if (!looked) { looked = 1; c_update_look(&update); }            /* (says where Colibri runs from) */
-    c_text_wrap(&win, CX + 4, y, CW - 8, update.from_stick ? "Your files and settings are saved on the USB stick."
-                                                           : "Your files and settings are saved on this PC.",
+    c_text_wrap(&win, CX + 4, y, CW - 8, c_tr(update.from_stick ? "Your files and settings are saved on the USB stick."
+                                                                : "Your files and settings are saved on this PC."),
                 C_FONT_NORMAL, c_theme.text_dim);
     y += 40;
     if (c_button(&win, &ui, CX, y, 170, 32, "Update Colibri...", 0)) panel_open(update_draw);
     if (c_button(&win, &ui, CX + 182, y, 170, 32, "Reset This PC...", 0)) panel_open(reset_draw);
+    return y + 48;
 }
 
 /* --- The panel: one question in the middle of the screen --------------------------- */
@@ -594,7 +618,7 @@ static int wallpaper_group(int y) {
     return cy + 16 + h + 10 + fh + 14;
 }
 
-static void appearance(int y) {
+static int appearance(int y) {
     int glass = c_theme.glass, dark = c_theme.dark, sy, saving = c_setting(SET_POWER_SAVE);
     int locked = c_setting(SET_GLASS_LOCKED) || saving, rows = locked ? 1 : 2;   /* (power saving: no glass) */
     sy = c_group(&win, CX, y, CW, "WINDOWS", rows);
@@ -605,19 +629,33 @@ static void appearance(int y) {
     c_group_row(&win, CX, sy + (rows - 1) * C_ROW_H, CW, rows - 1, "Dark mode", 0);
     if (c_switch(&win, &ui, CX + CW - 64, sy + (rows - 1) * C_ROW_H + (C_ROW_H - 28) / 2, &dark)) c_setting_set(SET_DARK, dark);
 
-    /* the accent colour is set in the terminal only (accent <colour>) */
     y = sy + rows * C_ROW_H + 16;
     if (!locked)
-        y += c_text_wrap(&win, CX + 4, y, CW - 8, "The glass look blurs what lies behind windows, the dock and the bars. "
-                         "Without it everything is drawn solid, which is faster on old PCs.", C_FONT_NORMAL, c_theme.text_dim) + 8;
+        y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr("The glass look blurs what lies behind windows, the dock and the bars. "
+                         "Without it everything is drawn solid, which is faster on old PCs."), C_FONT_NORMAL, c_theme.text_dim) + 8;
     if (saving)
-        y += c_text_wrap(&win, CX + 4, y, CW - 8, "The glass look is off while power saving is on (Battery & Power).",
+        y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr("The glass look is off while power saving is on (Battery & Power)."),
                          C_FONT_NORMAL, c_theme.text_dim) + 8;
-    wallpaper_group(y + 16);
+    {   /* the accent colour: buttons, marks, what is chosen (also: accent in the Terminal) */
+        unsigned now = (unsigned)c_setting(SET_ACCENT) & 0xFFFFFF;
+        int n = c_accent_count(), step = (CW - 32) / n, r = step / 2 - 6 > 14 ? 14 : step / 2 - 6;
+        y += 16;
+        sy = c_group(&win, CX, y, CW, "ACCENT COLOUR", 1);
+        for (int i = 0; i < n; i++) {
+            const CAccent *a = c_accent(i);
+            int cx = CX + 16 + step * i + step / 2, cy = sy + C_ROW_H / 2;
+            CColor col = C_RGB((a->rgb >> 16) & 255, (a->rgb >> 8) & 255, a->rgb & 255);
+            if (a->rgb == now) { c_circle(&win, cx, cy, r + 4, col); c_circle(&win, cx, cy, r + 2, c_theme.surface); }
+            c_circle(&win, cx, cy, r, col);
+            if (c_ui_hover(&ui, cx - r - 4, cy - r - 4, 2 * r + 8, 2 * r + 8) && ui.clicked && a->rgb != now) c_setting_set(SET_ACCENT, (int)a->rgb);
+        }
+        y = sy + C_ROW_H;
+    }
+    return wallpaper_group(y + 16);
 }
 
 /* --- Battery & Power ------------------------------------------------------------ */
-static void power(int y) {
+static int power(int y) {
     int on = c_setting(SET_POWER_SAVE), light = c_setting(SET_BRIGHTNESS), sy, fh = c_font_height(C_FONT_NORMAL);
     CBattery b;
     char t[120];
@@ -654,17 +692,18 @@ static void power(int y) {
     c_text_right(&win, CX + CW - 16, sy + (C_ROW_H - fh) / 2, t, C_FONT_NORMAL, c_theme.text_dim);
     y = sy + C_ROW_H + 12;
     if (!c_setting(SET_BRIGHTNESS_REAL))
-        y += c_text_wrap(&win, CX + 4, y, CW - 8, "Colibri cannot turn down this screen's light, so it darkens the picture instead. That saves no power.",
+        y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr("Colibri cannot turn down this screen's light, so it darkens the picture instead. That saves no power."),
                          C_FONT_NORMAL, c_theme.text_dim);
     y += 12;
     sy = c_group(&win, CX, y, CW, "POWER", 1);
     c_group_row(&win, CX, sy, CW, 0, "Power saving", 0);
     if (c_switch(&win, &ui, CX + CW - 64, sy + (C_ROW_H - 28) / 2, &on)) c_setting_set(SET_POWER_SAVE, on);
     y = sy + C_ROW_H + 16;
-    c_text_wrap(&win, CX + 4, y, CW - 8,
-                "For laptops on battery, like the Surface. Colibri draws fewer pictures a second (animations "
+    y += c_text_wrap(&win, CX + 4, y, CW - 8,
+                c_tr("For laptops on battery, like the Surface. Colibri draws fewer pictures a second (animations "
                 "are a bit less smooth), switches the glass look off and lets the processor rest whenever "
-                "nothing happens. Your windows and files stay as they are.", C_FONT_NORMAL, c_theme.text_dim);
+                "nothing happens. Your windows and files stay as they are."), C_FONT_NORMAL, c_theme.text_dim);
+    return y + 16;
 }
 
 /* --- Fonts --------------------------------------------------------------------- */
@@ -709,40 +748,110 @@ static void fonts_section(int y) {
     }
 }
 
-/* --- Network --------------------------------------------------------------------- */
-static void network(int y) {
+/* --- Network ---------------------------------------------------------------------
+   Wi-Fi on/off, the networks nearby (a click joins; with a password, a small window asks for it),
+   the connection, and the connection test (the SDK's, like the command "nettest"). */
+static CWifiNet nets[12];
+static int net_count;
+static char join_name[33], join_pw[64], net_msg[160];
+static uint64_t join_since;
+static CNetTest test;
+
+static void wifi_join_start(const char *name, const char *pw) {
+    snprintf(join_name, sizeof(join_name), "%s", name);
+    join_since = c_millis();
+    net_msg[0] = 0;
+    if (c_wifi_join(name, pw) < 0) { snprintf(net_msg, sizeof(net_msg), c_tr("Could not start joining \"%s\"."), name); join_name[0] = 0; }
+}
+static void wifi_password_draw(void) {
+    int x, y, inner = RD_W - 56, go = 0;
+    char line[120];
+    panel_card(PANEL_HEAD + c_font_height(C_FONT_BOLD) + 14 + 44 + 32 + 26, c_tr("Wi-Fi"), &x, &y);
+    snprintf(line, sizeof(line), c_tr("Password for \"%s\""), join_name);
+    c_text(&rw, x, y, line, C_FONT_BOLD, c_theme.text);
+    y += c_font_height(C_FONT_BOLD) + 14;
+    if (c_password_field(&rw, &rui, 70, x, y, inner, join_pw, sizeof(join_pw), "Password")) go = 1;
+    y += 44;
+    if (c_button(&rw, &rui, x + inner - 140 - 12 - 110, y, 110, 32, "Cancel", 0) || rui.key == K_ESC) {
+        memset(join_pw, 0, sizeof(join_pw)); join_name[0] = 0; panel_close(); return;
+    }
+    if (c_button(&rw, &rui, x + inner - 140, y, 140, 32, "Join", 1) || go) {
+        char name[33];
+        snprintf(name, sizeof(name), "%s", join_name);
+        wifi_join_start(name, join_pw);
+        memset(join_pw, 0, sizeof(join_pw));
+        panel_close();
+    }
+}
+
+static int network(int y) {
     CWifiStatus w;
     CNetInfo n;
-    char t[96];
-    int on, value, sy;
+    char t[160];
+    int on, value, sy, rows;
     static const char *states[] = { "No network card", "Not connected", "Getting an address ...", "Connected" };
+    static uint64_t looked;
     if (c_wifi_status(&w) < 0) memset(&w, 0, sizeof(w));
     c_net_info(&n);
     on = w.card == 2 && !w.off;
     value = on;
-
-    sy = c_group(&win, CX, y, CW, "WI-FI", w.card ? 3 : 1);
-    if (!w.card) c_group_row(&win, CX, sy, CW, 0, "Wi-Fi", "No Wi-Fi card in this PC");
-    else {
-        c_group_row(&win, CX, sy, CW, 0, "Wi-Fi", w.card == 3 ? "The card did not start" : 0);
-        if (w.card != 3 && c_switch(&win, &ui, CX + CW - 16 - 52, sy + (C_ROW_H - 30) / 2, &value)) {
-            if (value) { c_wifi(1, t, sizeof(t)); } else c_wifi_off();
+    if (on && c_millis() - looked > 3000) { looked = c_millis(); net_count = c_wifi_networks(nets, 12); if (net_count < 0) net_count = 0; }
+    if (join_name[0] && !panel_draw) {                     /* joining: did it work? */
+        if (w.state == 4 && !strcmp(w.ssid, join_name)) join_name[0] = 0;
+        else if (c_millis() - join_since > 25000) {
+            snprintf(net_msg, sizeof(net_msg), c_tr("Could not join \"%s\". Wrong password?"), join_name);
+            join_name[0] = 0;
         }
-        if (on && w.state == 4) snprintf(t, sizeof(t), "%s  ·  signal %d %%", w.ssid, w.signal);
-        else snprintf(t, sizeof(t), "%s", !on ? "Off" : w.state == 3 ? "Joining ..." : w.state == 2 ? "Looking for networks ..." : "Not connected");
+    }
+
+    rows = !w.card ? 1 : 3;
+    sy = c_group(&win, CX, y, CW, "WI-FI", rows);
+    if (!w.card) c_group_row(&win, CX, sy, CW, 0, "Wi-Fi", c_tr("No Wi-Fi card in this PC"));
+    else {
+        c_group_row(&win, CX, sy, CW, 0, "Wi-Fi", w.card == 3 ? c_tr("The card did not start") : 0);
+        if (w.card != 3 && c_switch(&win, &ui, CX + CW - 16 - 52, sy + (C_ROW_H - 30) / 2, &value)) {
+            if (value) c_wifi(1, t, sizeof(t)); else c_wifi_off();
+        }
+        if (on && w.state == 4) snprintf(t, sizeof(t), c_tr("%s  ·  signal %d %%"), w.ssid, w.signal);
+        else snprintf(t, sizeof(t), "%s", c_tr(!on ? "Off" : w.state == 3 ? "Joining ..." : w.state == 2 ? "Looking for networks ..." : "Not connected"));
         c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "Network", t);
-        c_group_row(&win, CX, sy + 2 * C_ROW_H, CW, 2, "Joins by itself", w.saved[0] ? w.saved : "Nothing saved yet");
+        c_group_row(&win, CX, sy + 2 * C_ROW_H, CW, 2, "Joins by itself", w.saved[0] ? w.saved : c_tr("Nothing saved yet"));
         if (w.saved[0] && c_button(&win, &ui, CX + CW - 16 - 90 - c_text_width(w.saved, C_FONT_NORMAL) - 16, sy + 2 * C_ROW_H + 7, 90, 30, "Forget", 0))
             c_wifi_forget();
     }
-    y = sy + (w.card ? 3 : 1) * C_ROW_H + 10;
-    if (w.card) {
-        c_text_wrap(&win, CX + 4, y, CW - 8, "Choose a network in the Wi-Fi menu at the top right of the screen.", C_FONT_NORMAL, c_theme.text_dim);
-        y += 34;
-    }
+    y = sy + rows * C_ROW_H + 10;
+    if (net_msg[0]) { c_text(&win, CX + 4, y, net_msg, C_FONT_NORMAL, C_COLOR_BAD); y += c_font_height(C_FONT_NORMAL) + 10; }
+
+    if (on) {                                               /* the networks nearby */
+        int shown = net_count ? net_count : 1, bx;
+        y += 10;
+        bx = CX + CW - 140;
+        if (c_button(&win, &ui, bx, y - 6, 140, 28, "Search Again", 0)) { c_wifi(1, t, sizeof(t)); looked = 0; }
+        sy = c_group(&win, CX, y, CW, "NETWORKS NEARBY", shown);
+        if (!net_count) c_group_row(&win, CX, sy, CW, 0, w.state == 2 ? "Looking for networks ..." : "No networks found", 0);
+        for (int i = 0; i < net_count; i++) {
+            int ry = sy + i * C_ROW_H, ty = ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, here = w.state >= 3 && !strcmp(w.ssid, nets[i].ssid);
+            int hover = c_ui_hover(&ui, CX, ry, CW, C_ROW_H) && !panel_draw;
+            const char *right = here ? (w.state == 4 ? "Connected" : "Joining ...") : nets[i].secure == 2 ? "Cannot be joined" :
+                                join_name[0] && !strcmp(join_name, nets[i].ssid) ? "Joining ..." : nets[i].secure ? "Password" : "Open";
+            if (i > 0) c_fill(&win, CX + 52, ry, CW - 68, 1, c_theme.line);
+            if (hover && !here && nets[i].secure != 2) c_round_rect(&win, CX + 4, ry + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
+            c_draw_wifi(&win, CX + 16, ry + (C_ROW_H - 22) / 2, 22, nets[i].signal >= 66 ? 3 : nets[i].signal >= 40 ? 2 : 1, c_theme.text, c_theme.line);
+            c_text(&win, CX + 52, ty, nets[i].ssid[0] ? nets[i].ssid : c_tr("(hidden network)"), here ? C_FONT_BOLD : C_FONT_NORMAL, c_theme.text);
+            c_text_right(&win, CX + CW - 16, ty, c_tr(right), C_FONT_NORMAL, here && w.state == 4 ? C_COLOR_GOOD : c_theme.text_dim);
+            if (hover && ui.clicked && !here && nets[i].secure != 2 && nets[i].ssid[0]) {
+                if (nets[i].secure) {                       /* a password first */
+                    snprintf(join_name, sizeof(join_name), "%s", nets[i].ssid);
+                    join_since = c_millis() + 3600000;      /* (not counting while it is asked) */
+                    panel_open(wifi_password_draw);
+                } else wifi_join_start(nets[i].ssid, "");
+            }
+        }
+        y = sy + shown * C_ROW_H + 24;
+    } else y += 14;
 
     sy = c_group(&win, CX, y, CW, "CONNECTION", n.state == 3 ? 6 : 2);
-    snprintf(t, sizeof(t), "%s%s", states[n.state & 3], n.state ? (n.wifi ? " (Wi-Fi)" : " (cable)") : "");
+    snprintf(t, sizeof(t), "%s%s", c_tr(states[n.state & 3]), n.state ? c_tr(n.wifi ? " (Wi-Fi)" : " (cable)") : "");
     c_group_row(&win, CX, sy, CW, 0, "Internet", t);
     c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "Card", n.card[0] ? n.card : "-");
     if (n.state == 3) {
@@ -752,6 +861,35 @@ static void network(int y) {
         snprintf(t, sizeof(t), "%02x:%02x:%02x:%02x:%02x:%02x", n.mac[0], n.mac[1], n.mac[2], n.mac[3], n.mac[4], n.mac[5]);
         c_group_row(&win, CX, sy + 5 * C_ROW_H, CW, 5, "MAC address", t);
     }
+    y = sy + (n.state == 3 ? 6 : 2) * C_ROW_H + 24;
+
+    /* the connection test */
+    if (c_button(&win, &ui, CX + CW - 170, y - 6, 170, 28, test.state == C_NETTEST_RUNNING ? "Testing ..." : "Test Connection", 0)
+        && test.state != C_NETTEST_RUNNING) c_net_test_start(&test, 5);
+    sy = c_group(&win, CX, y, CW, "CONNECTION TEST", 3);
+    for (int i = 0; i < 3; i++) {
+        static const char *labels[3] = { "Router", "Internet", "Finding names (DNS)" };
+        CColor col = c_theme.text_dim;
+        if (!test.state || test.state == C_NETTEST_NO_NETWORK) snprintf(t, sizeof(t), "-");
+        else if (i < 2 && test.sent[i] == 0) snprintf(t, sizeof(t), "%s", c_tr("waiting ..."));
+        else if (i < 2) {
+            int avg = c_net_test_average(&test, i), lost = c_net_test_lost(&test, i);
+            if (avg < 0) { snprintf(t, sizeof(t), "%s", c_tr("no answer")); col = C_COLOR_BAD; }
+            else {
+                snprintf(t, sizeof(t), c_tr("%d ms  ·  %d %% lost"), avg, lost);
+                col = lost >= 10 || avg >= (i ? 150 : 50) ? C_COLOR_WARN : C_COLOR_GOOD;
+            }
+        } else if (!test.dns_ms) snprintf(t, sizeof(t), "%s", test.state == C_NETTEST_RUNNING ? c_tr("waiting ...") : "-");
+        else if (test.dns_ms < 0) { snprintf(t, sizeof(t), "%s", c_tr("not found")); col = C_COLOR_BAD; }
+        else { snprintf(t, sizeof(t), c_tr("found in %d ms"), test.dns_ms); col = C_COLOR_GOOD; }
+        c_group_row(&win, CX, sy + i * C_ROW_H, CW, i, labels[i], 0);
+        c_text_right(&win, CX + CW - 16, sy + i * C_ROW_H + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, t, C_FONT_NORMAL, col);
+    }
+    y = sy + 3 * C_ROW_H + 12;
+    y += c_text_wrap(&win, CX + 4, y, CW - 8, test.state ? c_tr(c_net_test_verdict(&test)) :
+                     c_tr("Measures how fast the router and the internet answer and how many answers get lost. In the Terminal: nettest"),
+                     C_FONT_NORMAL, c_theme.text_dim);
+    return y + 16;
 }
 
 /* --- Remote Login (SSH) -------------------------------------------------------------
@@ -852,7 +990,7 @@ static void remote(int y) {
 }
 
 /* --- Apps --------------------------------------------------------------------- */
-typedef struct { char name[48], dir[32]; uint32_t *icon; } AppInfo;
+typedef struct { char name[48], dir[32], version[16], size[24]; uint32_t *icon; } AppInfo;
 static AppInfo apps[32];
 static int app_count = -1;
 
@@ -874,32 +1012,39 @@ static void load_apps(void) {
         c_app_title(e->d_name, a->name, sizeof(a->name));
         snprintf(p, sizeof(p), "/apps/%s", e->d_name);
         a->icon = c_load_app_icon(p, 28);
+        if (!c_app_version(e->d_name, a->version, sizeof(a->version))) a->version[0] = 0;
+        c_size_text(a->size, sizeof(a->size), (unsigned long long)c_folder_size(p));
         app_count++;
     }
     closedir(d);
 }
 
-static void apps_section(int y) {
+static int apps_section(int y) {
     char t[64];
+    int fh = c_font_height(C_FONT_NORMAL);
     if (app_count < 0) load_apps();
     y = c_group(&win, CX, y, CW, "INSTALLED", app_count ? app_count : 1);
     for (int i = 0; i < app_count; i++) {
-        int ry = y + i * C_ROW_H;
+        int ry = y + i * C_ROW_H, ty = ry + (C_ROW_H - fh) / 2;
         if (i > 0) c_fill(&win, CX + 56, ry, CW - 72, 1, c_theme.line);
         if (apps[i].icon) c_image(&win, CX + 16, ry + 8, 28, 28, apps[i].icon);
         else c_draw_app_letter_icon(&win, CX + 16, ry + 8, 28, apps[i].name);
-        c_text(&win, CX + 56, ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, apps[i].name, C_FONT_NORMAL, c_theme.text);
-        snprintf(t, sizeof(t), "/apps/%s", apps[i].dir);
-        c_text(&win, CX + CW - 16 - c_text_width(t, C_FONT_NORMAL), ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2,
-               t, C_FONT_NORMAL, c_theme.text_dim);
+        c_text(&win, CX + 56, ty, apps[i].name, C_FONT_NORMAL, c_theme.text);
+        if (apps[i].version[0]) snprintf(t, sizeof(t), c_tr("Version %s"), apps[i].version);
+        else snprintf(t, sizeof(t), "%s", c_tr("Part of Colibri"));
+        c_text(&win, CX + 250, ty, t, C_FONT_NORMAL, c_theme.text_dim);
+        c_text_right(&win, CX + CW - 16, ty, apps[i].size, C_FONT_NORMAL, c_theme.text_dim);
     }
     if (!app_count) c_group_row(&win, CX, y, CW, 0, "No apps found", 0);
+    y += (app_count ? app_count : 1) * C_ROW_H + 10;
+    y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr("In the Terminal: apps"), C_FONT_NORMAL, c_theme.text_dim);
+    return y + 16;
 }
 
 /* --- Default apps: which app opens which files (the rules: sdk/lib/opens.c) ----------------
    First the groups (pictures, code ...); a click on one shows its kinds of files, one by one. A choice
    for a kind counts before the one for its group. */
-static int d_group = -1, d_scroll, d_height;
+static int d_group = -1;
 static CMenu d_menu;
 static char d_what[4][24], d_name[40];      /* what the menu is for: endings, or "type:image"; a file name that stands for it */
 static int d_whats;
@@ -922,9 +1067,9 @@ static int d_row(int y, int i, const char *label, const char *file, const char *
     int hover = c_ui_hover(&ui, CX, y, CW, C_ROW_H) && !d_menu.open, bx = CX + CW - 190, hit;
     if (y + C_ROW_H < C_TOOLBAR_H || y > H) return 0;
     if (i) c_fill(&win, CX + 16, y, CW - 32, 1, c_theme.line);
-    c_clip(&win, CX, C_TOOLBAR_H, bx - CX - 8, H - C_TOOLBAR_H);
+    c_clip(&win, CX, C_TOOLBAR_H, bx - CX - 8, win.h - C_TOOLBAR_H);
     c_text(&win, CX + 16, y + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, label, C_FONT_NORMAL, more && hover ? c_theme.accent : c_theme.text);
-    c_clip(&win, CX, C_TOOLBAR_H, CW, H - C_TOOLBAR_H);
+    c_clip(&win, C_SIDEBAR_W, C_TOOLBAR_H, win.w - C_SIDEBAR_W, win.h - C_TOOLBAR_H);
     if (group) {
         int k = c_apps_for_file(file, list, 8);
         if (c_default_app(group, app, sizeof(app))) for (int j = 0; j < k; j++) ok |= !strcmp(list[j], app);
@@ -936,13 +1081,11 @@ static int d_row(int y, int i, const char *label, const char *file, const char *
     return more && ui.clicked && hover && ui.mx < bx ? 2 : 0;
 }
 
-static void defaults_section(int y) {
+static int defaults_section(int y) {
     const CFileType *t;
     const char *ends;
     char e[12][24], label[160], file[40], group[24];
-    int n = 0, rows = 0, hit, clicked_group = -1, open_menu = 0, top = y;
-    c_clip(&win, CX - 8, C_TOOLBAR_H, CW + 16, H - C_TOOLBAR_H);
-    y -= d_scroll;
+    int n = 0, rows = 0, hit, clicked_group = -1, open_menu = 0;
     if (d_group < 0) {
         int shown[32] = {0}, first[32];
         for (int i = 0; c_file_type_list(i, &t, &ends); i++)
@@ -966,7 +1109,7 @@ static void defaults_section(int y) {
             n++;
         }
     } else {
-        if (c_button(&win, &ui, CX, y - 8, 90, C_BUTTON_H, "\xE2\x80\xB9 Back", 0)) { d_group = -1; d_scroll = 0; c_clip(&win, 0, 0, 0, 0); return; }
+        if (c_button(&win, &ui, CX, y - 8, 90, C_BUTTON_H, "\xE2\x80\xB9 Back", 0)) { d_group = -1; scroll = 0; return y; }
         y += 34;
         for (int i = 0; c_file_type_list(i, &t, &ends); i++) rows += t->group == d_group && d_endings(ends, e, 12);
         snprintf(label, sizeof(label), "%s", c_type_group_name(d_group));
@@ -987,10 +1130,8 @@ static void defaults_section(int y) {
         }
     }
     y += n * C_ROW_H + 14;
-    y += c_text_wrap(&win, CX, y, CW, d_group < 0 ? "Click a name to choose for one kind of file at a time." : "A choice here counts before the one for the whole group.", C_FONT_NORMAL, c_theme.text_dim);
-    d_height = y + d_scroll - top + 20;
-    c_clip(&win, 0, 0, 0, 0);
-    if (clicked_group >= 0) { d_group = clicked_group; d_scroll = 0; }
+    y += c_text_wrap(&win, CX, y, CW, c_tr(d_group < 0 ? "Click a name to choose for one kind of file at a time." : "A choice here counts before the one for the whole group."), C_FONT_NORMAL, c_theme.text_dim);
+    if (clicked_group >= 0) { d_group = clicked_group; scroll = 0; }
     if (open_menu) c_menu_open(&d_menu, &ui);
     if (d_menu.open) {                                      /* the apps that open such files; the first line takes the choice back */
         char apps[8][64], title[9][80], now[64] = "";
@@ -1013,6 +1154,7 @@ static void defaults_section(int y) {
             if (bad) c_notify("The choice could not be saved");
         }
     }
+    return y + 20;
 }
 
 /* A file name that stands for what: "png" -> "x.png"; "type:image" -> "x.<an ending of that group>". 0 = none */
@@ -1076,7 +1218,6 @@ static int default_question(const char *order) {
 }
 
 /* --- Devices (the device manager) ------------------------------------------------ */
-static int dev_scroll, dev_height;
 
 static CColor dev_colour(int state) {
     switch (state) {
@@ -1087,14 +1228,14 @@ static CColor dev_colour(int state) {
     return C_RGB(142, 146, 160);
 }
 
-static void devices_section(int y) {
+static int devices_section(int y) {
     static const struct { int kind; const char *title; } groups[] = {
         {C_HW_DISPLAY, "GRAPHICS"}, {C_HW_NETWORK, "NETWORK (CABLE)"}, {C_HW_WIFI, "WIFI"},
         {C_HW_INPUT, "KEYBOARDS AND MICE"}, {C_HW_STORAGE, "DISKS AND STICKS"}, {C_HW_USB, "USB"},
         {C_HW_SOUND, "SOUND"}, {C_HW_BLUETOOTH, "BLUETOOTH"}, {C_HW_CAMERA, "CAMERAS"}, {C_HW_OTHER, "OTHER"},
     };
     static CHwDevice list[64];
-    int n = c_hardware(list, 64), top = y, works = 0, none = 0, system = 0;
+    int n = c_hardware(list, 64), works = 0, none = 0, system = 0;
     char t[96];
     if (n < 0) n = 0;
     for (int i = 0; i < n; i++) {
@@ -1102,9 +1243,7 @@ static void devices_section(int y) {
         if (list[i].state == C_HW_WORKS) works++;
         if (list[i].state == C_HW_NO_DRIVER) none++;
     }
-    c_clip(&win, C_SIDEBAR_W, top, win.w - C_SIDEBAR_W, win.h - top);
-    y -= dev_scroll;
-    snprintf(t, sizeof(t), "%d devices: %d running, %d without a driver yet", n - system, works, none);
+    snprintf(t, sizeof(t), c_tr("%d devices: %d running, %d without a driver yet"), n - system, works, none);
     c_text(&win, CX, y, t, C_FONT_NORMAL, c_theme.text_dim);
     y += c_font_height(C_FONT_NORMAL) + 16;
     {   /* the sensors, from the device manager too */
@@ -1170,53 +1309,145 @@ static void devices_section(int y) {
     }
     if (system) {
         int sy = c_group(&win, CX, y, CW, "MAINBOARD", 1);
-        snprintf(t, sizeof(t), "%d parts", system);
+        snprintf(t, sizeof(t), c_tr("%d parts"), system);
         c_group_row(&win, CX, sy, CW, 0, "Bridges and system parts (need no driver)", t);
         y = sy + C_ROW_H + 22;
     }
-    dev_height = y + dev_scroll - top;
-    c_clip(&win, 0, 0, 0, 0);
+    return y;
 }
 
-/* --- Keyboard ------------------------------------------------------------------- */
-static void keyboard(int y) {
+/* --- Language & Region: the system language, the time zone (by a city), the date and time --- */
+static char city_find[32];
+
+static int region(int y) {
+    int sy, now = c_language(), zone = c_time_zone(), shown = 0, fh = c_font_height(C_FONT_NORMAL);
+    char t[120];
+    time_t j = time(0);
+    sy = c_group(&win, CX, y, CW, "LANGUAGE", C_LANG_COUNT);
+    for (int i = 0; i < C_LANG_COUNT; i++) {
+        int ry = sy + i * C_ROW_H, hover = c_ui_hover(&ui, CX, ry, CW, C_ROW_H);
+        if (i > 0) c_fill(&win, CX + 16, ry, CW - 32, 1, c_theme.line);
+        if (hover && i != now) c_round_rect(&win, CX + 4, ry + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
+        c_text(&win, CX + 16, ry + (C_ROW_H - fh) / 2, c_language_name(i), i == now ? C_FONT_BOLD : C_FONT_NORMAL, c_theme.text);
+        if (i == now) c_text_right(&win, CX + CW - 16, ry + (C_ROW_H - fh) / 2, "\xE2\x9C\x93", C_FONT_BOLD, c_theme.accent);
+        if (hover && ui.clicked && i != now) c_language_set(i);
+    }
+    y = sy + C_LANG_COUNT * C_ROW_H + 10;
+    y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr("Every app follows at once. In the Terminal: language"), C_FONT_NORMAL, c_theme.text_dim) + 20;
+
+    sy = c_group(&win, CX, y, CW, "TIME ZONE", 2);
+    if (zone >= 0) snprintf(t, sizeof(t), "%s, %s", c_tr(c_city(zone)->city), c_tr(c_city(zone)->country));
+    else snprintf(t, sizeof(t), "%s", c_tr("Not chosen yet"));
+    c_group_row(&win, CX, sy, CW, 0, "The clock follows", t);
+    {
+        char d[64];
+        strftime(d, sizeof(d), "%d.%m.%Y   %H:%M:%S", localtime(&j));
+        c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "Date and time", d);
+    }
+    y = sy + 2 * C_ROW_H + 20;
+    c_textfield(&win, &ui, 80, CX, y, CW, city_find, sizeof(city_find), "Find a city ...");
+    y += 44;
+    if (city_find[0]) {                                     /* what fits the search, at most 6 */
+        int hits[6];
+        size_t n = strlen(city_find);
+        for (int i = 0; i < c_city_count() && shown < 6; i++) {
+            const CCity *k = c_city(i);
+            if (!strncasecmp(k->city, city_find, n) || !strncasecmp(c_tr(k->city), city_find, n) ||
+                !strncasecmp(k->country, city_find, n) || !strncasecmp(c_tr(k->country), city_find, n)) hits[shown++] = i;
+        }
+        sy = c_group(&win, CX, y, CW, 0, shown ? shown : 1);
+        if (!shown) c_group_row(&win, CX, sy, CW, 0, "No city of that name", 0);
+        for (int r = 0; r < shown; r++) {
+            int ry = sy + r * C_ROW_H, i = hits[r], off = c_city_offset(i, (long long)j), hover = c_ui_hover(&ui, CX, ry, CW, C_ROW_H);
+            if (r > 0) c_fill(&win, CX + 16, ry, CW - 32, 1, c_theme.line);
+            if (hover) c_round_rect(&win, CX + 4, ry + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
+            snprintf(t, sizeof(t), "%s, %s", c_tr(c_city(i)->city), c_tr(c_city(i)->country));
+            c_text(&win, CX + 16, ry + (C_ROW_H - fh) / 2, t, i == zone ? C_FONT_BOLD : C_FONT_NORMAL, c_theme.text);
+            snprintf(t, sizeof(t), "UTC%c%d:%02d", off < 0 ? '-' : '+', (off < 0 ? -off : off) / 60, (off < 0 ? -off : off) % 60);
+            c_text_right(&win, CX + CW - 16, ry + (C_ROW_H - fh) / 2, t, C_FONT_NORMAL, c_theme.text_dim);
+            if (hover && ui.clicked) {
+                if (c_time_zone_set(i) < 0) c_notify(c_tr("The time zone could not be changed."));
+                city_find[0] = 0;
+            }
+        }
+        y = sy + (shown ? shown : 1) * C_ROW_H + 10;
+    }
+    y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr("Summer time follows by itself. In the Terminal: timezone"), C_FONT_NORMAL, c_theme.text_dim);
+    return y + 16;
+}
+
+/* --- Keyboard: the layout and the shortcuts ---------------------------------------- */
+static int keyboard(int y) {
     static const char *keys[][2] = {
         {"Open the start menu", "Windows key"},
+        {"Show the bars in full screen", "Windows key"},
         {"Close the window", "Alt + F4"},
-        {"Full screen on / off", "F11 (Esc ends it)"},
-        {"Text Editor: select all / copy / paste", "Ctrl + A / C / V"},
-        {"Text Editor: save", "Ctrl + S"},
+        {"Full screen on / off", "F11"},
+        {"Select all / copy / paste", "Ctrl + A / C / V"},
+        {"Save", "Ctrl + S"},
+        {"Repair Colibri", "Hold F8 for 5 seconds"},
         {"Restart the PC", "Ctrl + Alt + Del"},
     };
-    int n = (int)(sizeof(keys) / sizeof(keys[0]));
-    int sy = c_group(&win, CX, y, CW, "SHORTCUTS", n);
-    for (int i = 0; i < n; i++) c_group_row(&win, CX, sy + i * C_ROW_H, CW, i, keys[i][0], keys[i][1]);
-    y = sy + n * C_ROW_H + 24;
-    sy = c_group(&win, CX, y, CW, "LAYOUT", 1);
-    c_group_row(&win, CX, sy, CW, 0, "Keyboard layout", "German (QWERTZ)");
+    int n = (int)(sizeof(keys) / sizeof(keys[0])), now = c_setting(SET_KEYBOARD), fh = c_font_height(C_FONT_NORMAL);
+    int sy = c_group(&win, CX, y, CW, "LAYOUT", C_KEYS_COUNT);
+    char k[64];
+    for (int i = 0; i < C_KEYS_COUNT; i++) {
+        int ry = sy + i * C_ROW_H, hover = c_ui_hover(&ui, CX, ry, CW, C_ROW_H);
+        if (i > 0) c_fill(&win, CX + 16, ry, CW - 32, 1, c_theme.line);
+        if (hover && i != now) c_round_rect(&win, CX + 4, ry + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
+        c_text(&win, CX + 16, ry + (C_ROW_H - fh) / 2, c_tr(c_keyboard_name(i)), i == now ? C_FONT_BOLD : C_FONT_NORMAL, c_theme.text);
+        if (i == now) c_text_right(&win, CX + CW - 16, ry + (C_ROW_H - fh) / 2, "\xE2\x9C\x93", C_FONT_BOLD, c_theme.accent);
+        if (hover && ui.clicked && i != now) c_setting_set(SET_KEYBOARD, i);
+    }
+    y = sy + C_KEYS_COUNT * C_ROW_H + 10;
+    y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr("For every keyboard, also on USB, at once. In the Terminal: keyboard"), C_FONT_NORMAL, c_theme.text_dim) + 20;
+    sy = c_group(&win, CX, y, CW, "SHORTCUTS", n);
+    for (int i = 0; i < n; i++) c_group_row(&win, CX, sy + i * C_ROW_H, CW, i, keys[i][0], c_tr_keys(c_tr(keys[i][1]), k, sizeof(k)));
+    return sy + n * C_ROW_H + 16;
 }
 
-/* --- Window ------------------------------------------------------------------- */
+/* --- Window -------------------------------------------------------------------
+   The sidebar, the toolbar with the section's name, and the section's page below it. Every page
+   gives back where it ends; a page taller than the window scrolls (except Fonts: its list scrolls). */
 static void draw(void) {
-    int clicked, y;
+    int clicked, top, y, end = 0, saved = ui.clicked;
     c_menu_hide_input(&ui, &d_menu);
     c_fill(&win, 0, 0, win.w, win.h, c_theme.background);
     clicked = c_sidebar(&win, &ui, 0, sections, SECTIONS, section);
-    if (clicked >= 0) { section = clicked; u_go(U_LIST); d_group = -1; d_scroll = 0; }
-    y = c_toolbar(&win, C_SIDEBAR_W, sections[section].label) + 20;
+    if (clicked >= 0) { section = clicked; u_go(U_LIST); d_group = -1; scroll = 0; }
+    top = c_toolbar(&win, C_SIDEBAR_W, sections[section].label);
+    if (section == S_FONTS || section == S_USERS || section == S_REMOTE) scroll = 0;
+    y = top + 20 - scroll;
+    c_clip(&win, C_SIDEBAR_W, top, win.w - C_SIDEBAR_W, win.h - top);
+    if (ui.press_y < top) ui.clicked = 0;               /* (a row scrolled under the toolbar takes no click) */
     switch (section) {
-    case S_GENERAL: general(y); break;
+    case S_GENERAL: end = general(y); break;
     case S_USERS: users_section(y); break;
-    case S_NETWORK: network(y); break;
+    case S_NETWORK: end = network(y); break;
     case S_REMOTE: remote(y); break;
-    case S_DEVICES: devices_section(y); break;
-    case S_APPEARANCE: appearance(y); break;
-    case S_POWER: power(y); break;
+    case S_DEVICES: end = devices_section(y); break;
+    case S_APPEARANCE: end = appearance(y); break;
+    case S_POWER: end = power(y); break;
+    case S_REGION: end = region(y); break;
+    case S_KEYBOARD: end = keyboard(y); break;
     case S_FONTS: fonts_section(y); break;
-    case S_APPS: apps_section(y); break;
-    case S_DEFAULTS: defaults_section(y); break;
-    case S_KEYBOARD: keyboard(y); break;
+    case S_APPS: end = apps_section(y); break;
+    case S_DEFAULTS: end = defaults_section(y); break;
     }
+    ui.clicked = saved;
+    c_clip(&win, 0, 0, 0, 0);
+    page_h = end ? end + scroll - top : 0;
+    if (page_h > win.h - top) {                         /* the scroll bar */
+        int visible = win.h - top, bh = visible * visible / page_h, by = top + scroll * (visible - bh) / (page_h - visible);
+        c_round_rect(&win, win.w - 8, by + 4, 4, bh - 8, 2, c_theme.dark ? C_RGBA(255, 255, 255, 70) : C_RGBA(0, 0, 0, 60));
+    }
+}
+
+static void scroll_by(int wheel) {
+    int most = page_h - (win.h - C_TOOLBAR_H);
+    scroll -= wheel * 44;
+    if (scroll > most) scroll = most;
+    if (scroll < 0) scroll = 0;
 }
 
 int main(int argc, char **argv) {
@@ -1228,12 +1459,16 @@ int main(int argc, char **argv) {
     if (argc > 1 && argv[1] && !strcmp(argv[1], "remote")) section = S_REMOTE;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "power")) section = S_POWER;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "users")) section = S_USERS;
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "region")) section = S_REGION;
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "keyboard")) section = S_KEYBOARD;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "appearance")) section = S_APPEARANCE;   /* from the desktop's right click */
     if (c_window_open(&win, W, H, "Settings", WINDOW_TRANSPARENT) < 0) return 1;
     draw();
     c_present(&win);
     for (;;) {
-        int got = c_event(&e, panel_draw ? 530 : 1000);  /* redraw every second (uptime); the cursor blinks */
+        int got;
+        if (test.state == C_NETTEST_RUNNING && !panel_draw) c_net_test_step(&test);   /* the connection test: one ping a round */
+        got = c_event(&e, test.state == C_NETTEST_RUNNING ? 1 : panel_draw ? 530 : 1000);  /* redraw every second (uptime); the cursor blinks */
         int before;
         if (panel_draw) {                   /* the panel has all the input (the keys come to Settings) */
             if (got && e.type == EV_CLOSE && e.window == win.id) return 0;
@@ -1245,23 +1480,12 @@ int main(int argc, char **argv) {
         }
         if (got) {
             if (e.type == EV_CLOSE) return 0;
-            if (e.type == EV_WHEEL && section == S_DEVICES) {
-                int most = dev_height - (H - 90);
-                dev_scroll -= e.wheel * 44;
-                if (dev_scroll > most) dev_scroll = most;
-                if (dev_scroll < 0) dev_scroll = 0;
-            }
-            if (e.type == EV_WHEEL && section == S_DEFAULTS && !d_menu.open) {
-                int most = d_height - (H - 90);
-                d_scroll -= e.wheel * 44;
-                if (d_scroll > most) d_scroll = most;
-                if (d_scroll < 0) d_scroll = 0;
-            }
+            if (e.type == EV_WHEEL && section != S_FONTS && !d_menu.open) scroll_by(e.wheel);
             c_ui_event(&ui, &e);
         }
-        before = section * 100 + d_group + d_menu.open * 1000;
+        before = section * 100 + d_group + d_menu.open * 1000 + scroll * 10000;
         draw();
-        if (section * 100 + d_group + d_menu.open * 1000 != before) { c_ui_end(&ui); draw(); }   /* new section: draw it right away */
+        if (section * 100 + d_group + d_menu.open * 1000 + scroll * 10000 != before) { c_ui_end(&ui); draw(); }   /* new section: draw it right away */
         c_ui_end(&ui);
         c_present(&win);
         if (panel_draw) { panel_draw(); c_ui_end(&rui); c_present(&rw); }   /* just opened: show it at once */

@@ -1,0 +1,81 @@
+# Birdwatcher -- German texts (format: sdk/langtab.h). The name stays (a brand).
+
+# --- Pages ---
+Programs
+= Programme
+Performance
+= Leistung
+Sensors
+= Sensoren
+History
+= Verlauf
+
+# --- Programs ---
+Program
+= Programm
+Processor
+= Prozessor
+Memory
+= Speicher
+Kind
+= Art
+System
+= System
+App
+= App
+End
+= Beenden
+End...
+= Beenden …
+Cancel
+= Abbrechen
+End %s?
+= %s beenden?
+End %s? It is part of Colibri: the screen may stop working until a restart.
+= %s beenden? Es gehört zu Colibri: Der Bildschirm geht vielleicht bis zum Neustart nicht mehr.
+End %s? Anything not saved in it is lost.
+= %s beenden? Was darin nicht gespeichert ist, geht verloren.
+It is part of Colibri: the screen may stop working until a restart.
+= Es gehört zu Colibri: Der Bildschirm geht vielleicht bis zum Neustart nicht mehr.
+%s was ended.
+= %s wurde beendet.
+%s is part of Colibri: it needs the password.
+= %s gehört zu Colibri: Dafür braucht es das Passwort.
+%s cannot be ended (the kernel keeps it).
+= %s lässt sich nicht beenden (der Kernel behält es).
+
+# --- Performance ---
+%d.%d %% busy
+= %d.%d %% ausgelastet
+%d cores
+= %d Kerne
+%d cores, only one in use
+= %d Kerne, nur einer in Betrieb
+%d cores, some asleep to save power
+= %d Kerne, manche schlafen, um Strom zu sparen
+%s of %s
+= %s von %s
+%d program  ·  running for %lluh %02llum  ·  %s
+= %d Programm  ·  läuft seit %llu h %02llu min  ·  %s
+%d programs  ·  running for %lluh %02llum  ·  %s
+= %d Programme  ·  läuft seit %llu h %02llu min  ·  %s
+
+# --- Sensors ---
+This PC tells Colibri nothing about its temperature, fans or battery yet. The device manager reads them when it has a driver for the chip that measures them.
+= Dieser PC verrät Colibri noch nichts über Temperatur, Lüfter oder Batterie. Der Geräte-Manager liest sie, sobald er einen Treiber für den Chip hat, der sie misst.
+MEASURED NOW
+= JETZT GEMESSEN
+%d rpm
+= %d U/min
+%s, the last two minutes
+= %s, die letzten zwei Minuten
+Temperature
+= Temperatur
+
+# --- History ---
+Started %s (%d)
+= %s (%d) gestartet
+Ended %s (%d)
+= %s (%d) beendet
+Nothing yet. While Birdwatcher is open, it writes down every program that starts or ends.
+= Noch nichts. Solange Birdwatcher offen ist, schreibt es jedes Programm auf, das startet oder endet.

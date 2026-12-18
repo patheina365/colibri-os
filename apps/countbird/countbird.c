@@ -1514,163 +1514,23 @@ static void move_sheet(int k, int dir) {
 static void typed_value(char *buf, unsigned *s);
 
 /* one CSV line into fields; sep = ',' or ';' */
-static void load_csv_line(char *line, int r, char sep) {
-    int c = 0;
-    char *s = line;
-    while (*s && c < COLS) {
-        char field[MAXTEXT];
-        int n = 0;
-        if (*s == '"') {
-            s++;
-            while (*s) {
-                if (*s == '"' && s[1] == '"') { if (n < MAXTEXT - 1) field[n++] = '"'; s += 2; }
-                else if (*s == '"') { s++; break; }
-                else { if (n < MAXTEXT - 1) field[n++] = *s; s++; }
-            }
-            while (*s && *s != sep) s++;
-        } else {
-            while (*s && *s != sep) { if (n < MAXTEXT - 1) field[n++] = *s; s++; }
-        }
-        field[n] = 0;
-        if (n) { unsigned st = 0; typed_value(field, &st); raw_set(r * COLS + c, field, st); }
-        c++;
-        if (*s == sep) s++;
-        else break;
+/* a field of a table into a cell: cut so that it fits, never inside a letter */
+static void fit_text(char *out, const char *in) {
+    int n = 0;
+    snprintf(out, MAXTEXT, "%s", in);
+    n = (int)strlen(out);
+    if (n == MAXTEXT - 1 && strlen(in) > (size_t)n) {
+        while (n > 0 && ((unsigned char)out[n - 1] & 0xC0) == 0x80) n--;
+        if (n > 0 && ((unsigned char)out[n - 1] & 0xC0) == 0xC0) n--;
+        out[n] = 0;
     }
 }
 
 /* ======================================================================== */
-/* Excel files (.xlsx): a zip with XML inside; read cells, formulas,         */
-/* looks, joined cells, widths and frozen rows                               */
+/* Excel files (.xlsx) and CSV: the system's file reader reads them; here   */
+/* they become CountBird sheets                                             */
 /* ======================================================================== */
-typedef struct { const unsigned char *data; size_t size; const unsigned char *dir; int entries; } Zip;
-
-static unsigned rd16(const unsigned char *p) { return p[0] | p[1] << 8; }
-static unsigned rd32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
-
-static int zip_open(Zip *z, const unsigned char *data, size_t size) {
-    size_t k;
-    z->data = data; z->size = size;
-    if (size < 22) return 0;
-    for (k = size - 22;; k--) {                     /* the end record is at the very end (after a comment) */
-        if (rd32(data + k) == 0x06054b50) {
-            size_t off = rd32(data + k + 16);
-            if (off >= size) return 0;
-            z->dir = data + off;
-            z->entries = (int)rd16(data + k + 10);
-            return 1;
-        }
-        if (k == 0 || size - k > 70000) return 0;
-    }
-}
-
-/* a file from the zip, unpacked (malloc'd, 0 = not there); a 0 is put after it */
-static char *zip_get(const Zip *z, const char *name, size_t *len) {
-    const unsigned char *e = z->dir, *end = z->data + z->size;
-    size_t nl = strlen(name);
-    for (int k = 0; k < z->entries && e + 46 <= end && rd32(e) == 0x02014b50; k++) {
-        unsigned method = rd16(e + 10), csize = rd32(e + 20), usize = rd32(e + 24), n = rd16(e + 28);
-        unsigned extra = rd16(e + 30), comment = rd16(e + 32), off = rd32(e + 42);
-        if (n == nl && e + 46 + n <= end && !strncasecmp((const char *)e + 46, name, n) && off + 30 <= z->size) {
-            const unsigned char *l = z->data + off, *src = l + 30 + rd16(l + 26) + rd16(l + 28);
-            char *out;
-            if (rd32(l) != 0x04034b50 || src + csize > end || usize > 200u * 1024 * 1024) return 0;
-            if (method == 0) {
-                out = malloc(csize + 1);
-                if (!out) return 0;
-                memcpy(out, src, csize);
-                *len = csize;
-            } else if (method == 8) {
-                size_t got = 0;
-                unsigned char *raw = c_inflate_raw(src, csize, &got);
-                if (!raw) return 0;
-                out = realloc(raw, got + 1);
-                if (!out) { free(raw); return 0; }
-                *len = got;
-            } else return 0;
-            out[*len] = 0;
-            return out;
-        }
-        e += 46 + n + extra + comment;
-    }
-    return 0;
-}
-
-/* name="value" inside the tag that starts at tag (up to its '>') */
-static int xml_attr(const char *tag, const char *name, char *out, int most) {
-    const char *end = strchr(tag, '>'), *p = tag;
-    size_t nl = strlen(name);
-    if (!end) return 0;
-    while ((p = strstr(p, name)) && p < end) {
-        if ((p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n' || p[-1] == '\r' || p[-1] == ':') && p[nl] == '=' && (p[nl + 1] == '"' || p[nl + 1] == '\'')) {
-            char q = p[nl + 1];
-            int n = 0;
-            p += nl + 2;
-            while (*p && *p != q && n < most - 1) out[n++] = *p++;
-            out[n] = 0;
-            return 1;
-        }
-        p += nl;
-    }
-    return 0;
-}
-
-/* &amp; and friends back to signs; cut at a whole letter so it fits */
-static void xml_text(const char *s, const char *end, char *out, int most) {
-    int n = 0;
-    while (s < end && *s) {
-        char buf[8];
-        int bl = 0;
-        if (*s == '&') {
-            const char *semi = memchr(s, ';', (size_t)(end - s) < 12 ? (size_t)(end - s) : 12);
-            if (semi) {
-                unsigned cp = 0;
-                if (!strncmp(s, "&amp;", 5)) cp = '&';
-                else if (!strncmp(s, "&lt;", 4)) cp = '<';
-                else if (!strncmp(s, "&gt;", 4)) cp = '>';
-                else if (!strncmp(s, "&quot;", 6)) cp = '"';
-                else if (!strncmp(s, "&apos;", 6)) cp = '\'';
-                else if (s[1] == '#') cp = (unsigned)(s[2] == 'x' ? strtoul(s + 3, 0, 16) : strtoul(s + 2, 0, 10));
-                if (cp) {
-                    if (cp < 0x80) buf[bl++] = (char)cp;
-                    else if (cp < 0x800) { buf[bl++] = (char)(0xC0 | cp >> 6); buf[bl++] = (char)(0x80 | (cp & 63)); }
-                    else if (cp < 0x10000) { buf[bl++] = (char)(0xE0 | cp >> 12); buf[bl++] = (char)(0x80 | ((cp >> 6) & 63)); buf[bl++] = (char)(0x80 | (cp & 63)); }
-                    else { buf[bl++] = (char)(0xF0 | cp >> 18); buf[bl++] = (char)(0x80 | ((cp >> 12) & 63)); buf[bl++] = (char)(0x80 | ((cp >> 6) & 63)); buf[bl++] = (char)(0x80 | (cp & 63)); }
-                    s = semi + 1;
-                }
-            }
-        }
-        if (!bl) {
-            int l = ((unsigned char)*s & 0xE0) == 0xC0 ? 2 : ((unsigned char)*s & 0xF0) == 0xE0 ? 3 : ((unsigned char)*s & 0xF8) == 0xF0 ? 4 : 1;
-            for (int k = 0; k < l && s < end && *s; k++) buf[bl++] = *s++;
-        }
-        if (n + bl >= most) break;
-        if (bl == 1 && (buf[0] == '\n' || buf[0] == '\r' || buf[0] == '\t')) buf[0] = ' ';
-        memcpy(out + n, buf, bl);
-        n += bl;
-    }
-    out[n] = 0;
-}
-
-/* all <t> texts between s and end (not the reading hints in <rPh>) */
-static void xml_runs(const char *s, const char *end, char *out, int most) {
-    int n = 0;
-    out[0] = 0;
-    while (s < end && (s = strstr(s, "<t")) && s < end) {
-        const char *gt, *close;
-        if (s[2] != '>' && s[2] != ' ') { s += 2; continue; }
-        gt = strchr(s, '>');
-        if (!gt || gt > end) break;
-        if (gt[-1] == '/') { s = gt; continue; }
-        close = strstr(gt, "</t>");
-        if (!close || close > end) break;
-        xml_text(gt + 1, close, out + n, most - n);
-        n += (int)strlen(out + n);
-        s = close + 4;
-    }
-}
-
-typedef struct { unsigned style; } XStyle;
+typedef struct { int sheet, i; char *cached; } XFormula;
 
 /* number format code to one of ours */
 static int xlsx_format(int id, const char *code) {
@@ -1700,282 +1560,83 @@ static int xlsx_format(int id, const char *code) {
     return F_GENERAL;
 }
 
-static CColor xlsx_rgb(const char *tag) {
-    char v[16];
-    if (xml_attr(tag, "rgb", v, sizeof(v)) && strlen(v) >= 6) {
-        unsigned x = (unsigned)strtoul(v, 0, 16);
-        if (strlen(v) == 8 && (x >> 24) == 0) return 0;               /* see-through */
-        return 0xFF000000u | (x & 0xFFFFFF);
-    }
-    return 0;
+static unsigned xlsx_look(char **f) {                      /* a "style" line: number format, font, fill, alignment -> our bits */
+    unsigned b = (unsigned)xlsx_format(atoi(f[2]), f[3]);
+    if (atoi(f[4])) b |= 8;
+    if (atoi(f[5])) b |= 64;
+    if (atoi(f[6])) b |= 128;
+    if (f[7][0]) { CColor cl = 0xFF000000u | (unsigned)strtoul(f[7], 0, 16); if ((cl & 0xFFFFFF) != 0) b |= (unsigned)color_index(cl) << 16; }
+    if (f[8][0]) { CColor cl = 0xFF000000u | (unsigned)strtoul(f[8], 0, 16); if ((cl & 0xFFFFFF) != 0xFFFFFF) b |= (unsigned)color_index(cl) << 8; }
+    if (!strcmp(f[9], "left")) b |= A_LEFT << 4;
+    else if (!strcmp(f[9], "center")) b |= A_CENTER << 4;
+    else if (!strcmp(f[9], "right")) b |= A_RIGHT << 4;
+    if (atoi(f[10])) b |= WRAP_BIT;
+    return b;
 }
 
-/* styles.xml: for each cell look its bits in our style */
-static unsigned *xlsx_styles(const char *x, int *count) {
-    int fmt_ids[400], nfmt = 0, nfonts = 0, nfills = 0, nxf = 0;
-    char *fmt_codes[400];
-    unsigned font_bits[256], fill_bits[256], *out;
-    const char *p, *end;
-    *count = 0;
-    if (!x) return 0;
-    if ((p = strstr(x, "<numFmts")) && (end = strstr(p, "</numFmts>")))
-        for (const char *q = p; (q = strstr(q, "<numFmt ")) && q < end && nfmt < 400; q++) {
-            char id[16], code[256];
-            if (xml_attr(q, "numFmtId", id, sizeof(id)) && xml_attr(q, "formatCode", code, sizeof(code))) {
-                char dec[256];
-                xml_text(code, code + strlen(code), dec, sizeof(dec));
-                fmt_ids[nfmt] = atoi(id);
-                fmt_codes[nfmt++] = strdup(dec);
-            }
-        }
-    if ((p = strstr(x, "<fonts")) && (end = strstr(p, "</fonts>")))
-        for (const char *q = p + 6; (q = strstr(q, "<font")) && q < end && nfonts < 256; q++) {
-            const char *fe = strstr(q, "</font>"), *col;
-            unsigned b = 0;
-            if (q[5] != '>' && q[5] != ' ') continue;
-            if (!fe || fe > end) fe = strchr(q, '>');
-            if (strstr(q, "<b/>") && strstr(q, "<b/>") < fe) b |= 8;
-            if (strstr(q, "<b val=\"1\"") && strstr(q, "<b val=\"1\"") < fe) b |= 8;
-            if (strstr(q, "<u") && strstr(q, "<u") < fe) b |= 64;
-            if (strstr(q, "<strike") && strstr(q, "<strike") < fe) b |= 128;
-            if ((col = strstr(q, "<color ")) && col < fe) {
-                CColor cl = xlsx_rgb(col);
-                if (cl && (cl & 0xFFFFFF) != 0) b |= (unsigned)color_index(cl) << 16;
-            }
-            font_bits[nfonts++] = b;
-        }
-    if ((p = strstr(x, "<fills")) && (end = strstr(p, "</fills>")))
-        for (const char *q = p + 6; (q = strstr(q, "<fill>")) && q < end && nfills < 256; q++) {
-            const char *fe = strstr(q, "</fill>"), *fg = strstr(q, "<fgColor"), *solid = strstr(q, "\"solid\"");
-            unsigned b = 0;
-            if (fe && fg && fg < fe && solid && solid < fe) {
-                CColor cl = xlsx_rgb(fg);
-                if (cl && (cl & 0xFFFFFF) != 0xFFFFFF) b = (unsigned)color_index(cl) << 8;
-            }
-            fill_bits[nfills++] = b;
-        }
-    if (!(p = strstr(x, "<cellXfs")) || !(end = strstr(p, "</cellXfs>"))) {
-        for (int k = 0; k < nfmt; k++) free(fmt_codes[k]);
-        return 0;
-    }
-    out = calloc(4096, sizeof(unsigned));
-    for (const char *q = p + 8; (q = strstr(q, "<xf")) && q < end && nxf < 4096; q++) {
-        char v[64];
-        unsigned b = 0;
-        int id = xml_attr(q, "numFmtId", v, sizeof(v)) ? atoi(v) : 0, f;
-        const char *code = 0, *xe = strstr(q, "</xf>"), *nx = strstr(q + 3, "<xf"), *al;
-        if (q[3] != ' ' && q[3] != '>' && q[3] != '/') continue;
-        for (int k = 0; k < nfmt; k++) if (fmt_ids[k] == id) code = fmt_codes[k];
-        f = xlsx_format(id, code);
-        b |= (unsigned)f;
-        if (xml_attr(q, "fontId", v, sizeof(v)) && atoi(v) >= 0 && atoi(v) < nfonts) b |= font_bits[atoi(v)];
-        if (xml_attr(q, "fillId", v, sizeof(v)) && atoi(v) >= 0 && atoi(v) < nfills) b |= fill_bits[atoi(v)];
-        if (xe && (!nx || xe < nx) && (al = strstr(q, "<alignment")) && al < xe) {
-            if (xml_attr(al, "horizontal", v, sizeof(v))) {
-                if (!strcmp(v, "left")) b |= A_LEFT << 4;
-                else if (!strcmp(v, "center") || !strcmp(v, "centerContinuous")) b |= A_CENTER << 4;
-                else if (!strcmp(v, "right")) b |= A_RIGHT << 4;
-            }
-            if (xml_attr(al, "wrapText", v, sizeof(v)) && (v[0] == '1' || v[0] == 't')) b |= WRAP_BIT;
-        }
-        out[nxf++] = b;
-    }
-    for (int k = 0; k < nfmt; k++) free(fmt_codes[k]);
-    *count = nxf;
-    return out;
-}
-
-/* "B12" -> column 1, row 11 (columns past Z and rows past the end: -1) */
-static int xlsx_ref(const char *s, int *c, int *r) {
-    int col = 0, row = 0, letters = 0;
-    while (isalpha((unsigned char)*s)) { col = col * 26 + (toupper((unsigned char)*s) - 'A' + 1); s++; letters++; }
-    while (isdigit((unsigned char)*s)) { if (row < 10000000) row = row * 10 + *s - '0'; s++; }
-    if (!letters || !row) return 0;
-    *c = col - 1; *r = row - 1;
-    return 1;
-}
-
-typedef struct { int sheet, i; char *cached; } XFormula;
-
+/* Excel files (.xlsx): the system's file reader reads them ("workbook": sheets, cells, formulas, looks, joined
+   cells, widths and frozen rows, reader/workbook.c); this makes CountBird sheets of them */
 static int load_xlsx(const char *p) {
-    FILE *f = fopen(p, "rb");
-    unsigned char *data;
-    long size;
-    Zip z;
-    char *wb, *rels, *ss, *st, **strs = 0;
-    size_t len;
-    int nstrs = 0, nst = 0, nsheet = 0, cut = 0, unknown = 0;
-    unsigned *styles;
+    CRead *rd = c_read_open(p, 0);
+    char why[200] = "", *wb = c_read_ask(rd, "workbook", 0, why, sizeof(why)), *ln, *next;
+    unsigned *styles = 0;
+    int nst = 0, nsheet = 0, cut = 0, unknown = 0;
     XFormula *fl = 0;
     int nfl = 0, capfl = 0;
-    if (!f) { c_notify("The file could not be opened"); return -1; }
-    fseek(f, 0, SEEK_END);
-    size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (size <= 0 || size > 48L * 1024 * 1024) { fclose(f); c_notify("This Excel file is too big"); return -1; }
-    data = malloc((size_t)size);
-    if (!data || fread(data, 1, (size_t)size, f) != (size_t)size) { fclose(f); free(data); c_notify("The file could not be read"); return -1; }
-    fclose(f);
-    if (!zip_open(&z, data, (size_t)size) || !(wb = zip_get(&z, "xl/workbook.xml", &len))) {
-        free(data);
-        c_notify("This is not an Excel file (.xlsx)");
-        return -1;
-    }
-    rels = zip_get(&z, "xl/_rels/workbook.xml.rels", &len);
+    c_read_close(rd);
+    if (!wb) { c_notify(why[0] ? why : "The file could not be read"); return -1; }
     clear_sheet();
-    /* the texts that cells share */
-    if ((ss = zip_get(&z, "xl/sharedStrings.xml", &len))) {
-        int cap = 0;
-        for (const char *q = ss; (q = strstr(q, "<si")); ) {
-            const char *e = strstr(q, "</si>"), *gt = strchr(q, '>');
-            char t[MAXTEXT];
-            if (!gt) break;
-            if (gt[-1] == '/') { e = gt; t[0] = 0; }
-            else if (!e) break;
-            else {
-                /* without the reading hints */
-                char *copy = strndup(gt + 1, (size_t)(e - gt - 1)), *h;
-                while ((h = strstr(copy, "<rPh"))) { char *he = strstr(h, "</rPh>"); if (!he) { *h = 0; break; } memmove(h, he + 6, strlen(he + 6) + 1); }
-                xml_runs(copy, copy + strlen(copy), t, sizeof(t));
-                free(copy);
+    for (ln = wb; ln && *ln; ln = next) {
+        char *f[11];
+        if ((next = strchr(ln, '\n'))) *next++ = 0;
+        c_read_fields(ln, f, 11);
+        if (!strcmp(f[0], "style")) {
+            int i = atoi(f[1]);
+            if (i < 0 || i >= 4096) continue;
+            if (i >= nst) {
+                unsigned *q = realloc(styles, (size_t)(i + 64) * sizeof(unsigned));
+                if (!q) continue;
+                styles = q;
+                memset(styles + nst, 0, (size_t)(i + 64 - nst) * sizeof(unsigned));
+                nst = i + 64;
             }
-            if (nstrs >= cap) { cap = cap * 2 + 256; strs = realloc(strs, cap * sizeof(char *)); }
-            strs[nstrs++] = strdup(t);
-            q = e + 1;
-        }
-        free(ss);
-    }
-    st = zip_get(&z, "xl/styles.xml", &len);
-    styles = xlsx_styles(st, &nst);
-    free(st);
-    /* every sheet, in the order of the workbook */
-    for (const char *q = wb; (q = strstr(q, "<sheet ")) && nsheet < MAXSHEETS; q++) {
-        char name[64], rid[64], target[256], tname[300], *x, *t;
-        const char *r;
-        Sheet *sh;
-        if (!xml_attr(q, "name", name, sizeof(name))) continue;
-        { char dec[64]; xml_text(name, name + strlen(name), dec, 31); snprintf(name, sizeof(name), "%s", dec); }
-        target[0] = 0;
-        if ((xml_attr(q, "r:id", rid, sizeof(rid)) || xml_attr(q, "id", rid, sizeof(rid))) && rels) {
-            char key[80];
-            snprintf(key, sizeof(key), "Id=\"%s\"", rid);
-            for (r = rels; (r = strstr(r, "<Relationship")); r++) {
-                const char *gt = strchr(r, '>'), *k = strstr(r, key);
-                if (k && gt && k < gt) { xml_attr(r, "Target", target, sizeof(target)); break; }
-            }
-        }
-        if (!target[0]) snprintf(target, sizeof(target), "worksheets/sheet%d.xml", nsheet + 1);
-        if (target[0] == '/') snprintf(tname, sizeof(tname), "%s", target + 1);
-        else snprintf(tname, sizeof(tname), "xl/%s", target);
-        if (!(x = zip_get(&z, tname, &len))) continue;
-        if (bad_sheet_name(name) || find_sheet(name)) snprintf(name, sizeof(name), "Sheet%d", nsheet + 1);
-        if (nsheet == 0) snprintf(S->name, sizeof(S->name), "%s", name);
-        else if (!(sheets[nsheets] = sheet_alloc(name))) { free(x); break; }
-        else show_sheet(nsheets++);
-        sh = S;
-        nsheet++;
-        /* frozen rows and columns */
-        if ((t = strstr(x, "<pane ")) && strstr(t, "frozen")) {
-            char v[16];
-            int fr = 0, fc = 0;
-            if (xml_attr(t, "ySplit", v, sizeof(v))) fr = (int)atof(v);
-            if (xml_attr(t, "xSplit", v, sizeof(v))) fc = (int)atof(v);
-            freeze_rows = max(0, min(50, fr));
-            freeze_cols = max(0, min(10, fc));
+            styles[i] = xlsx_look(f);
+        } else if (!strcmp(f[0], "sheet")) {
+            char name[64];
+            if (nsheet >= MAXSHEETS) break;
+            snprintf(name, 32, "%s", f[1]);
+            if (bad_sheet_name(name) || find_sheet(name)) snprintf(name, sizeof(name), "Sheet%d", nsheet + 1);
+            if (nsheet == 0) snprintf(S->name, sizeof(S->name), "%s", name);
+            else if (!(sheets[nsheets] = sheet_alloc(name))) break;
+            else show_sheet(nsheets++);
+            nsheet++;
+        } else if (!nsheet) continue;
+        else if (!strcmp(f[0], "frozen")) {                 /* rows and columns that stay */
+            freeze_rows = max(0, min(50, atoi(f[1])));
+            freeze_cols = max(0, min(10, atoi(f[2])));
             top_row = freeze_rows; left_col = freeze_cols;
+        } else if (!strcmp(f[0], "width")) {                /* (Excel counts in letters) */
+            int c = atoi(f[1]);
+            if (c >= 0 && c < COLS) colw[c] = max(MIN_COL_W, min(600, (int)(atof(f[2]) * 12.5 + 0.5)));
+        } else if (!strcmp(f[0], "cell")) {
+            int c = atoi(f[1]), r = atoi(f[2]), st = atoi(f[3]);
+            unsigned stb = st >= 0 && st < nst ? styles[st] : 0;
+            char text[MAXTEXT];
+            if (c < 0 || r < 0) continue;
+            if (c >= COLS || r >= ROWS) { cut = 1; continue; }
+            fit_text(text, f[6][0] ? f[6] : f[5]);
+            if (f[6][0]) {                                  /* a formula: Excel's last result is kept, for those CountBird does not know */
+                XFormula *q = nfl < capfl ? fl : realloc(fl, (size_t)(capfl = capfl * 2 + 64) * sizeof(XFormula));
+                if (q) { fl = q; fl[nfl].sheet = nsheet - 1; fl[nfl].i = r * COLS + c; fl[nfl].cached = strdup(f[5]); if (fl[nfl].cached) nfl++; }
+            } else if (f[4][0] == 's' && text[0] == '=') text[0] = ' ';       /* a text starting with = is no formula here */
+            if (text[0] || stb) raw_set(r * COLS + c, text, stb);
+        } else if (!strcmp(f[0], "merge") && nmerges < MAXMERGES) {        /* joined cells */
+            Merge m = {atoi(f[1]), atoi(f[2]), atoi(f[3]), atoi(f[4])};
+            if (m.c0 >= 0 && m.r0 >= 0 && m.c1 < COLS && m.r1 < ROWS && m.c0 <= m.c1 && m.r0 <= m.r1 && (m.c0 < m.c1 || m.r0 < m.r1)) merges[nmerges++] = m;
         }
-        /* column widths (Excel counts in letters) */
-        for (t = x; (t = strstr(t, "<col ")); t++) {
-            char a[16], b[16], w[32];
-            if (xml_attr(t, "min", a, sizeof(a)) && xml_attr(t, "max", b, sizeof(b)) && xml_attr(t, "width", w, sizeof(w)))
-                for (int c = atoi(a) - 1; c < atoi(b) && c < COLS; c++)
-                    if (c >= 0) colw[c] = max(MIN_COL_W, min(600, (int)(atof(w) * 12.5 + 0.5)));
-        }
-        /* the cells */
-        {
-            char *shared_f[256] = {0};
-            int shared_c[256], shared_r[256], last_c = -1, last_r = 0;
-            for (t = strstr(x, "<sheetData"); t && (t = strstr(t, "<c")); ) {
-                char v[64], ty[16], text[MAXTEXT], *gt, *end;
-                int c, rr, idx = -1;
-                unsigned stb = 0;
-                if (t[2] == 'o') { t += 2; continue; }          /* <col>, <cols> */
-                if (t[2] != ' ' && t[2] != '>' && t[2] != '/') { t += 2; continue; }
-                gt = strchr(t, '>');
-                if (!gt) break;
-                if (xml_attr(t, "r", v, sizeof(v)) && xlsx_ref(v, &c, &rr)) { last_c = c; last_r = rr; }
-                else { c = ++last_c; rr = last_r; }
-                if (xml_attr(t, "s", v, sizeof(v)) && atoi(v) >= 0 && atoi(v) < nst) stb = styles[atoi(v)];
-                ty[0] = 0;
-                xml_attr(t, "t", ty, sizeof(ty));
-                if (gt[-1] == '/') end = gt;                    /* empty: only a look */
-                else if (!(end = strstr(gt, "</c>"))) break;
-                if (c >= COLS || rr >= ROWS) { cut = 1; t = end + 1; continue; }
-                text[0] = 0;
-                {
-                    char *fv = strstr(gt, "<f"), *vv = strstr(gt, "<v>"), *is = strstr(gt, "<is>");
-                    char formula[MAXTEXT] = "", cached[MAXTEXT] = "";
-                    if (fv && fv < end && (fv[2] == '>' || fv[2] == ' ' || fv[2] == '/')) {
-                        char *fgt = strchr(fv, '>'), *fend, si[16];
-                        int is_shared = xml_attr(fv, "t", v, sizeof(v)) && !strcmp(v, "shared");
-                        int k = xml_attr(fv, "si", si, sizeof(si)) ? atoi(si) : -1;
-                        if (fgt && fgt[-1] != '/' && (fend = strstr(fgt, "</f>")) && fend < end) {
-                            formula[0] = '=';
-                            xml_text(fgt + 1, fend, formula + 1, sizeof(formula) - 1);
-                            if (is_shared && k >= 0 && k < 256) {
-                                free(shared_f[k]);
-                                shared_f[k] = strdup(formula);
-                                shared_c[k] = c; shared_r[k] = rr;
-                            }
-                        } else if (is_shared && k >= 0 && k < 256 && shared_f[k]) {
-                            char *moved;
-                            rw_dc = c - shared_c[k]; rw_dr = rr - shared_r[k];
-                            moved = rewrite(shared_f[k], RW_SHIFT);
-                            snprintf(formula, sizeof(formula), "%s", moved ? moved : "");
-                            free(moved);
-                        }
-                    }
-                    if (vv && vv < end) {
-                        char *ve = strstr(vv, "</v>");
-                        if (ve && ve < end) xml_text(vv + 3, ve, cached, sizeof(cached));
-                    }
-                    if (!strcmp(ty, "s")) { idx = atoi(cached); snprintf(cached, sizeof(cached), "%s", idx >= 0 && idx < nstrs ? strs[idx] : ""); }
-                    else if (!strcmp(ty, "inlineStr") && is && is < end) xml_runs(is, end, cached, sizeof(cached));
-                    else if (!strcmp(ty, "b")) snprintf(cached, sizeof(cached), "%s", cached[0] == '1' ? "TRUE" : "FALSE");
-                    else if ((!ty[0] || !strcmp(ty, "n")) && cached[0]) {
-                        double d = strtod(cached, 0);
-                        snprintf(cached, sizeof(cached), "%.15g", d);
-                        if (strchr(cached, 'e')) snprintf(cached, sizeof(cached), "%.10f", d);
-                    }
-                    if (formula[0]) {
-                        snprintf(text, sizeof(text), "%s", formula);
-                        if (nfl >= capfl) { capfl = capfl * 2 + 64; fl = realloc(fl, capfl * sizeof(XFormula)); }
-                        fl[nfl].sheet = nsheet - 1;
-                        fl[nfl].i = rr * COLS + c;
-                        fl[nfl].cached = strdup(cached);
-                        nfl++;
-                    } else snprintf(text, sizeof(text), "%s", cached);
-                    /* a text starting with = is no formula here */
-                    if ((!strcmp(ty, "s") || !strcmp(ty, "inlineStr")) && text[0] == '=') text[0] = ' ';
-                }
-                if (text[0] || stb) raw_set(rr * COLS + c, text, stb);
-                t = end + 1;
-            }
-            for (int k = 0; k < 256; k++) free(shared_f[k]);
-        }
-        /* joined cells */
-        for (t = x; (t = strstr(t, "<mergeCell ")); t++) {
-            char v[32], *colon;
-            Merge m;
-            if (!xml_attr(t, "ref", v, sizeof(v)) || !(colon = strchr(v, ':'))) continue;
-            *colon = 0;
-            if (xlsx_ref(v, &m.c0, &m.r0) && xlsx_ref(colon + 1, &m.c1, &m.r1) && m.c1 < COLS && m.r1 < ROWS && nmerges < MAXMERGES &&
-                m.c0 <= m.c1 && m.r0 <= m.r1 && (m.c0 < m.c1 || m.r0 < m.r1))
-                merges[nmerges++] = m;
-        }
-        free(x);
-        (void)sh;
     }
+    free(wb);
+    free(styles);
     /* formulas CountBird does not know (or that do not fit): keep Excel's last result */
     need_recalc = 1;
     recalc();
@@ -1984,19 +1645,13 @@ static int load_xlsx(const char *p) {
         if (sh && sh->err[fl[k].i] && fl[k].cached[0] != '#') {
             char t[MAXTEXT];
             bind_data(sh);
-            snprintf(t, sizeof(t), "%s", fl[k].cached);
+            fit_text(t, fl[k].cached);
             raw_set(fl[k].i, t, style[fl[k].i]);
             unknown++;
         }
         free(fl[k].cached);
     }
     free(fl);
-    for (int k = 0; k < nstrs; k++) free(strs[k]);
-    free(strs);
-    free(styles);
-    free(wb);
-    free(rels);
-    free(data);
     if (!nsheet) { clear_sheet(); c_notify("No sheets found in this Excel file"); return -1; }
     show_sheet(0);
     need_recalc = 1;
@@ -2017,28 +1672,35 @@ static int load_xlsx(const char *p) {
     return 0;
 }
 
+/* CSV: the system's file reader takes it apart (quotes, line ends in cells, , or ; guessed) */
+static int load_csv(const char *p) {
+    CRead *rd = c_read_open(p, 0);
+    char why[200] = "";
+    CTable *t = c_read_table(rd, why, sizeof(why));
+    int rows, cols;
+    c_read_close(rd);
+    if (!t) { c_notify(why[0] ? why : "The file could not be opened"); return -1; }
+    clear_sheet();
+    c_table_size(t, &rows, &cols);
+    for (int r = 0; r < rows && r < ROWS; r++)
+        for (int c = 0; c < cols && c < COLS; c++) {
+            char field[MAXTEXT];
+            unsigned st = 0;
+            fit_text(field, c_table_cell(t, r, c));
+            if (field[0]) { typed_value(field, &st); raw_set(r * COLS + c, field, st); }
+        }
+    c_table_free(t);
+    return 0;
+}
+
 static int load(const char *p) {
     if (c_ends_with(p, ".xlsx")) return load_xlsx(p);
-    FILE *f = fopen(p, "r");
-    char line[MAXTEXT + 64];
-    int csv = c_ends_with(p, ".csv"), r = 0;
-    if (!f) { c_notify("The file could not be opened"); return -1; }
-    clear_sheet();
-    if (csv) {
-        char sep = ',';
-        long start = ftell(f);
-        if (fgets(line, sizeof(line), f)) {                /* German CSV uses ';' */
-            int commas = 0, semis = 0;
-            for (char *q = line; *q; q++) { commas += *q == ','; semis += *q == ';'; }
-            if (semis > commas) sep = ';';
-        }
-        fseek(f, start, SEEK_SET);
-        while (r < ROWS && fgets(line, sizeof(line), f)) {
-            int n = (int)strlen(line);
-            while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
-            load_csv_line(line, r++, sep);
-        }
-    } else {
+    if (c_ends_with(p, ".csv")) { if (load_csv(p) < 0) return -1; }
+    else {
+        FILE *f = fopen(p, "r");
+        char line[MAXTEXT + 64];
+        if (!f) { c_notify("The file could not be opened"); return -1; }
+        clear_sheet();
         int seen_sheet = 0;
         if (!fgets(line, sizeof(line), f) || strncmp(line, "COUNTBIRD", 9)) {
             fclose(f);
@@ -2113,8 +1775,8 @@ static int load(const char *p) {
             }
             raw_set(rr * COLS + c, tab2 + 1, (unsigned)st);
         }
+        fclose(f);
     }
-    fclose(f);
     show_sheet(0);
     clear_history();
     snprintf(path, sizeof(path), "%s", p);

@@ -221,7 +221,9 @@ int input_init(void);           /* bit 0 = keyboard present, bit 1 = mouse prese
 int input_poll(InputEvent *e);
 int input_pending(void);
 void input_poll_hardware(void);    /* with interrupts off */
-void input_scancode(int byte);     /* a PS/2 set-1 scancode byte (also from USB keyboards) */
+void input_scancode(int byte);
+int input_layout(void);             /* C_KEYS_... */
+void input_layout_set(int layout);     /* a PS/2 set-1 scancode byte (also from USB keyboards) */
 void input_f8(int down);
 int input_f8_held_ms(void);
 void input_key_event(int key, int ctrl, int alt, int shift);   /* from other keyboards (USB) */

@@ -1,12 +1,14 @@
-/* Viewer for SVG drawings: fitted into the window, zoom to the mouse, move by dragging (c_svg).
-   "Edit" in Preview shows its text (an SVG is XML). */
+/* Viewer for SVG drawings: fitted into the window, zoom to the mouse, move by dragging. The file reader
+   draws the part that is seen ("drawing K X Y W H"). "Edit" in Preview shows its text (an SVG is XML). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <colibri.h>
 
-static CSvg *svg;
+static CRead *reader;
 static float sw, sh;                    /* the drawing's size (points) */
+static struct { float k; int x, y, w, h; uint32_t *px; } part;     /* the part drawn last (real pixels) */
+static char note[200];
 static int W, H, drag, drag_x, drag_y;
 static float zoom, cx, cy;              /* points of the screen per point of the drawing (0: fit); its middle */
 
@@ -14,40 +16,65 @@ static float fit(void) { float a = (W - 32) / sw, b = (H - 32) / sh; return a < 
 static float now(void) { return zoom > 0 ? zoom : fit(); }
 
 static int open_(const char *path, int w, int h, CViewInfo *info) {
-    size_t n, un;
-    char *d = c_file_load(path, 64u << 20, &n, 0), *u, why[200], size[32];
+    char *facts, v[64], size[32], why[200] = "";
+    size_t n;
     W = w; H = h;
-    if (!d) { snprintf(info->why, sizeof(info->why), "The file cannot be read, or it is too big."); return -1; }
-    if (n >= 2 && (unsigned char)d[0] == 0x1F && (unsigned char)d[1] == 0x8B) {       /* .svgz: packed */
-        size_t m;
-        unsigned char *x = c_inflate_gzip((unsigned char *)d, n, &m);
-        free(d);
-        if (!x) { snprintf(info->why, sizeof(info->why), "The packed drawing is damaged."); return -1; }
-        d = (char *)x; n = m;
+    reader = c_read_open(path, 0);
+    if (!(facts = c_read_ask(reader, "info", &n, why, sizeof(why)))) { snprintf(info->why, sizeof(info->why), "%s", why); return -1; }
+    if (!c_read_fact(facts, "width", v, sizeof(v))) {       /* it could not be read: the reason is the note */
+        c_read_fact(facts, "note", info->why, sizeof(info->why));
+        if (!info->why[0]) snprintf(info->why, sizeof(info->why), "This drawing cannot be read.");
+        free(facts);
+        return -1;
     }
-    u = c_text_to_utf8(d, n, &un);
-    free(d);
-    if (!u || !(svg = c_svg_load(u, un, why, sizeof(why)))) { free(u); snprintf(info->why, sizeof(info->why), "%s", u ? why : "There is not enough memory for it."); return -1; }
-    free(u);
-    c_svg_size(svg, &sw, &sh);
+    sw = (float)atof(v);
+    c_read_fact(facts, "height", v, sizeof(v));
+    sh = (float)atof(v);
+    if (!(sw > 0) || !(sh > 0) || sw > 1e6f || sh > 1e6f) { sw = 300; sh = 150; }
     cx = sw / 2; cy = sh / 2;
-    c_size_text(size, sizeof(size), n);
+    c_read_fact(facts, "size", v, sizeof(v));
+    c_size_text(size, sizeof(size), strtoull(v, 0, 10));
     snprintf(info->kind, sizeof(info->kind), "SVG drawing, %.0f x %.0f", sw, sh);
-    snprintf(info->facts, sizeof(info->facts), "Size\t%.0f x %.0f points\nShapes\t%d\nFile size\t%s\n", sw, sh, c_svg_count(svg), size);
-    snprintf(info->why, sizeof(info->why), "%s", c_svg_note(svg));
+    c_read_fact(facts, "shapes", v, sizeof(v));
+    snprintf(info->facts, sizeof(info->facts), "Size\t%.0f x %.0f points\nShapes\t%s\nFile size\t%s\n", sw, sh, v, size);
+    c_read_fact(facts, "note", note, sizeof(note));
+    snprintf(info->why, sizeof(info->why), "%s", note);
+    free(facts);
     return 0;
 }
 
 static void draw(CWindow *c, CUi *ui) {
-    float z = now(), k = (float)c->scale;
+    float z = now(), k = z * (float)c->scale;
+    int S = c->scale, x0, y0, x, y, w, h;
     (void)ui;
     W = c->w; H = c->h;
     c_fill(c, 0, 0, W, H, c_theme.dark ? C_RGB(24, 26, 33) : C_RGB(232, 234, 240));
+    x0 = (int)((W / 2.0f - cx * z) * S);                    /* the drawing's top left corner, real pixels */
+    y0 = (int)((H / 2.0f - cy * z) * S);
     {   /* the page under it: white, as SVGs are made for */
-        int x = (int)(W / 2.0f - cx * z), y = (int)(H / 2.0f - cy * z);
-        c_fill(c, x, y, (int)(sw * z + 0.5f), (int)(sh * z + 0.5f), C_RGB(255, 255, 255));
+        int px = (int)(W / 2.0f - cx * z), py = (int)(H / 2.0f - cy * z);
+        c_fill(c, px, py, (int)(sw * z + 0.5f), (int)(sh * z + 0.5f), C_RGB(255, 255, 255));
     }
-    c_svg_draw(svg, c, (CMatrix){z * k, 0, 0, z * k, (W / 2.0f - cx * z) * k, (H / 2.0f - cy * z) * k});
+    x = x0 < 0 ? 0 : x0;                                    /* what is seen of it, in the window's real pixels */
+    y = y0 < 0 ? 0 : y0;
+    w = (int)(x0 + sw * k + 0.5f); if (w > c->pw) w = c->pw; w -= x;
+    h = (int)(y0 + sh * k + 0.5f); if (h > c->ph) h = c->ph; h -= y;
+    if (w <= 0 || h <= 0) return;
+    if (!part.px || part.k != k || part.x != x - x0 || part.y != y - y0 || part.w != w || part.h != h) {
+        char q[96];
+        int pw, ph;
+        free(part.px);
+        snprintf(q, sizeof(q), "drawing %.6f %d %d %d %d", (double)k, x - x0, y - y0, w, h);
+        part.px = c_read_pixels(reader, q, &pw, &ph, note, sizeof(note));
+        if (part.px && (pw != w || ph != h)) { free(part.px); part.px = 0; }
+        part.k = k; part.x = x - x0; part.y = y - y0; part.w = w; part.h = h;
+    }
+    if (!part.px) return;
+    for (int j = 0; j < h; j++) {
+        uint32_t *d = c->pixels + (size_t)(y + j) * c->pw + x;
+        const uint32_t *p = part.px + (size_t)j * w;
+        for (int i = 0; i < w; i++) d[i] = c_mix(d[i], p[i], 255);
+    }
 }
 
 static void zoom_to(float z, int mx, int my) {
@@ -90,7 +117,7 @@ static int command(int what, int number, const char *text) {
     return 0;
 }
 
-static void info(CViewInfo *i) { i->zoom = (int)(now() * 100 + 0.5f); }
+static void info(CViewInfo *i) { i->zoom = (int)(now() * 100 + 0.5f); snprintf(i->why, sizeof(i->why), "%s", note); }
 
 int main(int argc, char **argv) {
     static const CViewer v = {C_VIEW_CAN_ZOOM, open_, draw, event, command, info, 0};

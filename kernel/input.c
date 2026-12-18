@@ -68,6 +68,27 @@ static const u16 keymap_shift[128] = {
     '2', '3', '0', ',', 0, 0, '>', K_F11, K_F12,
 };
 
+/* --- US layout (QWERTY): the same keys, other characters; the key next to the left Shift (0x56) gives \\ | */
+static const u16 keymap_us_normal[128] = {
+    0, K_ESC, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', K_BACKSPACE, K_TAB,
+    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', K_ENTER, 0, 'a', 's',
+    'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
+    'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' ', 0, K_F1, K_F2, K_F3, K_F4, K_F5,
+    K_F6, K_F7, K_F8, K_F9, K_F10, 0, 0, '7', '8', '9', '-', '4', '5', '6', '+', '1',
+    '2', '3', '0', '.', 0, 0, '\\', K_F11, K_F12,
+};
+static const u16 keymap_us_shift[128] = {
+    0, K_ESC, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', K_BACKSPACE, K_TAB,
+    'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', K_ENTER, 0, 'A', 'S',
+    'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z', 'X', 'C', 'V',
+    'B', 'N', 'M', '<', '>', '?', 0, '*', 0, ' ', 0, K_F1, K_F2, K_F3, K_F4, K_F5,
+    K_F6, K_F7, K_F8, K_F9, K_F10, 0, 0, '7', '8', '9', '-', '4', '5', '6', '+', '1',
+    '2', '3', '0', '.', 0, 0, '|', K_F11, K_F12,
+};
+static int kbd_layout;                  /* C_KEYS_... (Settings, the command "keyboard") */
+int input_layout(void) { return kbd_layout; }
+void input_layout_set(int layout) { if (layout >= 0 && layout < C_KEYS_COUNT) kbd_layout = layout; }
+
 static int kbd_ctrl, kbd_alt, kbd_altgr, kbd_shift_l, kbd_shift_r, kbd_e0;
 static int key_down[256];               /* scancode (+128 after E0) -> the key its press gave, for the let-go message */
 
@@ -154,8 +175,9 @@ void input_scancode(int sc) {
             return;
         }
         if (sc == 0x42) input_f8(1);
-        if (kbd_altgr) key = altgr_char(sc);
-        if (!key) key = (kbd_shift_l || kbd_shift_r) ? keymap_shift[sc] : keymap_normal[sc];
+        if (kbd_altgr && kbd_layout == C_KEYS_DE) key = altgr_char(sc);
+        if (!key && kbd_layout == C_KEYS_US) key = (kbd_shift_l || kbd_shift_r) ? keymap_us_shift[sc] : keymap_us_normal[sc];
+        else if (!key) key = (kbd_shift_l || kbd_shift_r) ? keymap_shift[sc] : keymap_normal[sc];
         if (!key) return;
     }
     /* Ctrl+Alt+Del: restart immediately, no matter what is running */

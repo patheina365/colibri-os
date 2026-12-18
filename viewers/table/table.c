@@ -5,13 +5,14 @@
 #include <string.h>
 #include <ctype.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <colibri.h>
 
 #define ROW 26
 #define NUM_W 54                        /* the row numbers on the left */
 static CTable *table;
 static int rows, cols, *width, W, H, left, top, all_w;
-static char *raw;                       /* the text itself (Copy without a marked cell) */
+static const char *raw;                 /* the text itself (Copy without a marked cell) */
 static size_t raw_n;
 static int sel_r = -1, sel_c = -1;      /* the marked cell */
 static int *hit, hits, hit_at;          /* cells found: row, column pairs */
@@ -33,17 +34,15 @@ static void inside(void) {
 }
 
 static int open_(const char *path, int w, int h, CViewInfo *info) {
-    size_t n, un;
-    char *d = c_file_load(path, 64u << 20, &n, 0), *u, size[32];
-    const char *e = strrchr(path, '.');
+    char why[200] = "", size[32];
+    CRead *r = c_read_open(path, 0);
+    struct stat st;
     W = w; H = h;
-    if (!d) { snprintf(info->why, sizeof(info->why), "The file cannot be read, or it is too big."); return -1; }
-    u = c_text_to_utf8(d, n, &un);
-    free(d);
-    table = u ? c_table_read(u, un, e && (!strcasecmp(e, ".tsv") || !strcasecmp(e, ".tab")) ? '\t' : 0) : 0;
-    raw = u;
-    raw_n = un;
-    if (!table) { snprintf(info->why, sizeof(info->why), "The table is too big for the memory."); return -1; }
+    table = c_read_table(r, why, sizeof(why));              /* the file reader reads it (CSV, TSV) */
+    raw = table ? c_read_text(r, &raw_n, 0, 0) : 0;
+    c_read_close(r);
+    if (!table) { snprintf(info->why, sizeof(info->why), "%s", why); return -1; }
+    if (!raw) { raw = ""; raw_n = 0; }
     c_table_size(table, &rows, &cols);
     if (!(width = calloc((size_t)cols + 1, sizeof(int)))) return -1;
     for (int c = 0; c < cols; c++) {                        /* as wide as the first 500 rows need, not wider than 320 */
@@ -54,7 +53,7 @@ static int open_(const char *path, int w, int h, CViewInfo *info) {
         }
         all_w += width[c];
     }
-    c_size_text(size, sizeof(size), n);
+    c_size_text(size, sizeof(size), stat(path, &st) == 0 ? (unsigned long long)st.st_size : 0);
     snprintf(info->kind, sizeof(info->kind), "Table, %d rows, %d columns", rows, cols);
     snprintf(info->facts, sizeof(info->facts), "Rows\t%d\nColumns\t%d\nFile size\t%s\n", rows, cols, size);
     return 0;

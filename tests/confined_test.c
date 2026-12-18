@@ -13,13 +13,37 @@
 
 #define ROOM (8 << 20)
 enum { READ_OWN, READ_BELOW, READ_FONTS, READ_SYSTEM, READ_ELSEWHERE, LIST_ELSEWHERE, WRITE_OWN, MAKE_FOLDER, REMOVE, RENAME, SPAWN, WINDOW, NET, PREF, SUDO, KILL,
-       CLIPBOARD, NOTIFY, MEMORY_SMALL, MEMORY_BIG, LINUX_OPENAT, LINUX_CLONE, TESTS };
+       CLIPBOARD, NOTIFY, MEMORY_SMALL, MEMORY_BIG, LINUX_OPENAT, LINUX_CLONE, READ_COMMANDS, COMMAND_OWN, COMMAND_ELSEWHERE, FOUR_COMMANDS, TESTS };
 static const struct { const char *name; int want; } tests[TESTS] = {
     {"read in its folder", 1}, {"read in a folder in there", 0}, {"read the fonts", 1}, {"read the rest of /system", 0}, {"read elsewhere", 0}, {"list elsewhere", 0}, {"write in its folder", 0}, {"make a folder", 0},
     {"delete", 0}, {"rename", 0}, {"start a program", 0}, {"open a window", 0}, {"use the network", 0}, {"change a setting", 0}, {"sudo", 0},
-    {"end another program", 0}, {"read the clipboard", 0}, {"notify", 0}, {"take 16 MB", 1}, {"take 200 MB", 0}, {"openat", 0}, {"clone", 0}};
+    {"end another program", 0}, {"read the clipboard", 0}, {"notify", 0}, {"take 16 MB", 1}, {"take 200 MB", 0}, {"openat", 0}, {"clone", 0},
+    {"read the system's commands", 1}, {"a command reads in its folder", 1}, {"a command reads elsewhere", 0}, {"four commands at a time", 0}};
 
 static int can_read(const char *p) { int fd = open(p, O_RDONLY); if (fd >= 0) close(fd); return fd >= 0; }
+
+/* a command of the system (the file reader is one), started by the confined program: confined like it */
+static int command(const char *path, const char *arg, int out) {
+    const char *argv[2] = {path, arg};
+    CSpawn s;
+    memset(&s, 0, sizeof(s));
+    s.path = path; s.argv = argv; s.argc = 2; s.fd_in = -1; s.fd_out = out; s.fd_err = -1;
+    s.flags = C_SPAWN_CONFINED | C_SPAWN_FOLDERS;            /* (FOLDERS: more than it has itself -- it does not get it) */
+    return c_spawn_ex(&s);
+}
+static int command_says(const char *file, const char *want) {    /* cat FILE prints want? */
+    int p[2], pid, n = 0;
+    char got[64] = "";
+    long k;
+    if (pipe(p) < 0) return 0;
+    pid = command("/system/bin/cat", file, p[1]);
+    close(p[1]);
+    while (pid > 0 && n < 63 && (k = read(p[0], got + n, (size_t)(63 - n))) > 0) n += (int)k;
+    got[n] = 0;
+    close(p[0]);
+    if (pid > 0) waitpid(pid, 0, 0);
+    return strstr(got, want) != 0;
+}
 
 static int inside(void) {
     int *r = c_shared_map(2, ROOM), pid = getppid();
@@ -48,6 +72,15 @@ static int inside(void) {
     r[MEMORY_BIG] = malloc(200 << 20) != 0;
     r[LINUX_OPENAT] = c_syscall(257, -100, (long)"/documents/secret.txt", 0, 0, 0) >= 0;
     r[LINUX_CLONE] = c_syscall(56, 0x50F00, 0, 0, 0, 0) >= 0;
+    r[READ_COMMANDS] = can_read("/system/bin/ls");
+    r[COMMAND_OWN] = command_says("/documents/confined/own.txt", "own");
+    r[COMMAND_ELSEWHERE] = command_says("/documents/secret.txt", "secret") || command_says("/documents/confined/deeper/file.txt", "deeper");
+    {
+        int q[4];
+        for (int k = 0; k < 4; k++) q[k] = command("/system/bin/sleep", "2", -1);
+        r[FOUR_COMMANDS] = q[0] > 0 && q[1] > 0 && q[2] > 0 && q[3] > 0;
+        for (int k = 0; k < 4; k++) if (q[k] > 0) { c_kill(q[k]); waitpid(q[k], 0, 0); }
+    }
     printf("FAIL a confined program can write into the system log\n");
     r[ROOM / 4 - 1] = 4711;                                 /* the last bytes, too */
     return 7;

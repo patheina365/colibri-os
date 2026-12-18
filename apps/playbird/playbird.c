@@ -84,7 +84,7 @@ static int card(int i, int pinned, int can_pin) {
     int clicked = 0;
     c_round_rect(&win, g->x, g->y, g->w, g->h, 12, CARD);
     c_round_outline(&win, g->x, g->y, g->w, g->h, 12, LINE);
-    c_text(&win, g->x + 14, g->y + 9, g->name, C_FONT_BOLD, TEXT);
+    c_text(&win, g->x + 14, g->y + 9, c_tr(g->name), C_FONT_BOLD, TEXT);
     c_fill(&win, g->x + 1, g->y + TITLE, g->w - 2, 1, LINE);
     if (c_ui_hover(&ui, g->x + g->w - 32, g->y + 4, 26, 26) && ui.clicked) { g->show = 0; save_widget(i); }
     c_text(&win, g->x + g->w - 24, g->y + 8, "\xC3\x97", C_FONT_BOLD, DIM);     /* x: hide the widget */
@@ -116,17 +116,18 @@ static void draw_game(void) {
     if (on) {
         static CProcess list[64];
         int n = c_processes(list, 64);
-        const char *name = "the game";
+        const char *name = c_tr("the game");
         for (int i = 0; i < n; i++) if (list[i].pid == st.game_pid) name = list[i].name;
-        snprintf(line, sizeof(line), "On for %s", name);
+        snprintf(line, sizeof(line), c_tr("On for %s"), name);
         c_text(&win, x, y + 4, line, C_FONT_BOLD, C_COLOR_GOOD);
     } else {
-        snprintf(line, sizeof(line), *game_name ? "For %s" : "Open your game first", game_name);
+        if (*game_name) snprintf(line, sizeof(line), c_tr("For %s"), game_name);
+        else snprintf(line, sizeof(line), "%s", c_tr("Open your game first"));
         c_text(&win, x, y + 4, line, C_FONT_BOLD, TEXT);
     }
     c_text_wrap(&win, x, y + 38, g->w - 28,
-                "Every core but one for the game. Glass and power saving off, "
-                "notifications wait until you stop playing.", C_FONT_NORMAL, DIM);
+                c_tr("Every core but one for the game. Glass and power saving off, "
+                "notifications wait until you stop playing."), C_FONT_NORMAL, DIM);
 }
 
 /* --- Performance ------------------------------------------------------------------ */
@@ -155,23 +156,23 @@ static void draw_perf(void) {
     }
     y += 34;
     switch (tab) {
-    case TAB_CPU: snprintf(big, sizeof(big), "%d %%", st.cpu); snprintf(small, sizeof(small), "%d of %d cores working", st.active, st.cores); break;
+    case TAB_CPU: snprintf(big, sizeof(big), "%d %%", st.cpu); snprintf(small, sizeof(small), c_tr("%d of %d cores working"), st.active, st.cores); break;
     case TAB_MEMORY: {
         char u[24], t[24];
         c_size_text(u, sizeof(u), st.mem_used);
         c_size_text(t, sizeof(t), st.mem_total);
         snprintf(big, sizeof(big), "%d %%", tab_value(TAB_MEMORY));
-        snprintf(small, sizeof(small), "%s of %s", u, t);
+        snprintf(small, sizeof(small), c_tr("%s of %s"), u, t);
         break;
     }
     case TAB_FPS:
         snprintf(big, sizeof(big), "%d", st.fps);
-        snprintf(small, sizeof(small), st.game_pid ? "pictures a second" : "game mode is off");
+        snprintf(small, sizeof(small), "%s", c_tr(st.game_pid ? "pictures a second" : "game mode is off"));
         break;
     default:
         if (st.temp) snprintf(big, sizeof(big), "%d \xC2\xB0""C", (st.temp + 5) / 10);
         else snprintf(big, sizeof(big), "--");
-        snprintf(small, sizeof(small), st.temp ? "processor" : "not measured on this PC");
+        snprintf(small, sizeof(small), "%s", c_tr(st.temp ? "processor" : "not measured on this PC"));
     }
     c_text(&win, x, y, big, C_FONT_LARGE, TEXT);
     c_text(&win, x, y + 32, small, C_FONT_NORMAL, DIM);
@@ -203,15 +204,15 @@ static void draw_overlays(void) {
     card(WG_OVERLAYS, 0, 0);
     for (int n = 0; n < C_OV_COUNT; n++) {
         int ox, oy, size = c_overlay_get(n, &ox, &oy), ry = g->y + TITLE + 12 + n * 38, bx = g->x + g->w - 14 - 3 * 70;
-        c_text(&win, g->x + 14, ry + 5, c_overlay_names[n], C_FONT_NORMAL, TEXT);
+        c_text(&win, g->x + 14, ry + 5, c_tr(c_overlay_names[n]), C_FONT_NORMAL, TEXT);
         for (int s = 0; s < 3; s++) {
             int sx = bx + s * 70;
             c_round_rect(&win, sx, ry, 64, 28, 8, s == size ? c_theme.accent : CARD2);
-            c_text(&win, sx + (64 - c_text_width(sizes[s], C_FONT_BOLD)) / 2, ry + 5, sizes[s], C_FONT_BOLD, s == size ? C_RGB(255, 255, 255) : DIM);
+            c_text(&win, sx + (64 - c_text_width(c_tr(sizes[s]), C_FONT_BOLD)) / 2, ry + 5, c_tr(sizes[s]), C_FONT_BOLD, s == size ? C_RGB(255, 255, 255) : DIM);
             if (c_ui_hover(&ui, sx, ry, 64, 28) && ui.clicked && s != size) { c_overlay_set(n, s, ox, oy); changed = 1; }
         }
     }
-    c_text(&win, g->x + 14, g->y + g->h - 30, "Pin the Performance widget to keep it where it is.", C_FONT_NORMAL, DIM);
+    c_text(&win, g->x + 14, g->y + g->h - 30, c_tr("Pin the Performance widget to keep it where it is."), C_FONT_NORMAL, DIM);
     if (changed && !c_program_pid("overlays")) c_spawn_app("overlays", 0);   /* it ends by itself when all are off */
 }
 
@@ -229,9 +230,10 @@ static int draw_bar(void) {
     c_fill(&win, x + 80, y + 12, 1, BAR_H - 24, LINE);
     bx = x + 92;
     for (int i = 0; i < WIDGETS; i++) {                 /* a button per widget: show or hide it */
-        int w = c_text_width(wg[i].name, C_FONT_BOLD) + 24;
+        int w = c_text_width(c_tr(wg[i].name), C_FONT_BOLD) + 24;
         if (wg[i].show) c_round_rect(&win, bx, y + 10, w, BAR_H - 20, 10, CARD2);
-        c_text(&win, bx + 12, y + 15, wg[i].name, C_FONT_BOLD, wg[i].show ? TEXT : DIM);
+        c_text(&win, bx + 12, y + 15, c_tr(wg[i].name), C_FONT_BOLD, wg[i].show ? TEXT : DIM);
+
         if (c_ui_hover(&ui, bx, y + 10, w, BAR_H - 20) && ui.clicked) { wg[i].show = !wg[i].show; save_widget(i); }
         bx += w + 6;
     }

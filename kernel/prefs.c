@@ -271,6 +271,16 @@ static int own_key(const char *proc, const char *full) {
     return !memcmp(full, proc, n) && full[n] == '.';
 }
 
+/* The time zone is everyone's to choose (Settings, "timezone"): no sudo, but only sensible values */
+static int time_zone_key(const char *k, int type, const void *buf, int len) {
+    i64 v = 0;
+    if (!strcmp(k, "system.timezone") || !strcmp(k, "system.city")) return type == C_PREF_TEXT && len > 0 && len < 64;
+    if (strcmp(k, "system.tz_minutes") && strcmp(k, "system.tz_dst")) return 0;
+    if (type != C_PREF_INT || len <= 0) return 0;
+    memcpy(&v, buf, len < 8 ? len : 8);
+    return !strcmp(k, "system.tz_dst") ? v >= 0 && v <= 2 : v >= -720 && v <= 840;
+}
+
 i64 prefs_syscall_get(const char *proc, const char *key, void *buf, int max) {
     char k[48];
     int type, n;
@@ -282,7 +292,7 @@ i64 prefs_syscall_get(const char *proc, const char *key, void *buf, int max) {
 i64 prefs_syscall_set(const char *proc, int sudo, const char *key, int type, const void *buf, int len) {
     char k[48];
     full_key(proc, key, k);
-    if (!own_key(proc, k) && !sudo) return -C_EPERM;
+    if (!own_key(proc, k) && !sudo && !time_zone_key(k, type, buf, len)) return -C_EPERM;
     if (!strcmp(k, "system.pw_fails") || !strcmp(k, "system.pw_rescue_fails") || !strcmp(k, "system.pw_wait_until"))
         return -C_EPERM;                                /* the wrong-password count: only the kernel (sudo.c) writes it */
     if (!memcmp(k, "system.", 7)) {                     /* the system's own: take effect at once */

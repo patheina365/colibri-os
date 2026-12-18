@@ -1,0 +1,300 @@
+# Browser -- German texts of the browser itself (format: sdk/langtab.h).
+# Only its own words: the toolbar, tabs, menus, its own pages (start, about, errors), messages.
+# Never the pages from the web.
+
+Browser
+= Browser
+
+# --- Menu bar
+File
+= Datei
+New Tab
+= Neuer Tab
+Reopen Closed Tab
+= Geschlossenen Tab wieder öffnen
+Open Location
+= Adresse öffnen
+Save Page As...
+= Seite speichern unter …
+Close Tab
+= Tab schließen
+View
+= Darstellung
+Reload
+= Neu laden
+Stop
+= Stoppen
+Bookmarks Bar
+= Lesezeichenleiste
+Page Source
+= Quelltext der Seite
+Next Tab
+= Nächster Tab
+Previous Tab
+= Vorheriger Tab
+History
+= Verlauf
+Back
+= Zurück
+Forward
+= Vorwärts
+Start Page
+= Startseite
+Bookmarks
+= Lesezeichen
+Bookmark This Page
+= Lesezeichen für diese Seite
+Help
+= Hilfe
+About Browser
+= Über den Browser
+
+# --- Right-click menu
+Open in New Tab
+= In neuem Tab öffnen
+Rename...
+= Umbenennen …
+Delete Bookmark
+= Lesezeichen löschen
+Open Link in New Tab
+= Link in neuem Tab öffnen
+Open Link
+= Link öffnen
+View Page Source
+= Quelltext der Seite zeigen
+
+# --- Toolbar, tabs, bookmarks bar
+Search or type a web address
+= Suchen oder Webadresse eingeben
+Not secure
+= Nicht sicher
+Loading...
+= Wird geladen …
+Connecting to %s...
+= Verbinden mit %s …
+Waiting for %s...
+= Warten auf %s …
+Loading pictures...
+= Bilder werden geladen …
+Bookmarks appear here (click the star in the address bar)
+= Hier erscheinen deine Lesezeichen (klick auf den Stern in der Adressleiste)
+# the first bookmarks (names of the first start)
+Start
+= Start
+First website
+= Erste Website
+
+# --- Messages
+Could not save the bookmarks
+= Die Lesezeichen konnten nicht gesichert werden
+Bookmark removed
+= Lesezeichen entfernt
+Too many bookmarks (64 at most)
+= Zu viele Lesezeichen (höchstens 64)
+Bookmark added
+= Lesezeichen hinzugefügt
+Too many tabs
+= Zu viele Tabs
+This link needs JavaScript, which the browser does not have
+= Dieser Link braucht JavaScript, das der Browser nicht hat
+E-mail and phone links are not supported
+= Links zu E-Mail und Telefon gehen hier nicht
+This button needs JavaScript
+= Diese Taste braucht JavaScript
+Could not save %s
+= %s konnte nicht gesichert werden
+Downloaded %s to Downloads
+= %s in „Downloads“ geladen
+Saved %s
+= %s gesichert
+Save Page As
+= Seite speichern unter
+page
+= Seite
+Choose File
+= Datei auswählen
+
+# --- Form fields without their own label (like other browsers)
+Submit
+= Senden
+Reset
+= Zurücksetzen
+No file chosen
+= Keine Datei ausgewählt
+
+# --- The start page
+Good morning
+= Guten Morgen
+Good afternoon
+= Guten Tag
+Good evening
+= Guten Abend
+Search the web or type an address
+= Im Web suchen oder Adresse eingeben
+Pages are shown without JavaScript: Wikipedia, news and simple sites work well; apps like YouTube or Google Maps do not.
+= Seiten werden ohne JavaScript gezeigt: Wikipedia, Nachrichten und einfache Seiten gehen gut, Apps wie YouTube oder Google Maps nicht.
+More about it
+= Mehr dazu
+
+# --- About Browser
+Browser for Colibri OS
+= Browser für Colibri OS
+Version 1.0. Built from scratch: its own HTML, CSS and layout engine, HTTP, and HTTPS with BearSSL.
+= Version 1.0. Ganz neu gebaut: eigene HTML-, CSS- und Layout-Engine, HTTP und HTTPS mit BearSSL.
+What works
+= Was geht
+HTML and CSS: text, fonts, colours, boxes, floats, tables, flexbox, simple grids
+= HTML und CSS: Text, Schriften, Farben, Boxen, Floats, Tabellen, Flexbox, einfache Grids
+Pictures: PNG, JPEG and GIF (first frame)
+= Bilder: PNG, JPEG und GIF (erstes Bild)
+Links, tabs, history, bookmarks, simple forms and searches
+= Links, Tabs, Verlauf, Lesezeichen, einfache Formulare und Suchen
+HTTPS with real certificate checks
+= HTTPS mit echter Prüfung der Zertifikate
+Downloads go to the Downloads folder
+= Downloads landen im Ordner „Downloads“
+What does not work
+= Was nicht geht
+JavaScript: pages that need it stay empty or look broken (YouTube, Google Maps, web apps)
+= JavaScript: Seiten, die es brauchen, bleiben leer oder sehen kaputt aus (YouTube, Google Maps, Web-Apps)
+Videos, sound, SVG pictures, web fonts and animations
+= Videos, Ton, SVG-Bilder, Web-Schriften und Animationen
+Logging in to most sites
+= Anmelden bei den meisten Seiten
+
+# --- The error page
+This site can't be reached
+= Diese Seite ist nicht erreichbar
+Try again
+= Noch einmal versuchen
+Details
+= Details
+Index of %s
+= Inhalt von %s
+The file was not found
+= Die Datei wurde nicht gefunden
+This kind of address is not supported
+= Diese Art von Adresse geht hier nicht
+That is not a web address
+= Das ist keine Webadresse
+Unsupported address type: %s
+= Diese Art von Adresse geht hier nicht: %s
+Too many redirects
+= Zu viele Weiterleitungen
+The name %s does not exist (the DNS server said no, or did not answer 4 times)
+= Den Namen %s gibt es nicht (der DNS-Server hat Nein gesagt oder 4-mal nicht geantwortet)
+There is no network connection (DNS for %s)
+= Es gibt keine Netzwerkverbindung (DNS für %s)
+Looking up the name failed
+= Der Name konnte nicht nachgeschlagen werden
+The DNS server did not answer for %s within 12 seconds
+= Der DNS-Server hat für %s nicht innerhalb von 12 Sekunden geantwortet
+Could not connect to %s
+= Keine Verbindung zu %s
+Out of memory
+= Kein Speicher mehr frei
+Secure connection (HTTPS) is not available
+= Eine sichere Verbindung (HTTPS) ist nicht verfügbar
+TLS handshake with %s: no answer for 25 seconds
+= TLS-Handshake mit %s: 25 Sekunden lang keine Antwort
+Could not send the request to %s
+= Die Anfrage an %s konnte nicht gesendet werden
+%s stopped sending for 25 seconds (%lu bytes came)
+= %s hat 25 Sekunden lang nichts mehr gesendet (%lu Bytes sind angekommen)
+%s closed the connection without an answer
+= %s hat die Verbindung ohne Antwort beendet
+The answer from %s is broken
+= Die Antwort von %s ist fehlerhaft
+The file is too big
+= Die Datei ist zu groß
+%s: %s (code %d)
+= %s: %s (Code %d)
+# why (errno_text in net.c)
+no network
+= kein Netzwerk
+refused
+= abgelehnt
+reset by the other side
+= von der Gegenseite abgebrochen
+no answer in time
+= keine Antwort in der Zeit
+not connected
+= nicht verbunden
+not found
+= nicht gefunden
+too many connections open
+= zu viele offene Verbindungen
+out of memory
+= kein Speicher mehr frei
+invalid
+= ungültig
+error
+= Fehler
+
+# --- Certificates and secure connections (tls.c)
+The site's certificate is expired or not valid yet (is the computer's clock right?)
+= Das Zertifikat der Seite ist abgelaufen oder noch nicht gültig (geht die Uhr des Computers richtig?)
+The site's certificate is not from a trusted authority
+= Das Zertifikat der Seite stammt nicht von einer vertrauenswürdigen Stelle
+The site's certificate is made out to a different name
+= Das Zertifikat der Seite ist auf einen anderen Namen ausgestellt
+The site's certificate could not be accepted
+= Das Zertifikat der Seite konnte nicht angenommen werden
+The site uses an encryption this browser does not support
+= Die Seite nutzt eine Verschlüsselung, die dieser Browser nicht kann
+TLS handshake failed: we sent alert %d (%s)
+= TLS-Handshake fehlgeschlagen: Wir haben Alarm %d gesendet (%s)
+TLS handshake failed: the server sent alert %d (%s)
+= TLS-Handshake fehlgeschlagen: Der Server hat Alarm %d gesendet (%s)
+%s (TLS error %d, %s)
+= %s (TLS-Fehler %d, %s)
+TLS failed: error %d (%s)
+= TLS fehlgeschlagen: Fehler %d (%s)
+The server closed the secure connection.
+= Der Server hat die sichere Verbindung beendet.
+The connection broke.
+= Die Verbindung ist abgebrochen.
+Sending took too long.
+= Das Senden hat zu lange gedauert.
+HTTPS is not available
+= HTTPS ist nicht verfügbar
+
+# --- The details under an error (for a photo of the screen)
+Failed while %s, after %.1f s (%.1f s in total).\n
+= Fehlgeschlagen beim Schritt „%s“, nach %.1f s (%.1f s insgesamt).\n
+looking up the name (DNS)
+= Name nachschlagen (DNS)
+connecting (TCP)
+= Verbinden (TCP)
+secure handshake (TLS)
+= Sicherer Handshake (TLS)
+sending the request
+= Anfrage senden
+waiting for the answer
+= Auf die Antwort warten
+receiving the page
+= Seite empfangen
+starting
+= Start
+Server: %s
+= Server: %s
+, port %d.\n
+= , Port %d.\n
+Network: %s%s
+= Netzwerk: %s%s
+no network card
+= keine Netzwerkkarte
+no cable / not connected
+= kein Kabel / nicht verbunden
+getting an address
+= Adresse wird geholt
+connected
+= verbunden
+ over WiFi
+=  über WLAN
+, this PC %s
+= , dieser PC %s
+ (%llu packets in, %llu out).\n
+=  (%llu Pakete herein, %llu hinaus).\n
+Colibri's clock: %04d-%02d-%02d %02d:%02d UTC.
+= Uhr von Colibri: %04d-%02d-%02d %02d:%02d UTC.

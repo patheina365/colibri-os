@@ -1,4 +1,4 @@
-/* Colibri SDK -- pictures packed like a fax (CCITT groups 3 and 4): black and white
+/* Colibri's file reader -- pictures packed like a fax (CCITT groups 3 and 4): black and white
    scans in PDF files. A row is told by how long its white and black runs are, or by
    where it differs from the row above. */
 #include <stdlib.h>

@@ -1,4 +1,4 @@
-/* Colibri SDK -- the text of documents, without their looks: Word (.docx), Excel (.xlsx), PowerPoint
+/* Colibri's file reader -- the text of documents, without their looks: Word (.docx), Excel (.xlsx), PowerPoint
    (.pptx), OpenDocument (.odt .ods .odp), books (.epub), Rich Text (.rtf) and Colibri's own PageBird,
    PowerBird and CountBird files. For seeing what is in them (Preview), searching, copying.
    Tables come out with tabs between the cells. Everything is read through c_zip / c_xml: a broken
@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <ctype.h>
 #include "colibri.h"
+#include "reader.h"
 
 #define MOST_TEXT ((size_t)64 << 20)
 #define MOST_PART ((size_t)256 << 20)
@@ -110,40 +111,12 @@ static int xml_part(Buf *b, CZip *z, const char *name, const Rules *r) {
     return 1;
 }
 
-/* --- Excel: cells by their names (B3), the texts they share in sharedStrings.xml -------------------------- */
-/* "B3" -> column 1, row 2; what follows it. 0 = no cell name (Excel and CountBird name cells alike) */
-static const char *cell_name(const char *s, int *col, int *row) {
-    int c = 0, r = 0, k = 0;
-    while (*s >= 'A' && *s <= 'Z' && k < 4) { c = c * 26 + (*s++ - 'A' + 1); k++; }
-    if (!k || !isdigit((unsigned char)*s)) return 0;
-    while (isdigit((unsigned char)*s) && r < 10000000) r = r * 10 + (*s++ - '0');
-    if (!r) return 0;
-    *col = c - 1; *row = r - 1;
-    return s;
-}
+/* --- Excel: cells by their names (B3, cell_name), the texts they share (shared_strings: workbook.c) ------------- */
 static void xlsx(Buf *b, CZip *z) {
     size_t n;
     char **shared = 0, v[256], name[300];
-    int nshared = 0, cap = 0;
-    unsigned char *d = part(z, "xl/sharedStrings.xml", &n);
-    if (d) {                                                   /* the shared texts, one per <si> */
-        Buf one = {0};
-        CXml x;
-        int k, in_t = 0;
-        c_xml_start(&x, (const char *)d, n);
-        while ((k = c_xml_next(&x)) != C_XML_END) {
-            if (k == C_XML_TAG && !strcmp(x.local, "t") && !x.empty) in_t = !x.closing;
-            else if (k == C_XML_TEXT && in_t) put_decoded(&one, x.text, x.text_n);
-            else if (k == C_XML_TAG && !strcmp(x.local, "si") && (x.closing || x.empty)) {
-                if (nshared == cap) { char **q = realloc(shared, (size_t)(cap = cap * 2 + 256) * sizeof(char *)); if (!q) break; shared = q; }
-                shared[nshared++] = one.s ? one.s : strdup("");
-                memset(&one, 0, sizeof(one));
-                if (nshared > 4000000) break;
-            }
-        }
-        free(one.s);
-        free(d);
-    }
+    int nshared = shared_strings(z, &shared);               /* (workbook.c) */
+    unsigned char *d;
     for (int sheet = 1; sheet < 1000 && !b->full; sheet++) {   /* the sheets one after the other */
         CXml x;
         int k, col = 0, want = 0, type = 0, in_v = 0;
@@ -164,15 +137,20 @@ static void xlsx(Buf *b, CZip *z) {
                 } else if (!strcmp(x.local, "c") && x.closing) { put(b, "\t", 1); col++; }
                 else if ((!strcmp(x.local, "v") || !strcmp(x.local, "t")) && !x.empty) in_v = !x.closing;
             } else if (in_v) {
-                if (type == 's') { int i = atoi(x.text); if (i >= 0 && i < nshared) puts_(b, shared[i]); }
-                else if (type == 'b') puts_(b, x.text[0] == '1' ? "TRUE" : "FALSE");
+                if (type == 's') {                          /* (the text has no 0 at its end: a copy for atoi) */
+                    char num[16];
+                    int i;
+                    snprintf(num, sizeof(num), "%.*s", (int)(x.text_n < 15 ? x.text_n : 15), x.text);
+                    i = atoi(num);
+                    if (i >= 0 && i < nshared) puts_(b, shared[i]);
+                }
+                else if (type == 'b') puts_(b, x.text_n && x.text[0] == '1' ? "TRUE" : "FALSE");
                 else put_decoded(b, x.text, x.text_n);
             }
         }
         free(d);
     }
-    for (int i = 0; i < nshared; i++) free(shared[i]);
-    free(shared);
+    shared_strings_free(shared, nshared);
 }
 
 /* --- EPUB: the chapters in the order of the book (its .opf file) ------------------------------------------ */
@@ -313,7 +291,7 @@ static void countbird(Buf *b, const char *s, size_t n) {      /* sheets ("S\tnam
 char *c_document_text(const char *path, size_t *n, char *kind, int kind_max, char *why, int max) {
     static const Rules word = {"t", "p", "tc", "tr", "br cr", "tab", 0};
     static const Rules slides = {"t", "p", 0, 0, "br", 0, 0};
-    const CFileType *t = c_file_type(path);
+    const CFileType *t = types_of_file(path);
     const char *id = t ? t->id : "";
     Buf b = {0};
     char tmp[200];

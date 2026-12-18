@@ -202,6 +202,25 @@ Colours: `C_RGB(r, g, b)` or `C_RGBA(r, g, b, opacity)`, all as `0xAARRGGBB`.
 `c_theme.background`, `surface`, `surface2`, `text`, `text_dim`, `line`,
 `accent`, `accent_text`.
 
+**Your app decides how it looks.** `c_theme.dark` and `c_theme.glass` say how
+your app looks right now, `c_theme.system_dark` and `c_theme.system_glass`
+what the settings say. By default your app follows the settings. You can
+choose otherwise, for the whole app or only for one part:
+
+```c
+c_look(C_LOOK_LIGHT, C_LOOK_SYSTEM);   /* always light (a drawing program), glass as the settings say */
+c_look(C_LOOK_SYSTEM, C_LOOK_OFF);     /* light or dark like the settings, but never glass */
+c_look(C_LOOK_SYSTEM, C_LOOK_SYSTEM);  /* follow the settings again (the start value) */
+
+CTheme keep = c_theme;                 /* only one part looks different, e.g. a dark picture area */
+c_theme_make(&c_theme, 1, 0);          /* dark, no glass: every control in this part follows */
+...draw that part...
+c_theme = keep;
+```
+
+When someone changes the settings, your window gets `EV_REDRAW` and the theme
+is made again, with your choice kept.
+
 ---
 
 ## 3. Buttons and input
@@ -285,6 +304,11 @@ dock: put `Name` / `= Name auf Deutsch` into your `lang/de.txt` too. When the la
 your window gets `EV_REDRAW`: draw again and the texts follow. `tools/lang.py missing yourfile.c`
 lists the texts in `c_tr("...")` that have no German yet.
 
+Your app translates itself; the system only tells it which language the person chose:
+`c_language()` gives `C_LANG_EN` or `C_LANG_DE`, `c_language_code()` gives `"en"` or `"de"`
+(the same as `c_setting(SET_LANGUAGE)`). Ship your own `lang/<code>.txt`, and `c_tr` reads it for you.
+An app that has no German yet simply stays in English.
+
 ---
 
 ## 4. The Colibri look
@@ -305,7 +329,7 @@ spacing follows an 8-point grid (`C_SPACE` = 8). There are two kinds of look.
 
 ```c
 static const CSidebarItem items[] = {
-    {"General", C_SYM_INFO, C_RGB(142, 146, 160)},
+    {"General", C_SYM_GEAR, C_RGB(142, 146, 160)},
     {"Files",   C_SYM_FOLDER, C_RGB(10, 132, 255)},
 };
 int k = c_sidebar(&win, &ui, 0, items, 2, chosen);      /* the clicked item or -1 */
@@ -321,9 +345,24 @@ c_group_row(&win, x, gy, w, 0, "Version", "1.0");
 c_group_row(&win, x, gy + C_ROW_H, w, 1, "Dark", 0);               /* 0 = room for a switch */
 ```
 
-Sidebar symbols: `C_SYM_INFO`, `C_SYM_APPEARANCE`, `C_SYM_APPS`,
-`C_SYM_KEYBOARD`, `C_SYM_FOLDER`, `C_SYM_DESKTOP`, `C_SYM_DOCUMENTS`,
-`C_SYM_SYSTEM`, `C_SYM_COMPUTER`, `C_SYM_FONTS`, `C_SYM_DOWNLOADS`.
+**Symbols.** The system has its own set, drawn with smooth edges and sharp at
+every size: `C_SYM_GEAR`, `C_SYM_INFO`, `C_SYM_USERS`, `C_SYM_NETWORK`,
+`C_SYM_REMOTE`, `C_SYM_COMPUTER`, `C_SYM_DESKTOP`, `C_SYM_SYSTEM` (a chip),
+`C_SYM_BATTERY`, `C_SYM_APPEARANCE`, `C_SYM_GLOBE`, `C_SYM_KEYBOARD`,
+`C_SYM_APPS`, `C_SYM_DOCUMENTS`, `C_SYM_FOLDER`, `C_SYM_DOWNLOADS`,
+`C_SYM_FONTS`. The sidebar puts them on a coloured tile. Elsewhere you choose
+the kind and the colour yourself:
+
+```c
+c_draw_icon(&win, x, y, 24, C_SYM_GLOBE, C_ICON_TILE, C_RGB(10, 132, 255));   /* white on a coloured tile */
+c_draw_icon(&win, x, y, 24, C_SYM_GLOBE, C_ICON_CIRCLE, colour);              /* white on a coloured circle */
+c_draw_icon(&win, x, y, 24, C_SYM_GLOBE, C_ICON_TINT, colour);                /* coloured, on a lightly tinted tile */
+c_draw_icon(&win, x, y, 24, C_SYM_GLOBE, C_ICON_DUO, colour);                 /* strong lines, lighter surfaces */
+c_draw_icon(&win, x, y, 24, C_SYM_GLOBE, C_ICON_PLAIN, c_theme.text);         /* only the drawing: follows light/dark */
+```
+
+`c_draw_symbol` is the tile kind, `c_draw_glyph` the plain one. To see all of
+them at once on the Mac: `python3 tests/host/show.py icons x 0 48 icons.png`.
 
 **To copy from:** `template/myapp/myapp.c` and `apps/settings/settings.c`.
 
@@ -456,7 +495,8 @@ if (t && t->group == C_TYPE_IMAGE) ...       /* C_TYPE_CODE, C_TYPE_PDF, C_TYPE_
 ```
 
 For lists, where opening every file would be slow: `c_file_type_name(name)` (only
-the ending). A new kind of file is one line in `lib/filetype.c`.
+the ending). The system's file reader knows the kinds (below); a new kind of file is one line in
+`reader/types.c`, and every program knows it at once.
 
 ### Showing a file inside your window
 
@@ -504,7 +544,8 @@ if (px) {
 ```
 
 The pixels are `0xAARRGGBB`. If you already have the picture's bytes in memory
-(e.g. from the internet), use `c_image_decode(data, length, &w, &h, &has_alpha)`.
+(e.g. from the internet), use `c_image_decode(data, length, &w, &h, &has_alpha)`. Both ask the
+system's file reader (below): a broken picture cannot harm your program.
 
 For a picture that is shown in many sizes (zoom), `CPicture` keeps smaller copies of it:
 `c_picture_make`, `c_picture_draw`.
@@ -528,54 +569,47 @@ c_path_free(&p);
 
 The letters of a font file (not one of the system's) as paths: `c_outline_open`.
 
-### PDF
+### Files from others: ask the system's file reader
 
-`c_pdf_open`, `c_pdf_draw`, `c_pdf_text` read and draw PDF files. To just show one, use
-`c_view`. A program that reads them itself should do it in a confined program (chapter 7).
-
-### 3D models
+No program reads PDF, Office files, 3D models, archives, pictures ... itself. One program of the system
+does: the file reader, `/system/bin/open` (source `reader/`). It runs confined: it may read only the
+folder of the file, write nothing, start nothing. A broken or wicked file can at worst end it -- your
+program then gets 0 and a reason, and the next question starts a new reader. A fix to a reader is
+made once, for every program, also for the apps installed long ago.
 
 ```c
-char why[200];
-CModel *m = c_model_open("/documents/part.stl", why, sizeof(why));   /* STL, OBJ, PLY, glTF, GLB, 3MF */
+CRead *r = c_read_open("/documents/letter.docx", 0);
+char why[200], *text = c_read_text(r, &n, why, sizeof(why));      /* Word, Excel, PowerPoint, PDF, EPUB, RTF ... */
+char *info = c_read_ask(r, "info", &n, why, sizeof(why));          /* lines "name TAB value" */
+char pages[16];
+c_read_fact(info, "pages", pages, sizeof(pages));                  /* one of them */
+c_read_close(r);
+```
+
+The questions (`sdk/include/colibri.h` lists them all): `info`, `text`, `list` (`c_read_list`) and `part N`
+(archives), `table` (CSV, TSV: `c_read_table`), `picture W H` (`c_read_picture`: pictures,
+drawings, a PDF's first page), `page N SCALE X Y W H` (`c_read_page`), `pagetext N`, `links N`,
+`model` (`c_read_model`, then `c_model_draw`), `markdown W ZOOM` (`c_read_markdown`, then
+`c_markdown_draw`), `workbook` (an Excel workbook to take over). The same questions are a command
+for the Terminal and SSH: `open --info plan.pdf`, `open --text letter.docx`, `open --list photos.zip`,
+`open --ask "pagesizes" plan.pdf`.
+
+```c
+CRead *r = c_read_open("/documents/part.stl", C_READ_FOLDERS);   /* (also the folders below: a glTF model's pictures) */
+CModel *m = c_read_model(r, why, sizeof(why));                     /* STL, OBJ, PLY, glTF, GLB, 3MF */
 CModelView v;
 c_model_view_fit(m, &v);                    /* all of it, a little from above */
 v.turn += 0.5f;                             /* radians; tilt, distance, x, y too */
 c_model_draw(m, &v, &win, 0, 52, win.w, win.h - 52, 1);     /* 1: smooth edges (slower) */
 ```
 
-`c_model_info` says how many triangles, how big, in which units. A model only to look at:
-`c_view` with the model viewer (`viewers/model/model.c`).
-
-### ZIP, JSON, XML
-
-```c
-CZip *z = c_zip_open_file("/documents/photos.zip", why, sizeof(why));
-for (int i = 0; i < c_zip_count(z); i++) { CZipEntry e; c_zip_entry(z, i, &e); printf("%s\n", e.name); }
-unsigned char *d = c_zip_read(z, c_zip_find(z, "a.txt"), 1 << 20, &n, why, sizeof(why));   /* whole, checked, or 0 */
-```
-
-`c_archive_...` does the same for ZIP, TAR, .tar.gz and .gz. Unpacking like a double click in
-Files, safely (dangerous names, passwords, room, nothing overwritten, nothing half done):
+`c_image_load` and `c_image_decode` (above) and `c_file_type` ask the reader too, by themselves.
+To just show a file: `c_view`. Unpacking like a double click in Files, safely (dangerous names,
+passwords, room, nothing overwritten, nothing half done):
 `c_unpack("/documents/photos.zip", made, sizeof(made), why, sizeof(why), 0, 0)`.
 
-`c_json_parse` makes JSON into a tree: `c_json_num(c_json_get(root, "width"), 0)`; what is
-not there is an empty node, never 0. `c_xml_next` goes through XML tag by tag (`c_xml_attr`
-for their values). `c_number_read` reads a number out of text without a 0 at its end,
-`c_base64_decode` and `c_base64_encode` do base64.
-
-### Markdown, tables
-
-`c_markdown_new(text, n)`, then `c_markdown_layout(m, width, 1)` (it says how high it is) and
-`c_markdown_draw(m, &win, x, y, scroll, h)`. `c_table_read(text, n, 0)` reads CSV / TSV
-(the separator guessed); `c_table_cell(t, row, col)` gives a cell ("" when there is none).
-A font file's own name: `c_outline_name(o, 4, name, sizeof(name))`.
-
-### Drawings, documents, sound
-
-`c_svg_load` + `c_svg_draw(svg, &win, matrix)` draws an SVG. `c_document_text(path, ...)` gives the
-text of Word, Excel, PowerPoint, OpenDocument, EPUB, RTF and the bird apps' files.
-`c_media_info(path, &info, ...)`: length, title, artist, picture size of sound and film files.
+`c_number_read` reads a number out of text without a 0 at its end, `c_base64_decode` and
+`c_base64_encode` do base64.
 
 ### Long text, a text editor, program code
 

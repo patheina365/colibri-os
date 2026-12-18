@@ -1,4 +1,4 @@
-/* Colibri SDK -- inside: the old and new ciphers of protected PDF files (crypt.c). Only for reading
+/* Colibri's file reader -- inside: the old and new ciphers of protected PDF files (crypt.c). Only for reading
    them: for anything secret of your own use a real library (Monocypher, in crypto/) */
 #pragma once
 #include <stdint.h>

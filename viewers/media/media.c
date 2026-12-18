@@ -1,10 +1,11 @@
-/* Viewer for sound and films: what they are (c_media_info) -- Colibri cannot play them yet. */
+/* Viewer for sound and films: what they are (the file reader looks into them: "info") -- Colibri cannot
+   play them yet. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <colibri.h>
 
-static CMediaInfo mi;
+static struct { char title[128], artist[128], album[128], year[16], codec[48], codec2[48], kind[24]; double seconds; int width, height, rate, channels, bits, kbits, tracks; } mi;
 static int film;
 static char name[200];
 
@@ -16,12 +17,32 @@ static void length(char *t, int max, double s) {
 
 static int open_(const char *path, int w, int h, CViewInfo *info) {
     const CFileType *t = c_file_type(path);
-    char why[160], len[32], size[32];
+    char why[200] = "", len[32], v[160], *facts;
+    CRead *r = c_read_open(path, 0);
+    size_t n;
     int k = 0;
     (void)w; (void)h;
     film = t && t->group == C_TYPE_FILM;
     snprintf(name, sizeof(name), "%s", c_path_name(path));
-    if (c_media_info(path, &mi, why, sizeof(why)) < 0) { snprintf(info->why, sizeof(info->why), "%s", why); return -1; }
+    facts = c_read_ask(r, "info", &n, why, sizeof(why));
+    c_read_close(r);
+    if (!facts) { snprintf(info->why, sizeof(info->why), "%s", why); return -1; }
+    if (!c_read_fact(facts, "media", mi.kind, sizeof(mi.kind))) {
+        if (!c_read_fact(facts, "note", info->why, sizeof(info->why))) snprintf(info->why, sizeof(info->why), "This file cannot be read.");
+        free(facts);
+        return -1;
+    }
+    c_read_fact(facts, "title", mi.title, sizeof(mi.title));
+    c_read_fact(facts, "artist", mi.artist, sizeof(mi.artist));
+    c_read_fact(facts, "album", mi.album, sizeof(mi.album));
+    c_read_fact(facts, "year", mi.year, sizeof(mi.year));
+    c_read_fact(facts, "codec", mi.codec, sizeof(mi.codec));
+    c_read_fact(facts, "picturecodec", mi.codec2, sizeof(mi.codec2));
+    mi.seconds = c_read_fact(facts, "seconds", v, sizeof(v)) ? atof(v) : 0;
+#define NUM(f, key) mi.f = c_read_fact(facts, key, v, sizeof(v)) ? atoi(v) : 0
+    NUM(width, "width"); NUM(height, "height"); NUM(rate, "rate"); NUM(channels, "channels"); NUM(bits, "bits"); NUM(kbits, "kbits"); NUM(tracks, "tracks");
+#undef NUM
+    free(facts);
     if (mi.width && mi.height) film = 1;
     length(len, sizeof(len), mi.seconds);
     snprintf(info->kind, sizeof(info->kind), "%s%s%s", t ? t->name : "Sound", mi.seconds > 0 ? ", " : "", mi.seconds > 0 ? len : "");
@@ -38,7 +59,6 @@ static int open_(const char *path, int w, int h, CViewInfo *info) {
     if (mi.bits) FACT("Bits\t%d\n", mi.bits);
     if (mi.kbits) FACT("Bit rate\t%d kbit/s\n", mi.kbits);
     if (!strcmp(mi.kind, "MIDI")) FACT("Tracks\t%d\n", mi.tracks);
-    c_size_text(size, sizeof(size), 0);
     snprintf(info->why, sizeof(info->why), "Colibri cannot play %s yet.", film ? "films" : "sound");
     return 0;
 }
