@@ -111,3 +111,10 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Nvidia stage 3b:** the picture's memory is allocated without display caching (like nvidia-drm's dumb buffers);
   the screen stayed black because the display engine kept its first picture. The report also says whether the
   processor reaches the picture's memory.
+
+## 0.9.1.4
+
+- **Nvidia stage 3b, debugging:** the monitor's own mode first; four test bars for 5 seconds; the flip result in
+  the report.
+- **No stutter while saving to the stick:** the saving worker waits 20 us between looks at the USB chip instead of
+  taking the kernel lock non-stop.

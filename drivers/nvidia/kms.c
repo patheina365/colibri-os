@@ -411,7 +411,7 @@ static int show_pick(NvU32 w, NvU32 h, NvKmsKapiDisplay *disp, NvU32 *head, stru
         struct NvKmsKapiDisplayMode m;
         NvBool valid, preferred;
         NvU32 best = 0, k;
-        int more, j;
+        int more, j, took_preferred = 0;
         nvkms_memset(dyn, 0, sizeof *dyn);
         dyn->handle = disps[i];
         if (!kapi.getDynamicDisplayInfo(device, dyn) || !dyn->connected) continue;
@@ -420,7 +420,9 @@ static int show_pick(NvU32 w, NvU32 h, NvKmsKapiDisplay *disp, NvU32 *head, stru
         for (j = 0; j < 512; j++) {
             more = kapi.getDisplayMode(device, disps[i], (NvU32)j, &m, &valid, &preferred);
             if (more <= 0) break;
-            if (!valid || m.timings.hVisible != w || m.timings.vVisible != h || mode_hz100(&m) <= best) continue;
+            if (!valid || m.timings.hVisible != w || m.timings.vVisible != h) continue;
+            if (preferred) { best = mode_hz100(&m); *mode = m; took_preferred = 1; continue; }   /* the monitor's own: first choice */
+            if (took_preferred || mode_hz100(&m) <= best) continue;                                /* else the fastest of that size */
             best = mode_hz100(&m);
             *mode = m;
         }
@@ -485,7 +487,14 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
         kms_say("  picture memory at %llx, pitch %u: %s", (NvU64)(NvUPtr)cpu, pitch,
                 back == 0x12345678u ? "the processor reaches it" : "what is written does NOT come back");
     }
-    nvkms_memset(cpu, 0, (size_t)pitch * h);                  /* black until Colibri draws into it */
+    {                                                         /* four bars until Colibri draws: is our picture what the screen shows? */
+        static const NvU32 bar[4] = {0xFF0000u, 0x00FF00u, 0x0000FFu, 0xFFFFFFu};
+        NvU32 x, y;
+        for (y = 0; y < h; y++) {
+            volatile NvU32 *row = (volatile NvU32 *)((NvU8 *)cpu + (NvU64)y * pitch);
+            for (x = 0; x < w; x++) row[x] = bar[x * 4 / w];
+        }
+    }
 
     nvkms_memset(&sp, 0, sizeof sp);
     sp.planes[0].memory = show_mem;
@@ -527,10 +536,16 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
     lc->flags.dstXYChanged = NV_TRUE;
     lc->flags.dstWHChanged = NV_TRUE;
     ok = kapi.applyModeSetConfig(device, cfg, reply, NV_TRUE) ? 1 : 0;
+    kms_say("  mode set: %s, flip result %d (0 = fine)", ok ? "yes" : "no", (int)reply->flipResult);
     colibri_free(cfg);
     colibri_free(reply);
     kms_pump();
     if (!ok) { kms_say("  the screen did not take the new mode"); goto out; }
+    kms_say("  four coloured bars on the screen now (red, green, blue, white) for 5 seconds ...");
+    {
+        NvU64 until = colibri_now_ns() + 5000000000ull;
+        while (colibri_now_ns() < until) { colibri_wait_us(20000); kms_pump(); }
+    }
 
     *addr = (NvU64)(NvUPtr)cpu;
     *pitch_out = pitch;

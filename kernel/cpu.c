@@ -402,6 +402,11 @@ void delay_ms(u64 ms) {
     u64 end = time_ms() + ms;
     while (time_ms() < end) __asm__ volatile("pause");
 }
+void delay_us(u64 us) {                         /* busy wait (the processor's clock; before it is measured: ~1 us a step) */
+    if (!tsc_per_ms) { for (u64 i = 0; i < us * 64; i++) __asm__ volatile("pause"); return; }
+    u64 end = rdtsc() + us * tsc_per_ms / 1000;
+    while (rdtsc() < end) __asm__ volatile("pause");
+}
 
 void sleep_ms(u64 ms) {
     u64 end = ticks + ms;

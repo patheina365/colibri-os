@@ -14,6 +14,14 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.1.4 — 20.12.2026
+
+- **Nvidia Stufe 3b, Fehlersuche:** Das Bild bleibt noch schwarz. Jetzt erst der eigene Modus des Monitors (statt des
+  schnellsten), vier farbige Streifen für 5 Sekunden zum Prüfen und die Antwort der Karte im Bericht.
+- **Kein Ruckeln mehr beim Stick-Speichern (hoffentlich):** Der Speicher-Helfer fragt den USB-Chip nicht mehr
+  ununterbrochen ab, sondern wartet kurz dazwischen – vor allem auf PCs mit wenigen Kernen, deren Tastatur am selben
+  USB-Chip hängt (Surface).
+
 ## 0.9.1.3 — 20.12.2026
 
 - **Nvidia Stufe 3b:** Das Bild blieb schwarz, obwohl der Monitor mit 180 Hz lief: Die Grafikkarte hatte sich ihr

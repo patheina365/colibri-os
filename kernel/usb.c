@@ -525,13 +525,16 @@ int usb_poll(void) {
 }
 
 /* While waiting for the chip: read its messages. Without the kernel lock (usb_free)
-   take it only for that moment, then leave the others a breath to get it. */
+   take it only for that moment, then wait 20 us without it. A block of the stick takes
+   milliseconds anyway; a few pauses only made the saving worker grab the kernel lock
+   hundreds of thousands of times a second -- on a PC with few cores (a Surface, whose
+   keyboard and touchpad hang on the same USB chip) everything else stuttered. */
 static void poll_wait(Xhci *x) {
     if (!usb_free) { poll_hc(x); return; }
     u64 f = irq_save();
     poll_hc(x);
     irq_restore(f);
-    for (int i = 0; i < 64; i++) __asm__ volatile("pause");
+    delay_us(20);
 }
 
 /* --- Commands and control transfers (waiting for the answer) ---------------------- */

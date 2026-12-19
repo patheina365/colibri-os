@@ -193,6 +193,7 @@ extern char cpu_name[49];
 void sleep_ms(u64 ms);
 u64 time_ms(void);               /* also with interrupts off */
 void delay_ms(u64 ms);           /* busy wait */
+void delay_us(u64 us);           /* busy wait, microseconds */
 void tss_set_rsp0(u64 rsp);
 
 /* memory.c: physical memory, page tables, kernel heap */
