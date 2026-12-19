@@ -1,24 +1,111 @@
-/* Browser -- TLS for HTTPS, with BearSSL (bearssl/, MIT licence).
+/* Colibri SDK -- TLS for HTTPS, with BearSSL (crypto/bearssl, MIT licence).
 
    Certificates are checked for real: the chain must lead to one of the root
-   certificates in tls_anchors.c, must be valid today (system clock) and must
-   be made out to the site's name. If not, the connection fails -- there is no
-   "continue anyway".
+   certificates in /system/certs/roots.pem (the one file the whole system
+   trusts), must be valid today (system clock) and must be made out to the
+   site's name. If not, the connection fails -- there is no "continue anyway".
 
-   Everything is step by step (like net.c): the engine says what it wants
-   (send bytes, receive bytes), we do what is possible right now and return. */
+   Everything is step by step (like fetch.c): the engine says what it wants
+   (send bytes, receive bytes), we do what is possible right now and return.
+   (It came from the Browser's tls.c.) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "browser.h"
-#include "net.h"
-#include "bearssl/inc/bearssl.h"
+#include "colibri.h"
+#include "../../crypto/bearssl/inc/bearssl.h"
 
-extern const br_x509_trust_anchor tls_anchors[];
-extern const size_t tls_anchors_count;
+/* --- The trusted roots: read from roots.pem once, when the first connection starts --- */
+#define ROOTS_FILE "/system/certs/roots.pem"
+static br_x509_trust_anchor *roots;
+static size_t roots_n, roots_cap;
+static int roots_loaded;
 
-struct Tls {
+static void to_buf(void *ctx, const void *data, size_t len) { c_buf_add(ctx, data, len); }
+
+static unsigned char *copy_bytes(const unsigned char *p, size_t n) {
+    unsigned char *d = malloc(n ? n : 1);
+    if (d) memcpy(d, p, n);
+    return d;
+}
+
+/* one certificate (DER) -> one trust anchor: its name and its public key */
+static void add_root(const unsigned char *der, size_t len) {
+    br_x509_decoder_context dc;
+    br_x509_pkey *pk;
+    br_x509_trust_anchor *ta;
+    CBuf dn = {0};
+    br_x509_decoder_init(&dc, to_buf, &dn);
+    br_x509_decoder_push(&dc, der, len);
+    pk = br_x509_decoder_get_pkey(&dc);
+    if (!pk || !dn.len || (pk->key_type != BR_KEYTYPE_RSA && pk->key_type != BR_KEYTYPE_EC)) { c_buf_free(&dn); return; }
+    if (roots_n == roots_cap) {
+        size_t cap = roots_cap ? roots_cap * 2 : 160;
+        br_x509_trust_anchor *r = realloc(roots, cap * sizeof(*r));
+        if (!r) { c_buf_free(&dn); return; }
+        roots = r;
+        roots_cap = cap;
+    }
+    ta = &roots[roots_n];
+    memset(ta, 0, sizeof(*ta));
+    ta->dn.data = (unsigned char *)dn.data;
+    ta->dn.len = dn.len;
+    ta->flags = BR_X509_TA_CA;                          /* a root: it signs the others */
+    ta->pkey.key_type = pk->key_type;
+    if (pk->key_type == BR_KEYTYPE_RSA) {
+        ta->pkey.key.rsa.n = copy_bytes(pk->key.rsa.n, pk->key.rsa.nlen);
+        ta->pkey.key.rsa.nlen = pk->key.rsa.nlen;
+        ta->pkey.key.rsa.e = copy_bytes(pk->key.rsa.e, pk->key.rsa.elen);
+        ta->pkey.key.rsa.elen = pk->key.rsa.elen;
+    } else {
+        ta->pkey.key.ec.curve = pk->key.ec.curve;
+        ta->pkey.key.ec.q = copy_bytes(pk->key.ec.q, pk->key.ec.qlen);
+        ta->pkey.key.ec.qlen = pk->key.ec.qlen;
+    }
+    roots_n++;
+}
+
+static void load_roots(void) {
+    const char *path = ROOTS_FILE;
+    br_pem_decoder_context pc;
+    CBuf der = {0};
+    unsigned char chunk[4096];
+    int inside = 0;
+    size_t got;
+    FILE *f;
+    roots_loaded = 1;
+#ifdef HOST_TEST
+    if (getenv("COLIBRI_ROOTS")) path = getenv("COLIBRI_ROOTS");     /* (tests on the Mac: /etc/ssl/cert.pem) */
+#endif
+    if (!(f = fopen(path, "r"))) return;                /* no roots: every HTTPS connection fails, honestly */
+    br_pem_decoder_init(&pc);
+    br_pem_decoder_setdest(&pc, to_buf, &der);
+    while ((got = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+        const unsigned char *p = chunk;
+        while (got) {
+            size_t used = br_pem_decoder_push(&pc, p, got);
+            p += used;
+            got -= used;
+            switch (br_pem_decoder_event(&pc)) {
+            case BR_PEM_BEGIN_OBJ:
+                inside = !strcmp(br_pem_decoder_name(&pc), "CERTIFICATE");
+                der.len = 0;
+                break;
+            case BR_PEM_END_OBJ:
+                if (inside) add_root((const unsigned char *)der.data, der.len);
+                inside = 0;
+                break;
+            case BR_PEM_ERROR:
+                inside = 0;
+                break;
+            }
+        }
+    }
+    fclose(f);
+    c_buf_free(&der);
+}
+
+struct CTls {
     int sock;
     br_ssl_client_context sc;
     br_x509_minimal_context xc;
@@ -33,7 +120,7 @@ struct Tls {
 #define SESSIONS 16
 static struct { char host[256]; br_ssl_session_parameters p; uint64_t when; } sessions[SESSIONS];
 
-static void session_save(Tls *t) {
+static void session_save(CTls *t) {
     int k = 0;
     for (int i = 0; i < SESSIONS; i++) {
         if (!strcmp(sessions[i].host, t->host)) { k = i; break; }
@@ -54,12 +141,13 @@ static void entropy(unsigned char *out, int n) { arc4random_buf(out, n); }
 #endif
 
 /* --- Making a connection ------------------------------------------------------------ */
-Tls *tls_new(int sock, const char *host) {
-    Tls *t = calloc(1, sizeof(Tls));
+CTls *c_tls_new(int sock, const char *host) {
+    CTls *t = calloc(1, sizeof(CTls));
     if (!t) return 0;
     t->sock = sock;
     snprintf(t->host, sizeof(t->host), "%s", host);
-    br_ssl_client_init_full(&t->sc, &t->xc, tls_anchors, tls_anchors_count);
+    if (!roots_loaded) load_roots();
+    br_ssl_client_init_full(&t->sc, &t->xc, roots, roots_n);
     /* certificates are checked against today's date */
     time_t now = time(0);
     br_x509_minimal_set_time(&t->xc, (uint32_t)(now / 86400 + 719528), (uint32_t)(now % 86400));
@@ -173,12 +261,12 @@ static const char *error_text(int err) {
     case BR_ERR_X509_UNSUPPORTED: case BR_ERR_X509_CRITICAL_EXTENSION:
         return c_tr("The site's certificate could not be accepted");
     case BR_ERR_BAD_VERSION: case BR_ERR_BAD_CIPHER_SUITE: case BR_ERR_UNSUPPORTED_VERSION:
-        return c_tr("The site uses an encryption this browser does not support");
+        return c_tr("The site uses an encryption Colibri does not support");
     default: return 0;
     }
 }
 
-static void set_error(Tls *t) {
+static void set_error(CTls *t) {
     int err = br_ssl_engine_last_error(&t->sc.eng);
     const char *e = error_text(err);
     if (err >= BR_ERR_SEND_FATAL_ALERT && err < BR_ERR_SEND_FATAL_ALERT + 256)
@@ -191,7 +279,7 @@ static void set_error(Tls *t) {
 }
 
 /* move records between the engine and the network. 0 = fine (maybe waiting), -1 closed, -2 failed */
-static int pump_io(Tls *t, int wait_ms) {
+static int pump_io(CTls *t, int wait_ms) {
     br_ssl_engine_context *e = &t->sc.eng;
     for (int rounds = 0; rounds < 64; rounds++) {
         unsigned st = br_ssl_engine_current_state(e);
@@ -222,7 +310,7 @@ static int pump_io(Tls *t, int wait_ms) {
     return 0;
 }
 
-int tls_handshake(Tls *t) {
+int c_tls_handshake(CTls *t) {
     int r = pump_io(t, 0);
     unsigned st = br_ssl_engine_current_state(&t->sc.eng);
     if (st & (BR_SSL_SENDAPP | BR_SSL_RECVAPP)) {
@@ -237,7 +325,7 @@ int tls_handshake(Tls *t) {
     return 0;
 }
 
-int tls_send(Tls *t, const void *data, int len) {
+int c_tls_send(CTls *t, const void *data, int len) {
     const unsigned char *p = data;
     br_ssl_engine_context *e = &t->sc.eng;
     uint64_t start = c_millis();
@@ -261,7 +349,7 @@ int tls_send(Tls *t, const void *data, int len) {
     return pump_io(t, 0) == -2 ? -1 : 0;
 }
 
-int tls_recv(Tls *t, void *out, int max) {
+int c_tls_recv(CTls *t, void *out, int max) {
     br_ssl_engine_context *e = &t->sc.eng;
     for (int k = 0; k < 2; k++) {
         unsigned st = br_ssl_engine_current_state(e);
@@ -285,12 +373,12 @@ int tls_recv(Tls *t, void *out, int max) {
     return 0;
 }
 
-const char *tls_error(Tls *t) {
+const char *c_tls_error(CTls *t) {
     if (!t) return c_tr("HTTPS is not available");
     if (!t->error[0]) set_error(t);
     return t->error;
 }
 
-void tls_free(Tls *t) {
+void c_tls_free(CTls *t) {
     free(t);
 }

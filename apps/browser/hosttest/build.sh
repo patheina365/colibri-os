@@ -17,7 +17,7 @@ for f in font office paint raster ttf outline glyphs symbols filetype file utf8 
   SDKOBJS="$SDKOBJS $OUT/sdk_$f.o"
 done
 clang $CFLAGS -c -o $OUT/shim.o host_shim.c || exit 1
-SRCS="../util.c ../html.c ../css.c ../layout.c ../paint.c"
+SRCS="../util.c $ROOT/sdk/lib/url.c ../html.c ../css.c ../layout.c ../paint.c"
 SRCS="$SRCS ../image.c $ROOT/sdk/lib/picture.c $ROOT/sdk/lib/pack.c $ROOT/reader/picture.c"     # (pictures: in Colibri the file reader decodes them)
 clang $CFLAGS -o $OUT/render render.c prof.c $SRCS $SDKOBJS $OUT/shim.o || exit 1
 echo built $OUT/render

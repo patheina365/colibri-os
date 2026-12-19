@@ -95,24 +95,24 @@ static const unsigned short cp1252[32] = {
     0x203A, 0x153, 0x9D, 0x17E, 0x178,
 };
 
-static void add_code(Buf *b, int c) {
+static void add_code(CBuf *b, int c) {
     char t[5];
     if (c <= 0 || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000)) c = 0xFFFD;
     if (c >= 0x80 && c < 0xA0) c = cp1252[c - 0x80];
-    if (c < 0x10000) { buf_add(b, t, c_utf8_encode(t, c)); return; }
+    if (c < 0x10000) { c_buf_add(b, t, c_utf8_encode(t, c)); return; }
     t[0] = (char)(0xF0 | (c >> 18)); t[1] = (char)(0x80 | ((c >> 12) & 63));
     t[2] = (char)(0x80 | ((c >> 6) & 63)); t[3] = (char)(0x80 | (c & 63));
-    buf_add(b, t, 4);
+    c_buf_add(b, t, 4);
 }
 
 /* decode text with entities from s[0..n) into b */
-static void decode_text(Buf *b, const char *s, size_t n, int in_attr) {
+static void decode_text(CBuf *b, const char *s, size_t n, int in_attr) {
     size_t i = 0;
     while (i < n) {
         if (s[i] != '&') {
             size_t j = i;
             while (j < n && s[j] != '&') j++;
-            buf_add(b, s + i, j - i);
+            c_buf_add(b, s + i, j - i);
             i = j;
             continue;
         }
@@ -126,7 +126,7 @@ static void decode_text(Buf *b, const char *s, size_t n, int in_attr) {
                 if (c < 0x110000) c = c * (hex ? 16 : 10) + d;
                 j++; digits++;
             }
-            if (!digits) { buf_addc(b, '&'); i++; continue; }
+            if (!digits) { c_buf_addc(b, '&'); i++; continue; }
             if (j < n && s[j] == ';') j++;
             add_code(b, c);
             i = j;
@@ -152,7 +152,7 @@ static void decode_text(Buf *b, const char *s, size_t n, int in_attr) {
                 i = after + semi;
             }
         }
-        if (!best) { buf_addc(b, '&'); i++; }
+        if (!best) { c_buf_addc(b, '&'); i++; }
     }
 }
 
@@ -277,9 +277,9 @@ static void add_text(Builder *b, const char *s, size_t n, int raw) {
     if (!n) return;
     Document *d = b->d;
     Node *parent = current(b);
-    Buf t = {0};
-    if (raw) buf_add(&t, s, n); else decode_text(&t, s, n, 0);
-    if (!t.len) { buf_free(&t); return; }
+    CBuf t = {0};
+    if (raw) c_buf_add(&t, s, n); else decode_text(&t, s, n, 0);
+    if (!t.len) { c_buf_free(&t); return; }
     Node *last = parent->last;
     if (last && last->type == N_TEXT) {                    /* join with the text before */
         char *joined = arena_alloc(&d->arena, last->text_len + t.len + 1);
@@ -293,7 +293,7 @@ static void add_text(Builder *b, const char *s, size_t n, int raw) {
         tn->text_len = (int)t.len;
         append(parent, tn);
     }
-    buf_free(&t);
+    c_buf_free(&t);
 }
 
 /* --- Tokenizer ----------------------------------------------------------------- */
@@ -305,10 +305,10 @@ static int raw_text_tag(const char *name) {
 
 /* convert windows-1252 / latin1 to UTF-8 */
 static char *latin1_to_utf8(const char *s, size_t n, size_t *out_n) {
-    Buf b = {0};
+    CBuf b = {0};
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
-        if (c < 0x80) buf_addc(&b, (char)c);
+        if (c < 0x80) c_buf_addc(&b, (char)c);
         else add_code(&b, c);
     }
     *out_n = b.len;
@@ -386,11 +386,11 @@ static void parse_attrs(Document *d, const char **pp, const char *end, Attr **ou
             int dup = 0;
             for (int i = 0; i < n; i++) if (!strcmp(tmp[i].name, name)) dup = 1;
             if (!dup) {
-                Buf v = {0};
+                CBuf v = {0};
                 if (vs) decode_text(&v, vs, vl, 1);
                 tmp[n].name = name;
                 tmp[n].value = arena_strndup(&d->arena, v.data ? v.data : "", v.len);
-                buf_free(&v);
+                c_buf_free(&v);
                 n++;
             }
         }
@@ -409,18 +409,18 @@ static void collect(Document *d, Node *n) {
             const char *h = node_attr(c, "href");
             if (h && h[0]) {
                 char tmp[2048];
-                url_resolve(d->base_url, h, tmp, sizeof(tmp));
+                c_url_resolve(d->base_url, h, tmp, sizeof(tmp));
                 snprintf(d->base_url, sizeof(d->base_url), "%s", tmp);
             }
         } else if (c->tag == T_STYLE && d->ncss < 64) {
             const char *media = node_attr(c, "media");
             if (!media || !str_istr(media, "print")) {
-                Buf t = {0};
-                for (Node *k = c->first; k; k = k->next) if (k->type == N_TEXT) buf_add(&t, k->text, k->text_len);
+                CBuf t = {0};
+                for (Node *k = c->first; k; k = k->next) if (k->type == N_TEXT) c_buf_add(&t, k->text, k->text_len);
                 d->css[d->ncss].url = 0;
                 d->css[d->ncss].text = arena_strndup(&d->arena, t.data ? t.data : "", t.len);
                 d->ncss++;
-                buf_free(&t);
+                c_buf_free(&t);
             }
             continue;
         } else if (c->tag == T_LINK && d->ncss < 64) {
@@ -438,14 +438,14 @@ static void collect(Document *d, Node *n) {
                 int size = sizes ? atoi(sizes) : 0;
                 int score = svg ? 0 : png ? (size >= 32 && size <= 256 ? 5 : str_istr(rel, "apple") ? 4 : 3) : ico ? 2 : 1;
                 if (score > d->icon_score) {
-                    url_resolve(d->base_url, href, d->icon_url, sizeof(d->icon_url));
+                    c_url_resolve(d->base_url, href, d->icon_url, sizeof(d->icon_url));
                     d->icon_score = score;
                 }
             }
             if (rel && href && href[0] && str_istr(rel, "stylesheet") && !str_istr(rel, "alternate") &&
                 (!media || !str_istr(media, "print"))) {
                 char tmp[2048];
-                url_resolve(d->base_url, href, tmp, sizeof(tmp));
+                c_url_resolve(d->base_url, href, tmp, sizeof(tmp));
                 d->css[d->ncss].url = arena_strdup(&d->arena, tmp);
                 d->css[d->ncss].text = 0;
                 d->ncss++;
@@ -462,7 +462,7 @@ static void collect(Document *d, Node *n) {
                     snprintf(tmp, sizeof(tmp), "%s", u);
                     size_t L = strlen(tmp);
                     while (L && (tmp[L - 1] == '\'' || tmp[L - 1] == '"' || tmp[L - 1] == ' ')) tmp[--L] = 0;
-                    url_resolve(d->base_url, tmp, d->refresh_url, sizeof(d->refresh_url));
+                    c_url_resolve(d->base_url, tmp, d->refresh_url, sizeof(d->refresh_url));
                 }
             }
         }
@@ -608,15 +608,15 @@ Node *doc_find_id(Node *root, const char *id) {
     return 0;
 }
 
-static void text_rec(const Node *n, Buf *b) {
+static void text_rec(const Node *n, CBuf *b) {
     for (const Node *c = n->first; c; c = c->next) {
-        if (c->type == N_TEXT) buf_add(b, c->text, c->text_len);
+        if (c->type == N_TEXT) c_buf_add(b, c->text, c->text_len);
         else if (c->type == N_ELEMENT && c->tag != T_SCRIPT && c->tag != T_STYLE) text_rec(c, b);
     }
 }
 
 void node_text(const Node *n, char *out, int max) {
-    Buf b = {0};
+    CBuf b = {0};
     text_rec(n, &b);
     int o = 0, space = 0;
     for (size_t i = 0; i < b.len && o < max - 1; i++) {
@@ -627,7 +627,7 @@ void node_text(const Node *n, char *out, int max) {
         out[o++] = c;
     }
     out[o] = 0;
-    buf_free(&b);
+    c_buf_free(&b);
 }
 
 /* --- Changing the tree (for JavaScript, js.c) ----------------------------------------------- */
@@ -743,46 +743,46 @@ void html_parse_fragment(Document *d, Node *parent, Node *before, const char *ht
 /* the tree as HTML again (innerHTML / outerHTML) */
 static int raw_tag(const Node *n) { return n->tag == T_SCRIPT || n->tag == T_STYLE; }
 
-static void esc(Buf *b, const char *s, size_t n, int attr) {
+static void esc(CBuf *b, const char *s, size_t n, int attr) {
     for (size_t i = 0; i < n; i++) {
         char c = s[i];
-        if (c == '&') buf_adds(b, "&amp;");
-        else if (c == '<' && !attr) buf_adds(b, "&lt;");
-        else if (c == '>' && !attr) buf_adds(b, "&gt;");
-        else if (c == '"' && attr) buf_adds(b, "&quot;");
-        else if ((unsigned char)c == 0xC2 && i + 1 < n && (unsigned char)s[i + 1] == 0xA0) { buf_adds(b, "&nbsp;"); i++; }
-        else buf_addc(b, c);
+        if (c == '&') c_buf_adds(b, "&amp;");
+        else if (c == '<' && !attr) c_buf_adds(b, "&lt;");
+        else if (c == '>' && !attr) c_buf_adds(b, "&gt;");
+        else if (c == '"' && attr) c_buf_adds(b, "&quot;");
+        else if ((unsigned char)c == 0xC2 && i + 1 < n && (unsigned char)s[i + 1] == 0xA0) { c_buf_adds(b, "&nbsp;"); i++; }
+        else c_buf_addc(b, c);
     }
 }
 
-void html_serialize(const Node *n, Buf *b, int outer) {
+void html_serialize(const Node *n, CBuf *b, int outer) {
     if (n->type == N_TEXT) {
-        if (n->parent && n->parent->type == N_ELEMENT && raw_tag(n->parent)) buf_add(b, n->text, n->text_len);
+        if (n->parent && n->parent->type == N_ELEMENT && raw_tag(n->parent)) c_buf_add(b, n->text, n->text_len);
         else esc(b, n->text, n->text_len, 0);
         return;
     }
     if (n->type == N_COMMENT) {
-        if (outer) { buf_adds(b, "<!--"); buf_add(b, n->text, n->text_len); buf_adds(b, "-->"); }
+        if (outer) { c_buf_adds(b, "<!--"); c_buf_add(b, n->text, n->text_len); c_buf_adds(b, "-->"); }
         return;
     }
     if (n->type == N_ELEMENT && n->name[0] == '#') outer = 0;  /* a script's fragment: only its children */
     if (outer && n->type == N_ELEMENT) {
-        buf_addc(b, '<');
-        buf_adds(b, n->name);
+        c_buf_addc(b, '<');
+        c_buf_adds(b, n->name);
         for (int i = 0; i < n->nattrs; i++) {
-            buf_addc(b, ' ');
-            buf_adds(b, n->attrs[i].name);
-            buf_adds(b, "=\"");
+            c_buf_addc(b, ' ');
+            c_buf_adds(b, n->attrs[i].name);
+            c_buf_adds(b, "=\"");
             esc(b, n->attrs[i].value, strlen(n->attrs[i].value), 1);
-            buf_addc(b, '"');
+            c_buf_addc(b, '"');
         }
-        buf_addc(b, '>');
+        c_buf_addc(b, '>');
         if (is_void(n->tag)) return;
     }
     for (const Node *c = dom_first(n); c; c = dom_next(c)) html_serialize(c, b, 1);
     if (outer && n->type == N_ELEMENT) {
-        buf_adds(b, "</");
-        buf_adds(b, n->name);
-        buf_addc(b, '>');
+        c_buf_adds(b, "</");
+        c_buf_adds(b, n->name);
+        c_buf_addc(b, '>');
     }
 }

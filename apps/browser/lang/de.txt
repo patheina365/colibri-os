@@ -175,10 +175,6 @@ The file was not found
 = Die Datei wurde nicht gefunden
 This kind of address is not supported
 = Diese Art von Adresse geht hier nicht
-That is not a web address
-= Das ist keine Webadresse
-Unsupported address type: %s
-= Diese Art von Adresse geht hier nicht: %s
 Too many redirects
 = Zu viele Weiterleitungen
 The name %s does not exist (the DNS server said no, or did not answer 4 times)
@@ -207,94 +203,10 @@ The answer from %s is broken
 = Die Antwort von %s ist fehlerhaft
 The file is too big
 = Die Datei ist zu groß
-%s: %s (code %d)
-= %s: %s (Code %d)
 # why (errno_text in net.c)
-no network
-= kein Netzwerk
-refused
-= abgelehnt
-reset by the other side
-= von der Gegenseite abgebrochen
-no answer in time
-= keine Antwort in der Zeit
-not connected
-= nicht verbunden
-not found
-= nicht gefunden
-too many connections open
-= zu viele offene Verbindungen
-out of memory
-= kein Speicher mehr frei
-invalid
-= ungültig
 error
 = Fehler
 
 # --- Certificates and secure connections (tls.c)
-The site's certificate is expired or not valid yet (is the computer's clock right?)
-= Das Zertifikat der Seite ist abgelaufen oder noch nicht gültig (geht die Uhr des Computers richtig?)
-The site's certificate is not from a trusted authority
-= Das Zertifikat der Seite stammt nicht von einer vertrauenswürdigen Stelle
-The site's certificate is made out to a different name
-= Das Zertifikat der Seite ist auf einen anderen Namen ausgestellt
-The site's certificate could not be accepted
-= Das Zertifikat der Seite konnte nicht angenommen werden
-The site uses an encryption this browser does not support
-= Die Seite nutzt eine Verschlüsselung, die dieser Browser nicht kann
-TLS handshake failed: we sent alert %d (%s)
-= TLS-Handshake fehlgeschlagen: Wir haben Alarm %d gesendet (%s)
-TLS handshake failed: the server sent alert %d (%s)
-= TLS-Handshake fehlgeschlagen: Der Server hat Alarm %d gesendet (%s)
-%s (TLS error %d, %s)
-= %s (TLS-Fehler %d, %s)
-TLS failed: error %d (%s)
-= TLS fehlgeschlagen: Fehler %d (%s)
-The server closed the secure connection.
-= Der Server hat die sichere Verbindung beendet.
-The connection broke.
-= Die Verbindung ist abgebrochen.
-Sending took too long.
-= Das Senden hat zu lange gedauert.
-HTTPS is not available
-= HTTPS ist nicht verfügbar
 
 # --- The details under an error (for a photo of the screen)
-Failed while %s, after %.1f s (%.1f s in total).\n
-= Fehlgeschlagen beim Schritt „%s“, nach %.1f s (%.1f s insgesamt).\n
-looking up the name (DNS)
-= Name nachschlagen (DNS)
-connecting (TCP)
-= Verbinden (TCP)
-secure handshake (TLS)
-= Sicherer Handshake (TLS)
-sending the request
-= Anfrage senden
-waiting for the answer
-= Auf die Antwort warten
-receiving the page
-= Seite empfangen
-starting
-= Start
-Server: %s
-= Server: %s
-, port %d.\n
-= , Port %d.\n
-Network: %s%s
-= Netzwerk: %s%s
-no network card
-= keine Netzwerkkarte
-no cable / not connected
-= kein Kabel / nicht verbunden
-getting an address
-= Adresse wird geholt
-connected
-= verbunden
- over WiFi
-=  über WLAN
-, this PC %s
-= , dieser PC %s
- (%llu packets in, %llu out).\n
-=  (%llu Pakete herein, %llu hinaus).\n
-Colibri's clock: %04d-%02d-%02d %02d:%02d UTC.
-= Uhr von Colibri: %04d-%02d-%02d %02d:%02d UTC.

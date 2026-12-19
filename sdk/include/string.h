@@ -18,6 +18,7 @@ int strncasecmp(const char *, const char *, size_t);
 char *strchr(const char *, int);
 char *strrchr(const char *, int);
 char *strstr(const char *, const char *);
+char *strcasestr(const char *, const char *);   /* strstr without caring about capitals */
 char *strdup(const char *);
 char *strndup(const char *, size_t);
 char *strtok(char *, const char *);

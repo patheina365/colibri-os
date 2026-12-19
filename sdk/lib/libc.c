@@ -430,6 +430,11 @@ int strcasecmp(const char *a, const char *b) {
     while (*a && tolower(*a) == tolower(*b)) { a++; b++; }
     return tolower((unsigned char)*a) - tolower((unsigned char)*b);
 }
+char *strcasestr(const char *hay, const char *needle) {
+    size_t n = strlen(needle);
+    for (; *hay; hay++) if (!strncasecmp(hay, needle, n)) return (char *)hay;
+    return n ? 0 : (char *)hay;
+}
 int strncasecmp(const char *a, const char *b, size_t n) {
     for (; n; n--, a++, b++) {
         int x = tolower((unsigned char)*a), y = tolower((unsigned char)*b);

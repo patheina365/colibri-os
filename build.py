@@ -71,6 +71,10 @@ def build_sdk():
         o = os.path.join(folder, "crypto-" + f[:-2] + ".o")
         run(APP_FLAGS + ["-Wno-all", "-c", "-o", o, os.path.join(HERE, "crypto", f)])
         objects.append(o)
+    for i in range(1, 15):                              # BearSSL: TLS for HTTPS (sdk/lib/fetch.c, tls.c), hashes
+        o = os.path.join(folder, "crypto-bearssl-part%d.o" % i)
+        run(APP_FLAGS + ["-Wno-all", "-c", "-o", o, os.path.join(HERE, "crypto", "bearssl-part%d.c" % i)])
+        objects.append(o)
     return objects
 
 
@@ -366,11 +370,6 @@ def build_commands(sdk):
                "wifi": ["wlan"], "ip": ["ifconfig", "net"], "traceroute": ["tracert"], "nslookup": ["host"], "curl": ["wget"],
                "disks": ["disk"], "sensors": ["temp", "battery"], "hardware": ["lsdev"], "version": ["ver"], "date": ["time"],
                "settings": ["defaults"], "shutdown": ["poweroff", "reboot", "crash"], "language": ["lang"]}
-    crypto = []                                         # only for the SSH programs (bin/sshproto.h; Monocypher is in the SDK)
-    for f in ("sha256.c",):
-        o = os.path.join(obj_dir, f[:-2] + ".o")
-        run(APP_FLAGS + ["-Wno-all", "-c", "-o", o, os.path.join(HERE, "crypto", f)])
-        crypto.append(o)
     made = []
     for f in sorted(os.listdir(src)):
         if not f.endswith(".c") or f == "common.c":
@@ -379,11 +378,10 @@ def build_commands(sdk):
         o = os.path.join(obj_dir, name + ".o")
         prog = os.path.join(obj_dir, name)
         try:
-            ssh = '"sshproto.h"' in open(os.path.join(src, f), encoding="utf-8").read()
             run(APP_FLAGS + ["-I" + src, "-I" + os.path.join(HERE, "crypto"),
-                             "-I" + os.path.join(HERE, "apps", "browser", "bearssl", "inc"), "-c", "-o", o, os.path.join(src, f)])
+                             "-I" + os.path.join(HERE, "crypto", "bearssl", "inc"), "-c", "-o", o, os.path.join(src, f)])
             run([LLD, "-static", "-pie", "--no-dynamic-linker", "-z", "norelro", "-z", "noexecstack",
-                 "--gc-sections", "-e", "_start", "-o", prog, o, common] + (crypto if ssh else []) + sdk)
+                 "--gc-sections", "-e", "_start", "-o", prog, o, common] + sdk)
         except SystemExit as e:
             print("  Command    %-14s FAILED, left out (%s)" % (name, e))
             left_out.append(name)
@@ -639,7 +637,7 @@ def build_licenses():
                     found.append(text)
         return "\n\n".join(found)
 
-    parts = [("BearSSL (secure connections in the Browser, SSH)", read(HERE, "apps", "browser", "bearssl", "LICENSE.txt")),
+    parts = [("BearSSL (secure connections in the Browser, SSH)", read(HERE, "crypto", "bearssl", "LICENSE.txt")),
              ("Monocypher (SSH)", read(HERE, "crypto", "LICENCE.md")),
              ("uACPI (reading the battery of laptops)", read(HERE, "drivers", "acpi", "uacpi", "LICENSE"))]
     js = os.path.join(ext, "quickjs-ng", "quickjs-amalgam.c")

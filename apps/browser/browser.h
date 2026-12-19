@@ -14,6 +14,11 @@
 #include <stddef.h>
 #include <colibri.h>
 
+/* How the Browser introduces itself to sites (c_fetch_identity at the start) */
+#define NET_USER_AGENT "Mozilla/5.0 (Colibri OS; x86_64) ColibriBrowser/1.1"
+#define NET_ACCEPT "text/html,application/xhtml+xml,image/png,image/jpeg,image/gif,text/css,*/*;q=0.5"
+#define NET_LANGUAGE "de-DE,de;q=0.9,en;q=0.8"
+
 /* --- Small helpers (util.c) ---------------------------------------------- */
 typedef struct ArenaBlock ArenaBlock;
 typedef struct {
@@ -25,14 +30,6 @@ char *arena_strndup(Arena *a, const char *s, size_t n);
 char *arena_strdup(Arena *a, const char *s);
 void arena_free(Arena *a);
 
-typedef struct {                                  /* growable byte buffer */
-    char *data;
-    size_t len, cap;
-} Buf;
-void buf_add(Buf *b, const void *p, size_t n);
-void buf_addc(Buf *b, char c);
-void buf_adds(Buf *b, const char *s);
-void buf_free(Buf *b);
 
 int str_ieq(const char *a, const char *b);
 int str_ieqn(const char *a, const char *b, size_t n);   /* a starts with b (first n of b) */
@@ -40,19 +37,7 @@ const char *str_istr(const char *hay, const char *needle);
 void str_lower(char *s);
 char *str_trim(char *s);
 
-/* URLs */
-typedef struct {
-    char scheme[12];        /* http, https, file, about */
-    char host[256];
-    int port;
-    char path[2048];        /* path + query, starts with '/' (file: the full path) */
-    char fragment[256];
-} Url;
-int url_parse(const char *s, Url *u);            /* 0 = ok */
-void url_format(const Url *u, char *out, int max);
-/* resolve 'ref' against 'base' (a full URL) into out */
-void url_resolve(const char *base, const char *ref, char *out, int max);
-void url_encode_component(const char *s, Buf *out);
+/* Buffers and URLs: the SDK's CBuf / c_buf_* and CUrl / c_url_* (colibri.h) */
 
 /* --- DOM (html.c) ------------------------------------------------------------ */
 enum { N_DOCUMENT, N_ELEMENT, N_TEXT, N_COMMENT };   /* comments: kept for scripts, never shown */
@@ -157,7 +142,7 @@ void dom_set_attr(Document *d, Node *n, const char *name, const char *value);
 void dom_remove_attr(Node *n, const char *name);
 void dom_set_text(Document *d, Node *n, const char *s, size_t len);
 void html_parse_fragment(Document *d, Node *parent, Node *before, const char *html, size_t len);
-void html_serialize(const Node *n, Buf *b, int outer);
+void html_serialize(const Node *n, CBuf *b, int outer);
 
 /* --- Styles (css.c) -------------------------------------------------------- */
 enum { U_AUTO, U_PX, U_PCT, U_NONE, U_FR };

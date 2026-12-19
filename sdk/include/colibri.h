@@ -690,6 +690,71 @@ int c_ping_ex(unsigned ip, int timeout_ms, int ttl, CPingResult *r); /* only ttl
 const char *c_ip_text(unsigned ip);                                  /* "192.168.1.2" (shared buffer) */
 int c_window_glass_top(CWindow *win, int pixels);         /* panel: no glass in its top strip */
 
+/* --- A growing byte buffer (always ends with a NUL that is not counted) ------ */
+typedef struct { char *data; size_t len, cap; } CBuf;          /* start with CBuf b = {0}; */
+void c_buf_add(CBuf *b, const void *p, size_t n);
+void c_buf_addc(CBuf *b, char c);
+void c_buf_adds(CBuf *b, const char *s);
+void c_buf_free(CBuf *b);
+
+/* --- Web addresses (URLs) ----------------------------------------------------- */
+typedef struct {
+    char scheme[12];        /* http, https, file, about, data */
+    char host[256];
+    int port;               /* 80 / 443 when not given */
+    char path[2048];        /* path + query, starts with '/' (file: the full path) */
+    char fragment[256];     /* after '#' */
+} CUrl;
+int c_url_parse(const char *s, CUrl *u);                           /* 0 = ok */
+void c_url_format(const CUrl *u, char *out, int max);
+void c_url_resolve(const char *base, const char *ref, char *out, int max);   /* ref relative to base (a full URL) */
+void c_url_encode_component(const char *s, CBuf *out);             /* for ?a=...: "a b&c" -> "a+b%26c" */
+
+/* --- Downloads: HTTP and HTTPS (sdk/lib/fetch.c) --------------------------------
+   A fetch goes step by step, so your window stays usable while it loads:
+       CFetch *f = c_fetch_start("https://example.com/list.json");
+       ... each time round your event loop (c_event with a short wait): c_fetch_pump(f);
+       if (c_fetch_done(f)) { if (c_fetch_ok(f) && c_fetch_status(f) == 200) use c_fetch_body(f, &len); c_fetch_free(f); }
+   Redirects are followed, chunked and gzip answers unpacked, connections to the same
+   server used again. HTTPS checks the certificate for real against the roots in
+   /system/certs/roots.pem (no "continue anyway"). The answer is kept in memory (at most 48 MB).
+   c_fetch_error says what went wrong in plain words, c_fetch_detail the facts behind it. */
+typedef struct CFetch CFetch;
+CFetch *c_fetch_start(const char *url);                                         /* GET */
+CFetch *c_fetch_post(const char *url, const char *body, size_t len, const char *type);   /* type 0: a form */
+/* any method, extra headers ("Name: value\r\n..."), body may be 0; the answer's headers: c_fetch_headers */
+CFetch *c_fetch_request(const char *method, const char *url, const char *headers, const char *body, size_t len, const char *type);
+int c_fetch_pump(CFetch *f);                    /* does what can be done now; 1 = finished (ok or error) */
+int c_fetch_done(const CFetch *f);
+int c_fetch_ok(const CFetch *f);                /* finished without an error (look at the status too) */
+int c_fetch_status(const CFetch *f);            /* HTTP status: 200, 404 ... */
+const char *c_fetch_error(const CFetch *f);
+const char *c_fetch_detail(const CFetch *f);    /* step, server, time, network, clock */
+const char *c_fetch_url(const CFetch *f);       /* after redirects */
+const char *c_fetch_type(const CFetch *f);      /* Content-Type */
+const char *c_fetch_host(const CFetch *f);
+int c_fetch_connecting(const CFetch *f);        /* still looking up the name / connecting */
+char *c_fetch_body(CFetch *f, size_t *len);     /* stays the fetch's */
+char *c_fetch_take_body(CFetch *f, size_t *len);   /* yours (free it) */
+const char *c_fetch_headers(const CFetch *f);   /* only for c_fetch_request: "name: value\r\n..." (small letters) */
+void c_fetch_no_cookies(CFetch *f);             /* send and keep no cookies for this one */
+void c_fetch_free(CFetch *f);
+void c_fetch_close_idle(void);                  /* close the connections kept for later */
+/* how the program introduces itself (0 = keep): User-Agent, Accept, Accept-Language */
+void c_fetch_identity(const char *user_agent, const char *accept, const char *accept_language);
+/* cookies live while the program runs: for scripts (document.cookie) without the http-only ones */
+void c_fetch_cookies_for(const char *url, char *out, int max);
+void c_fetch_cookie_set(const char *url, const char *line);
+
+/* --- TLS on a connection of your own (c_tcp_connect), as c_fetch uses it ------ */
+typedef struct CTls CTls;
+CTls *c_tls_new(int sock, const char *host);   /* host: the name the certificate must be made out to */
+int c_tls_handshake(CTls *t);                   /* 1 = done, 0 = not yet (ask again), < 0 = failed */
+int c_tls_send(CTls *t, const void *buf, int len);   /* 0 = sent, < 0 = error */
+int c_tls_recv(CTls *t, void *buf, int max);    /* > 0 bytes, 0 = nothing yet, -1 = closed, < -1 = error */
+const char *c_tls_error(CTls *t);
+void c_tls_free(CTls *t);                       /* (the socket stays yours) */
+
 /* --- Drag and drop between programs ---------------------------------------
    Start it while the left button is down in your window (after the mouse
    moved a few points): the system then carries it above everything, under

@@ -1185,12 +1185,12 @@ static const char *var_lookup(CssVar *v, const char *name) {
     return 0;
 }
 
-static int substitute_vars(Spec *sp, const char *in, Buf *out, int depth) {
+static int substitute_vars(Spec *sp, const char *in, CBuf *out, int depth) {
     const char *p = in;
     while (*p) {
         const char *v = str_istr(p, "var(");
-        if (!v) { buf_adds(out, p); break; }
-        buf_add(out, p, v - p);
+        if (!v) { c_buf_adds(out, p); break; }
+        c_buf_add(out, p, v - p);
         const char *q = v + 4;
         while (isspace((unsigned char)*q)) q++;
         const char *ns = q;
@@ -1395,21 +1395,21 @@ static void shorthand_grid_template(Spec *sp, const char *v) {
     int inq = 0;
     for (const char *k = v; *k; k++) { if (*k == '"' || *k == '\'') inq = !inq; else if (*k == '/' && !inq) { sl = k; break; } }
     size_t rl = sl ? (size_t)(sl - v) : strlen(v);
-    Buf areas = {0}, rows = {0};
+    CBuf areas = {0}, rows = {0};
     for (size_t i = 0; i < rl; i++) {
         if (v[i] == '"' || v[i] == '\'') {
             char qch = v[i++];
-            buf_addc(&areas, '"');
-            while (i < rl && v[i] != qch) buf_addc(&areas, v[i++]);
-            buf_adds(&areas, "\" ");
-        } else buf_addc(&rows, v[i]);
+            c_buf_addc(&areas, '"');
+            while (i < rl && v[i] != qch) c_buf_addc(&areas, v[i++]);
+            c_buf_adds(&areas, "\" ");
+        } else c_buf_addc(&rows, v[i]);
     }
-    buf_addc(&areas, 0); buf_addc(&rows, 0);
+    c_buf_addc(&areas, 0); c_buf_addc(&rows, 0);
     if (areas.len > 1) set_long(sp, P_GRID_AREAS, arena_strdup(sp->arena, areas.data));
     char *rt = str_trim(rows.data);
     if (*rt) set_long(sp, P_GRID_ROWS, arena_strdup(sp->arena, rt));
     if (sl) set_long(sp, P_GRID_COLUMNS, arena_strdup(sp->arena, str_trim((char *)arena_strdup(sp->arena, sl + 1))));
-    buf_free(&areas); buf_free(&rows);
+    c_buf_free(&areas); c_buf_free(&rows);
 }
 
 static void apply_shorthand(Spec *sp, int p, const char *v) {
@@ -1476,10 +1476,10 @@ static void apply_decl(Spec *sp, const Decl *d) {
     const char *v = d->value;
     if (d->prop < 0) return;
     if (str_istr(v, "var(")) {
-        Buf b = {0};
-        if (!substitute_vars(sp, v, &b, 0)) { buf_free(&b); return; }    /* unknown variable: ignored */
+        CBuf b = {0};
+        if (!substitute_vars(sp, v, &b, 0)) { c_buf_free(&b); return; }    /* unknown variable: ignored */
         v = arena_strndup(sp->arena, b.data ? b.data : "", b.len);
-        buf_free(&b);
+        c_buf_free(&b);
     }
     if (d->prop >= P_LONGHANDS) apply_shorthand(sp, d->prop, v);
     else sp->val[d->prop] = v;

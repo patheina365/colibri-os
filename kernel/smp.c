@@ -24,9 +24,12 @@ Cpu cpus[MAX_CPUS];
    lock, whoever leaves gives it back. Simple, and every part of the kernel
    that was written for one core stays correct. While a core waits for the lock
    it still answers "forget old page tables" -- otherwise two cores could wait
-   for each other forever. */
+   for each other forever.
+   Fair, like a ticket counter: whoever comes takes the next number and waits until it is called. A plain
+   "grab it when free" lock let busy cores snatch it again and again while one core (the screen's) waited
+   over 100 ms -- the PC stood still for a moment when a driver was busy. */
 volatile int smp_lock_on;              /* 1 once the other cores run */
-static volatile int bkl;
+static volatile u32 bkl_next, bkl_serving;     /* the next number to take, the number called now */
 static volatile int smp_frozen;        /* the crash screen: everyone else stands still */
 
 void smp_cpu_setup(Cpu *c) {
@@ -55,8 +58,10 @@ __attribute__((noinline)) void bkl_take(void) {
     u64 t0, t1;
     if (c->holds) return;
     t0 = rdtsc();
-    while (__atomic_exchange_n(&bkl, 1, __ATOMIC_ACQUIRE))
-        while (__atomic_load_n(&bkl, __ATOMIC_RELAXED)) { smp_poll(c); __asm__ volatile("pause"); }
+    {
+        u32 mine = __atomic_fetch_add(&bkl_next, 1, __ATOMIC_RELAXED);
+        while (__atomic_load_n(&bkl_serving, __ATOMIC_ACQUIRE) != mine) { smp_poll(c); __asm__ volatile("pause"); }
+    }
     c->holds = 1;
     t1 = rdtsc();
     bkl_since[c->id] = t1;
@@ -71,7 +76,7 @@ void bkl_drop(void) {
     held = rdtsc() - bkl_since[c->id];
     if (held > bkl_held_max) { bkl_held_max = held; bkl_held_where = bkl_from[c->id]; }
     c->holds = 0;
-    __atomic_store_n(&bkl, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&bkl_serving, bkl_serving + 1, __ATOMIC_RELEASE);   /* (only the holder writes it) */
 }
 
 /* (with the lock) the numbers since the last call, in microseconds; then from 0 again */

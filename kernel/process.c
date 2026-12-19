@@ -765,7 +765,13 @@ ModuleRun **thread_guard(void) {
 struct Thread *worker_start(const char *name, void (*fn)(void)) {
     u64 f = irq_save();
     Thread *t = kthread_start(name, fn);
-    if (t) t->pin = smp_online;                 /* the last core (pin = core + 1); with one core it takes turns there */
+    if (t) {                                    /* each driver its own core, from the last one down (pin = core + 1), never
+                                                   core 0 (the screen) while there are others: a busy driver (Nvidia starting
+                                                   its card) must not stop another (the WiFi: the network) */
+        static int given;
+        t->pin = smp_online > 1 ? smp_online - given % (smp_online - 1) : 0;   /* (before the other cores wake: any) */
+        given++;
+    }
     irq_restore(f);
     return t;
 }

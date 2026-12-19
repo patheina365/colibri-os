@@ -1,6 +1,6 @@
-/* BearSSL (MIT licence, see bearssl/LICENSE.txt), part 2 of 14.
-   build.py only compiles .c files at the top of the app folder, and some BearSSL
-   files share private names, so they are spread over a few such files. */
+/* BearSSL (MIT licence, see crypto/bearssl/LICENSE.txt), part 2 of 14.
+   build.py (build_sdk) compiles these into the SDK; some BearSSL
+   files share private names, so they are spread over a few files. */
 #include "bearssl/hash/ghash_pwr8.c"
 #include "bearssl/hash/sha1.c"
 #include "bearssl/hash/sha2big.c"

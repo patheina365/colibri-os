@@ -1,4 +1,8 @@
-/* Host test for net.c + tls.c: nettest URL [out-file]. The Colibri network calls on BSD sockets. */
+/* Host test for the SDK's downloads (sdk/lib/fetch.c + tls.c): nettest URL... (SAVE=file keeps the last body).
+   The Colibri network calls on BSD sockets; needs the internet. Build from the top folder:
+     clang -O1 -g -w -DHOST_TEST -I<inc with colibri.h + abi.h> -o /tmp/nettest apps/browser/hosttest/nettest.c \
+           sdk/lib/fetch.c sdk/lib/tls.c sdk/lib/url.c sdk/lib/pack.c <stubs: c_tr, c_ip_text> crypto/bearssl-part*.c
+     COLIBRI_ROOTS=system/certs/roots.pem /tmp/nettest https://example.com/ https://expired.badssl.com/ */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +14,6 @@
 #include <arpa/inet.h>
 #include <time.h>
 #include "../browser.h"
-#include "../net.h"
 
 uint64_t c_millis(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000ull + t.tv_nsec / 1000000; }
 int c_dns_lookup(const char *name, unsigned *ip, int timeout_ms) {
@@ -43,14 +46,14 @@ void c_tcp_close(int h) { close(h); }
 int main(int argc, char **argv) {
     for (int a = 1; a < argc; a++) {
         uint64_t t0 = c_millis();
-        Fetch *f = fetch_start(argv[a]);
-        while (!fetch_pump(f)) usleep(2000);
+        CFetch *f = c_fetch_start(argv[a]);
+        while (!c_fetch_pump(f)) usleep(2000);
         size_t n;
-        const char *body = fetch_body(f, &n);
+        const char *body = c_fetch_body(f, &n);
         if (getenv("SAVE") && body) { FILE *o = fopen(getenv("SAVE"), "wb"); if (o) { fwrite(body, 1, n, o); fclose(o); } }
-        printf("%-50s %s status=%d len=%zu type=%s %llums %s\n", argv[a], fetch_ok(f) ? "OK " : "ERR", fetch_status(f), n,
-               fetch_type(f), (unsigned long long)(c_millis() - t0), fetch_ok(f) ? fetch_url(f) : fetch_error(f));
-        fetch_free(f);
+        printf("%-50s %s status=%d len=%zu type=%s %llums %s\n", argv[a], c_fetch_ok(f) ? "OK " : "ERR", c_fetch_status(f), n,
+               c_fetch_type(f), (unsigned long long)(c_millis() - t0), c_fetch_ok(f) ? c_fetch_url(f) : c_fetch_error(f));
+        c_fetch_free(f);
     }
     return 0;
 }

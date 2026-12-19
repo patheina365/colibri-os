@@ -1,28 +1,38 @@
-/* Browser -- HTTP/1.1 client.
+/* Colibri SDK -- downloads: an HTTP/1.1 client with HTTPS (tls.c).
 
-   A Fetch goes step by step (fetch_pump), so the window stays usable while
-   pages and pictures load: name lookup, connect, (TLS handshake), send the
-   request, read the answer. Redirects are followed, chunked answers joined
-   and gzip/deflate unpacked. Connections are kept open and used again for
-   the next file from the same server (much faster with HTTPS).
+   A fetch goes step by step (c_fetch_pump), so the window stays usable while
+   files load: name lookup, connect, (TLS handshake), send the request, read
+   the answer. Redirects are followed, chunked answers joined and gzip/deflate
+   unpacked. Connections are kept open and used again for the next file from
+   the same server (much faster with HTTPS). Cookies live while the program runs.
 
    Name lookup and connect wait a moment inside the system (it has no "try
-   again later" for those), everything else never blocks. */
+   again later" for those), everything else never blocks.
+   (It came from the Browser's net.c; the Browser uses it unchanged.) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
-#include "browser.h"
-#include "net.h"
 #include <time.h>
+#include "colibri.h"
 
 #define MAX_BODY (48 * 1024 * 1024)
 #define IDLE_TIMEOUT 25000
 
+/* --- How the program introduces itself ------------------------------------------ */
+static char id_agent[160] = "Colibri/1.0 (Colibri OS; x86_64)", id_accept[160] = "*/*", id_language[96];
+
+void c_fetch_identity(const char *user_agent, const char *accept, const char *accept_language) {
+    if (user_agent) snprintf(id_agent, sizeof(id_agent), "%s", user_agent);
+    if (accept) snprintf(id_accept, sizeof(id_accept), "%s", accept);
+    if (accept_language) snprintf(id_language, sizeof(id_language), "%s", accept_language);
+}
+
 /* --- Connections (plain or TLS) ---------------------------------------------- */
 typedef struct Conn {
     int sock;
-    Tls *tls;
+    CTls *tls;
     char key[300];                  /* "https://host:port" */
     int busy;
     uint64_t idle_since;
@@ -33,7 +43,7 @@ static Conn *pool[POOL];
 
 static void conn_close(Conn *c) {
     if (!c) return;
-    if (c->tls) tls_free(c->tls);
+    if (c->tls) c_tls_free(c->tls);
     if (c->sock >= 0) c_tcp_close(c->sock);
     free(c);
 }
@@ -65,17 +75,24 @@ static void pool_put(Conn *c) {
     pool[o] = c;
 }
 
-void net_close_idle(void) {
+void c_fetch_close_idle(void) {
     for (int i = 0; i < POOL; i++) if (pool[i]) { conn_close(pool[i]); pool[i] = 0; }
 }
 
 /* >0 bytes, 0 nothing yet, -1 closed, <-1 error */
 static int conn_recv(Conn *c, void *buf, int max) {
-    if (c->tls) return tls_recv(c->tls, buf, max);
+    if (c->tls) return c_tls_recv(c->tls, buf, max);
     return c_tcp_recv(c->sock, buf, max, 0);
 }
 
-/* --- Cookies (only while the browser runs) ---------------------------------------- */
+static char *trim(char *s) {
+    while (isspace((unsigned char)*s)) s++;
+    size_t n = strlen(s);
+    while (n && isspace((unsigned char)s[n - 1])) s[--n] = 0;
+    return s;
+}
+
+/* --- Cookies (only while the program runs) ---------------------------------------- */
 typedef struct Cookie {
     char *domain;                   /* host, or ".example.com" for subdomains too */
     char *path;
@@ -90,13 +107,13 @@ static int ncookies;
 static int domain_match(const char *host, const char *dom) {
     if (dom[0] == '.') {
         size_t hl = strlen(host), dl = strlen(dom + 1);
-        if (str_ieq(host, dom + 1)) return 1;
-        return hl > dl && str_ieq(host + hl - dl, dom + 1) && host[hl - dl - 1] == '.';
+        if (!strcasecmp(host, dom + 1)) return 1;
+        return hl > dl && !strcasecmp(host + hl - dl, dom + 1) && host[hl - dl - 1] == '.';
     }
-    return str_ieq(host, dom);
+    return !strcasecmp(host, dom);
 }
 
-static void cookie_set2(const Url *u, const char *line, int from_script) {
+static void cookie_set2(const CUrl *u, const char *line, int from_script) {
     /* name=value; Domain=...; Path=...; Secure; Max-Age=0 */
     char buf[4096];
     snprintf(buf, sizeof(buf), "%s", line);
@@ -105,7 +122,7 @@ static void cookie_set2(const Url *u, const char *line, int from_script) {
     char *eq = strchr(buf, '=');
     if (!eq) return;
     *eq = 0;
-    char *name = str_trim(buf), *value = str_trim(eq + 1);
+    char *name = trim(buf), *value = trim(eq + 1);
     if (!name[0]) return;
     char domain[256], path[512] = "/";
     snprintf(domain, sizeof(domain), "%s", u->host);
@@ -113,24 +130,24 @@ static void cookie_set2(const Url *u, const char *line, int from_script) {
     while (semi && *semi) {
         char *next = strchr(semi, ';');
         if (next) *next++ = 0;
-        char *a = str_trim(semi);
-        if (str_ieqn(a, "domain=", 7)) {
+        char *a = trim(semi);
+        if (!strncasecmp(a, "domain=", 7)) {
             const char *d = a + 7;
             if (*d == '.') d++;
             /* only the server's own domain or a parent of it (not a top-level like ".com") */
             char dd[260];
             snprintf(dd, sizeof(dd), ".%s", d);
             if (d[0] && strchr(d, '.') && domain_match(u->host, dd)) snprintf(domain, sizeof(domain), "%s", dd);
-        } else if (str_ieqn(a, "path=", 5) && a[5] == '/') snprintf(path, sizeof(path), "%s", a + 5);
-        else if (str_ieq(a, "secure")) secure = 1;
-        else if (str_ieq(a, "httponly")) http_only = 1;
-        else if (str_ieqn(a, "max-age=", 8) && atol(a + 8) <= 0) remove = 1;
+        } else if (!strncasecmp(a, "path=", 5) && a[5] == '/') snprintf(path, sizeof(path), "%s", a + 5);
+        else if (!strcasecmp(a, "secure")) secure = 1;
+        else if (!strcasecmp(a, "httponly")) http_only = 1;
+        else if (!strncasecmp(a, "max-age=", 8) && atol(a + 8) <= 0) remove = 1;
         semi = next;
     }
     Cookie **pp = &cookies;
     while (*pp) {
         Cookie *c = *pp;
-        if (!strcmp(c->name, name) && str_ieq(c->domain, domain) && !strcmp(c->path, path)) {
+        if (!strcmp(c->name, name) && !strcasecmp(c->domain, domain) && !strcmp(c->path, path)) {
             if (from_script && c->http_only) return;       /* a script cannot replace those */
             *pp = c->next;
             free(c->domain); free(c->path); free(c->name); free(c->value); free(c);
@@ -153,13 +170,13 @@ static void cookie_set2(const Url *u, const char *line, int from_script) {
     ncookies++;
 }
 
-static void cookie_set(const Url *u, const char *line) { cookie_set2(u, line, 0); }
+static void cookie_set(const CUrl *u, const char *line) { cookie_set2(u, line, 0); }
 
 /* document.cookie: the cookies for url without the http-only ones ("a=1; b=2") */
-void net_cookies_for_script(const char *url, char *out, int max) {
-    Url u;
+void c_fetch_cookies_for(const char *url, char *out, int max) {
+    CUrl u;
     out[0] = 0;
-    if (url_parse(url, &u)) return;
+    if (c_url_parse(url, &u)) return;
     int o = 0;
     for (Cookie *c = cookies; c; c = c->next) {
         if (c->http_only || !domain_match(u.host, c->domain)) continue;
@@ -171,37 +188,37 @@ void net_cookies_for_script(const char *url, char *out, int max) {
     }
 }
 
-void net_cookie_from_script(const char *url, const char *line) {
-    Url u;
-    if (!url_parse(url, &u) && u.host[0]) cookie_set2(&u, line, 1);
+void c_fetch_cookie_set(const char *url, const char *line) {
+    CUrl u;
+    if (!c_url_parse(url, &u) && u.host[0]) cookie_set2(&u, line, 1);
 }
 
-static void cookie_header(const Url *u, Buf *out) {
+static void cookie_header(const CUrl *u, CBuf *out) {
     int first = 1;
     for (Cookie *c = cookies; c; c = c->next) {
         if (!domain_match(u->host, c->domain)) continue;
         if (strncmp(u->path, c->path, strlen(c->path))) continue;
         if (c->secure && strcmp(u->scheme, "https")) continue;
-        buf_adds(out, first ? "Cookie: " : "; ");
-        buf_adds(out, c->name);
-        buf_addc(out, '=');
-        buf_adds(out, c->value);
+        c_buf_adds(out, first ? "Cookie: " : "; ");
+        c_buf_adds(out, c->name);
+        c_buf_addc(out, '=');
+        c_buf_adds(out, c->value);
         first = 0;
     }
-    if (!first) buf_adds(out, "\r\n");
+    if (!first) c_buf_adds(out, "\r\n");
 }
 
-/* --- Fetch ------------------------------------------------------------------ */
+/* --- CFetch ------------------------------------------------------------------ */
 enum { F_START, F_DNS, F_CONNECT, F_HANDSHAKE, F_SEND, F_HEAD, F_BODY, F_DONE, F_ERROR };
 
-struct Fetch {
+struct CFetch {
     int state;
     char url[2048];
-    Url u;
+    CUrl u;
     unsigned ip;
     Conn *conn;
     int reused;                     /* the connection was from the pool (may be stale: retry once) */
-    Buf in;                         /* bytes not handled yet */
+    CBuf in;                         /* bytes not handled yet */
     uint64_t last_activity;
     int redirects;
     /* the answer */
@@ -209,7 +226,7 @@ struct Fetch {
     long content_length;
     int chunked, gzip, deflate, close_after;
     long chunk_left;                /* chunked: bytes left in this chunk; -1 = read size line; -2 = CRLF after data */
-    Buf body;
+    CBuf body;
     char content_type[128];
     char location[2048];
     char error[256];
@@ -224,7 +241,7 @@ struct Fetch {
     /* scripts (fetch / XMLHttpRequest): another method, more headers, all answer headers */
     char method[16];
     char *extra_headers;            /* "Name: value\r\n..." */
-    Buf resp_headers;               /* "name: value\r\n..." of the last answer */
+    CBuf resp_headers;               /* "name: value\r\n..." of the last answer */
     int no_cookies;                 /* a script asking another site: no cookies either way */
 };
 
@@ -257,7 +274,7 @@ static const char *errno_text(int e) {
 }
 
 /* the facts behind an error, so a photo of the error page tells what went wrong */
-static void make_detail(Fetch *f) {
+static void make_detail(CFetch *f) {
     char *d = f->detail;
     int max = sizeof(f->detail), n = 0;
     uint64_t now = c_millis();
@@ -285,26 +302,26 @@ static void make_detail(Fetch *f) {
     if (tm) n += snprintf(d + n, max - n, c_tr("Colibri's clock: %04d-%02d-%02d %02d:%02d UTC."), tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min);
 }
 
-static void fail(Fetch *f, const char *fmt, const char *arg) {      /* fmt: for the error page, translated (c_tr) */
+static void fail(CFetch *f, const char *fmt, const char *arg) {      /* fmt: for the error page, translated (c_tr) */
     snprintf(f->error, sizeof(f->error), fmt, arg ? arg : "");
     make_detail(f);
     f->state = F_ERROR;
     if (f->conn) { conn_close(f->conn); f->conn = 0; }
 }
 
-static void fail_code(Fetch *f, const char *what, int code) {      /* what: translated already */
+static void fail_code(CFetch *f, const char *what, int code) {      /* what: translated already */
     char msg[200];
     snprintf(msg, sizeof(msg), c_tr("%s: %s (code %d)"), what, c_tr(errno_text(code)), code);
     fail(f, "%s", msg);
 }
 
-static void conn_key(const Url *u, char *out, int max) {
+static void conn_key(const CUrl *u, char *out, int max) {
     snprintf(out, max, "%s://%s:%d", u->scheme, u->host, u->port);
 }
 
-static int begin(Fetch *f, const char *url) {
+static int begin(CFetch *f, const char *url) {
     snprintf(f->url, sizeof(f->url), "%s", url);
-    if (url_parse(url, &f->u) || !f->u.host[0]) { fail(f, c_tr("That is not a web address"), 0); return -1; }
+    if (c_url_parse(url, &f->u) || !f->u.host[0]) { fail(f, c_tr("That is not a web address"), 0); return -1; }
     if (strcmp(f->u.scheme, "http") && strcmp(f->u.scheme, "https")) { fail(f, c_tr("Unsupported address type: %s"), f->u.scheme); return -1; }
     f->status = 0;
     f->content_length = -1;
@@ -322,15 +339,15 @@ static int begin(Fetch *f, const char *url) {
     return 0;
 }
 
-Fetch *fetch_start(const char *url) {
-    Fetch *f = calloc(1, sizeof(Fetch));
+CFetch *c_fetch_start(const char *url) {
+    CFetch *f = calloc(1, sizeof(CFetch));
     if (!f) return 0;
     begin(f, url);
     return f;
 }
 
-Fetch *fetch_post(const char *url, const char *body, size_t len, const char *type) {
-    Fetch *f = calloc(1, sizeof(Fetch));
+CFetch *c_fetch_post(const char *url, const char *body, size_t len, const char *type) {
+    CFetch *f = calloc(1, sizeof(CFetch));
     if (!f) return 0;
     f->post = malloc(len + 1);
     if (f->post) { memcpy(f->post, body, len); f->post_len = len; }
@@ -340,8 +357,8 @@ Fetch *fetch_post(const char *url, const char *body, size_t len, const char *typ
 }
 
 /* any method with extra headers (scripts); body may be 0 */
-Fetch *fetch_request(const char *method, const char *url, const char *headers, const char *body, size_t len, const char *type) {
-    Fetch *f = calloc(1, sizeof(Fetch));
+CFetch *c_fetch_request(const char *method, const char *url, const char *headers, const char *body, size_t len, const char *type) {
+    CFetch *f = calloc(1, sizeof(CFetch));
     if (!f) return 0;
     snprintf(f->method, sizeof(f->method), "%s", method && method[0] ? method : "GET");
     for (char *m = f->method; *m; m++) if (*m >= 'a' && *m <= 'z') *m -= 32;
@@ -355,74 +372,77 @@ Fetch *fetch_request(const char *method, const char *url, const char *headers, c
     return f;
 }
 
-void fetch_no_cookies(Fetch *f) { if (f) f->no_cookies = 1; }
+void c_fetch_no_cookies(CFetch *f) { if (f) f->no_cookies = 1; }
 
-const char *fetch_headers(const Fetch *f) { return f->resp_headers.data ? f->resp_headers.data : ""; }
+const char *c_fetch_headers(const CFetch *f) { return f->resp_headers.data ? f->resp_headers.data : ""; }
 
-void fetch_free(Fetch *f) {
+void c_fetch_free(CFetch *f) {
     if (!f) return;
     if (f->conn) conn_close(f->conn);
-    buf_free(&f->in);
-    buf_free(&f->body);
-    buf_free(&f->resp_headers);
+    c_buf_free(&f->in);
+    c_buf_free(&f->body);
+    c_buf_free(&f->resp_headers);
     free(f->post);
     free(f->extra_headers);
     free(f);
 }
 
 /* path with spaces and non-ASCII bytes escaped */
-static void add_path(Buf *b, const char *p) {
+static void add_path(CBuf *b, const char *p) {
     static const char hex[] = "0123456789ABCDEF";
     for (; *p; p++) {
         unsigned char ch = (unsigned char)*p;
         if (ch <= 32 || ch >= 127 || ch == '"' || ch == '<' || ch == '>' || ch == '`' || ch == '{' || ch == '}' || ch == '|' || ch == '\\' || ch == '^') {
-            buf_addc(b, '%'); buf_addc(b, hex[ch >> 4]); buf_addc(b, hex[ch & 15]);
-        } else buf_addc(b, (char)ch);
+            c_buf_addc(b, '%'); c_buf_addc(b, hex[ch >> 4]); c_buf_addc(b, hex[ch & 15]);
+        } else c_buf_addc(b, (char)ch);
     }
 }
 
-static int send_request(Fetch *f) {
-    Buf r = {0};
-    if (f->method[0]) { buf_adds(&r, f->method); buf_addc(&r, ' '); }
-    else buf_adds(&r, f->post ? "POST " : "GET ");
+static int send_request(CFetch *f) {
+    CBuf r = {0};
+    if (f->method[0]) { c_buf_adds(&r, f->method); c_buf_addc(&r, ' '); }
+    else c_buf_adds(&r, f->post ? "POST " : "GET ");
     add_path(&r, f->u.path[0] ? f->u.path : "/");
-    buf_adds(&r, " HTTP/1.1\r\nHost: ");
-    buf_adds(&r, f->u.host);
+    c_buf_adds(&r, " HTTP/1.1\r\nHost: ");
+    c_buf_adds(&r, f->u.host);
     if (!((!strcmp(f->u.scheme, "http") && f->u.port == 80) || (!strcmp(f->u.scheme, "https") && f->u.port == 443))) {
         char p[16];
         snprintf(p, sizeof(p), ":%d", f->u.port);
-        buf_adds(&r, p);
+        c_buf_adds(&r, p);
     }
-    buf_adds(&r, "\r\nUser-Agent: " NET_USER_AGENT "\r\n"
-                 "Accept: text/html,application/xhtml+xml,image/png,image/jpeg,image/gif,text/css,*/*;q=0.5\r\n"
-                 "Accept-Language: de-DE,de;q=0.9,en;q=0.8\r\n"
-                 "Accept-Encoding: gzip, deflate\r\n"
-                 "Connection: keep-alive\r\n");
+    c_buf_adds(&r, "\r\nUser-Agent: ");
+    c_buf_adds(&r, id_agent);
+    c_buf_adds(&r, "\r\nAccept: ");
+    c_buf_adds(&r, id_accept);
+    c_buf_adds(&r, "\r\n");
+    if (id_language[0]) { c_buf_adds(&r, "Accept-Language: "); c_buf_adds(&r, id_language); c_buf_adds(&r, "\r\n"); }
+    c_buf_adds(&r, "Accept-Encoding: gzip, deflate\r\n"
+                   "Connection: keep-alive\r\n");
     if (!f->no_cookies) cookie_header(&f->u, &r);
-    if (f->extra_headers) buf_adds(&r, f->extra_headers);
+    if (f->extra_headers) c_buf_adds(&r, f->extra_headers);
     if (f->post) {
         char h[160];
         if (f->post_type[0]) snprintf(h, sizeof(h), "Content-Type: %s\r\nContent-Length: %zu\r\n", f->post_type, f->post_len);
         else snprintf(h, sizeof(h), "Content-Length: %zu\r\n", f->post_len);
-        buf_adds(&r, h);
+        c_buf_adds(&r, h);
     }
-    buf_adds(&r, "\r\n");
-    if (f->post && f->post_len) buf_add(&r, f->post, f->post_len);
-    int e = f->conn->tls ? tls_send(f->conn->tls, r.data, (int)r.len) : c_tcp_send(f->conn->sock, r.data, (int)r.len);
-    buf_free(&r);
+    c_buf_adds(&r, "\r\n");
+    if (f->post && f->post_len) c_buf_add(&r, f->post, f->post_len);
+    int e = f->conn->tls ? c_tls_send(f->conn->tls, r.data, (int)r.len) : c_tcp_send(f->conn->sock, r.data, (int)r.len);
+    c_buf_free(&r);
     return e;
 }
 
 static const char *hdr_value(const char *line, const char *name) {
     size_t n = strlen(name);
-    if (!str_ieqn(line, name, n) || line[n] != ':') return 0;
+    if (!!strncasecmp(line, name, n) || line[n] != ':') return 0;
     line += n + 1;
     while (*line == ' ' || *line == '\t') line++;
     return line;
 }
 
 /* parse the status line and headers in f->in[0..end) */
-static int parse_head(Fetch *f, size_t end) {
+static int parse_head(CFetch *f, size_t end) {
     char *h = malloc(end + 1);
     if (!h) return -1;
     memcpy(h, f->in.data, end);
@@ -446,23 +466,23 @@ static int parse_head(Fetch *f, size_t end) {
             /* kept for the script, the name in small letters like browsers give it */
             const char *colon = strchr(line, ':');
             if (colon) {
-                for (const char *k = line; k < colon; k++) buf_addc(&f->resp_headers, (char)tolower((unsigned char)*k));
-                buf_adds(&f->resp_headers, colon);
-                buf_adds(&f->resp_headers, "\r\n");
+                for (const char *k = line; k < colon; k++) c_buf_addc(&f->resp_headers, (char)tolower((unsigned char)*k));
+                c_buf_adds(&f->resp_headers, colon);
+                c_buf_adds(&f->resp_headers, "\r\n");
             }
         }
         if ((v = hdr_value(line, "Content-Length"))) f->content_length = atol(v);
-        else if ((v = hdr_value(line, "Transfer-Encoding"))) { if (str_istr(v, "chunked")) f->chunked = 1; }
+        else if ((v = hdr_value(line, "Transfer-Encoding"))) { if (strcasestr(v, "chunked")) f->chunked = 1; }
         else if ((v = hdr_value(line, "Content-Encoding"))) {
-            if (str_istr(v, "gzip")) f->gzip = 1;
-            else if (str_istr(v, "deflate")) f->deflate = 1;
+            if (strcasestr(v, "gzip")) f->gzip = 1;
+            else if (strcasestr(v, "deflate")) f->deflate = 1;
         } else if ((v = hdr_value(line, "Content-Type"))) snprintf(f->content_type, sizeof(f->content_type), "%s", v);
         else if ((v = hdr_value(line, "Location"))) snprintf(f->location, sizeof(f->location), "%s", v);
-        else if ((v = hdr_value(line, "Connection"))) { if (str_istr(v, "close")) f->close_after = 1; }
+        else if ((v = hdr_value(line, "Connection"))) { if (strcasestr(v, "close")) f->close_after = 1; }
         else if ((v = hdr_value(line, "Set-Cookie"))) { if (!f->no_cookies) cookie_set(&f->u, v); }
     }
     free(h);
-    if (f->method[0]) { buf_addc(&f->resp_headers, 0); f->resp_headers.len--; }
+    if (f->method[0]) { c_buf_addc(&f->resp_headers, 0); f->resp_headers.len--; }
     if (f->chunked) f->content_length = -1;
     /* answers without a body */
     if (f->status == 204 || f->status == 304 || (f->status >= 100 && f->status < 200)) f->content_length = 0;
@@ -470,11 +490,11 @@ static int parse_head(Fetch *f, size_t end) {
 }
 
 /* move the received body bytes from f->in into f->body; returns 1 when the body is complete */
-static int take_body(Fetch *f) {
+static int take_body(CFetch *f) {
     if (!f->chunked) {
         if (f->in.len) {
             if (f->body.len + f->in.len > MAX_BODY) return -1;
-            buf_add(&f->body, f->in.data, f->in.len);
+            c_buf_add(&f->body, f->in.data, f->in.len);
             f->in.len = 0;
         }
         return f->content_length >= 0 && (long)f->body.len >= f->content_length;
@@ -499,7 +519,7 @@ static int take_body(Fetch *f) {
             if (!have) break;
             size_t take = have < (size_t)f->chunk_left ? have : (size_t)f->chunk_left;
             if (f->body.len + take > MAX_BODY) return -1;
-            buf_add(&f->body, f->in.data + pos, take);
+            c_buf_add(&f->body, f->in.data + pos, take);
             pos += take;
             f->chunk_left -= (long)take;
             if (!f->chunk_left) f->chunk_left = -2;
@@ -512,17 +532,17 @@ static int take_body(Fetch *f) {
     return complete;
 }
 
-static void finish(Fetch *f, int conn_reusable) {
+static void finish(CFetch *f, int conn_reusable) {
     /* redirect? */
     if (f->status >= 300 && f->status < 400 && f->status != 304 && f->location[0]) {
         if (conn_reusable && !f->close_after) pool_put(f->conn); else conn_close(f->conn);
         f->conn = 0;
         if (++f->redirects > 10) { fail(f, c_tr("Too many redirects"), 0); return; }
         char next[2048];
-        url_resolve(f->url, f->location, next, sizeof(next));
+        c_url_resolve(f->url, f->location, next, sizeof(next));
         if (f->method[0]) {                              /* a script's request sent to another site: no cookies there */
-            Url nu;
-            if (url_parse(next, &nu) || strcmp(nu.host, f->u.host) || strcmp(nu.scheme, f->u.scheme)) f->no_cookies = 1;
+            CUrl nu;
+            if (c_url_parse(next, &nu) || strcmp(nu.host, f->u.host) || strcmp(nu.scheme, f->u.scheme)) f->no_cookies = 1;
         }
         if (f->status == 303 || ((f->status == 301 || f->status == 302) && f->post)) {
             free(f->post); f->post = 0;
@@ -539,19 +559,19 @@ static void finish(Fetch *f, int conn_reusable) {
         unsigned char *d = f->gzip ? c_inflate_gzip((unsigned char *)f->body.data, f->body.len, &n)
                                    : c_inflate_zlib((unsigned char *)f->body.data, f->body.len, &n);
         if (d) {
-            buf_free(&f->body);
+            c_buf_free(&f->body);
             f->body.data = (char *)d;
             f->body.len = f->body.cap = n;
         }
     }
-    buf_addc(&f->body, 0);                              /* NUL at the end (not counted) */
+    c_buf_addc(&f->body, 0);                              /* NUL at the end (not counted) */
     f->body.len--;
     f->state = F_DONE;
     f->done_ok = 1;
 }
 
 /* a reused connection that turned out to be closed: try again on a new one */
-static int retry_fresh(Fetch *f) {
+static int retry_fresh(CFetch *f) {
     if (!f->reused || f->status) return 0;
     conn_close(f->conn);
     f->conn = 0;
@@ -565,7 +585,7 @@ static int retry_fresh(Fetch *f) {
    else what fetch_pump returns (0 = ask again later, 1 = done) */
 #define PUMP_ON (-1)
 
-static int pump_dns(Fetch *f, uint64_t now) {
+static int pump_dns(CFetch *f, uint64_t now) {
     int r = c_dns_lookup(f->u.host, &f->ip, 1);
     if (r == 0) { f->state = F_CONNECT; return PUMP_ON; }
     if (r == -C_ENOENT) { fail(f, c_tr("The name %s does not exist (the DNS server said no, or did not answer 4 times)"), f->u.host); return 1; }
@@ -575,7 +595,7 @@ static int pump_dns(Fetch *f, uint64_t now) {
     return 0;                                   /* the answer is on its way: ask again later */
 }
 
-static int pump_connect(Fetch *f, uint64_t now) {
+static int pump_connect(CFetch *f, uint64_t now) {
     int s = c_tcp_connect(f->ip, f->u.port, 10000);
     if (s < 0) {
         char what[300];
@@ -590,22 +610,22 @@ static int pump_connect(Fetch *f, uint64_t now) {
     f->conn = c;
     f->last_activity = now;
     if (!strcmp(f->u.scheme, "https")) {
-        c->tls = tls_new(s, f->u.host);
+        c->tls = c_tls_new(s, f->u.host);
         if (!c->tls) { fail(f, c_tr("Secure connection (HTTPS) is not available"), 0); return 1; }
         f->state = F_HANDSHAKE;
     } else f->state = F_SEND;
     return PUMP_ON;
 }
 
-static int pump_handshake(Fetch *f, uint64_t now) {
-    int r = tls_handshake(f->conn->tls);
+static int pump_handshake(CFetch *f, uint64_t now) {
+    int r = c_tls_handshake(f->conn->tls);
     if (r > 0) { f->state = F_SEND; f->last_activity = now; return PUMP_ON; }
-    if (r < 0) { fail(f, "%s", tls_error(f->conn->tls)); return 1; }
+    if (r < 0) { fail(f, "%s", c_tls_error(f->conn->tls)); return 1; }
     if (now - f->last_activity > IDLE_TIMEOUT) { fail(f, c_tr("TLS handshake with %s: no answer for 25 seconds"), f->u.host); return 1; }
     return 0;
 }
 
-static int pump_send(Fetch *f, uint64_t now) {
+static int pump_send(CFetch *f, uint64_t now) {
     if (send_request(f) < 0) {
         if (retry_fresh(f)) return PUMP_ON;
         fail(f, c_tr("Could not send the request to %s"), f->u.host);
@@ -617,11 +637,11 @@ static int pump_send(Fetch *f, uint64_t now) {
 }
 
 /* F_HEAD, F_BODY: what came, the head once it is complete, then the body */
-static int pump_receive(Fetch *f, uint64_t now) {
+static int pump_receive(CFetch *f, uint64_t now) {
     char tmp[16384];
     int n = conn_recv(f->conn, tmp, sizeof(tmp));
     if (n > 0) {
-        buf_add(&f->in, tmp, n);
+        c_buf_add(&f->in, tmp, n);
         f->last_activity = now;
     } else if (n == 0) {
         if (now - f->last_activity > IDLE_TIMEOUT) {
@@ -635,7 +655,7 @@ static int pump_receive(Fetch *f, uint64_t now) {
         /* closed (or error) */
         if (f->state == F_HEAD) {
             if (retry_fresh(f)) return PUMP_ON;
-            if (n < -1 && f->conn->tls) { fail(f, "%s", tls_error(f->conn->tls)); return 1; }
+            if (n < -1 && f->conn->tls) { fail(f, "%s", c_tls_error(f->conn->tls)); return 1; }
             fail(f, c_tr("%s closed the connection without an answer"), f->u.host);
             return 1;
         }
@@ -667,7 +687,7 @@ static int pump_receive(Fetch *f, uint64_t now) {
     return PUMP_ON;
 }
 
-int fetch_pump(Fetch *f) {
+int c_fetch_pump(CFetch *f) {
     if (!f) return 1;
     for (int steps = 0; steps < 64; steps++) {
         uint64_t now = c_millis();
@@ -687,18 +707,18 @@ int fetch_pump(Fetch *f) {
     return 0;
 }
 
-int fetch_done(const Fetch *f) { return f->state == F_DONE || f->state == F_ERROR; }
-int fetch_ok(const Fetch *f) { return f->state == F_DONE; }
-int fetch_status(const Fetch *f) { return f->status; }
-const char *fetch_error(const Fetch *f) { return f->error; }
-const char *fetch_detail(const Fetch *f) { return f->detail; }
-const char *fetch_url(const Fetch *f) { return f->url; }
-const char *fetch_type(const Fetch *f) { return f->content_type; }
-const char *fetch_host(const Fetch *f) { return f->u.host; }
-int fetch_connecting(const Fetch *f) { return f->state < F_SEND; }
-char *fetch_body(Fetch *f, size_t *len) { *len = f->body.len; return f->body.data; }
+int c_fetch_done(const CFetch *f) { return f->state == F_DONE || f->state == F_ERROR; }
+int c_fetch_ok(const CFetch *f) { return f->state == F_DONE; }
+int c_fetch_status(const CFetch *f) { return f->status; }
+const char *c_fetch_error(const CFetch *f) { return f->error; }
+const char *c_fetch_detail(const CFetch *f) { return f->detail; }
+const char *c_fetch_url(const CFetch *f) { return f->url; }
+const char *c_fetch_type(const CFetch *f) { return f->content_type; }
+const char *c_fetch_host(const CFetch *f) { return f->u.host; }
+int c_fetch_connecting(const CFetch *f) { return f->state < F_SEND; }
+char *c_fetch_body(CFetch *f, size_t *len) { *len = f->body.len; return f->body.data; }
 /* take the body away from the fetch (the caller frees it) */
-char *fetch_take_body(Fetch *f, size_t *len) {
+char *c_fetch_take_body(CFetch *f, size_t *len) {
     char *d = f->body.data;
     *len = f->body.len;
     f->body.data = 0;

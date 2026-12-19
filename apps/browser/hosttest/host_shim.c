@@ -44,3 +44,11 @@ __attribute__((constructor)) static void host_fonts(void) {
     snprintf(dir, sizeof(dir), "%s/system/fonts", root);
     c_fonts_folder = dir;
 }
+
+/* the system's own small windows (sdk/lib/dialog.c) and the picture reader: not in this test */
+int c_ask_window(const char *title, const char *text, const char *yes, const char *no) {
+    (void)title; (void)text; (void)yes; (void)no;
+    return 3;                                           /* cancelled */
+}
+int c_sudo_window(const char *title, const char *text) { (void)title; (void)text; return 3; }
+uint32_t *c_image_load(const char *path, int *w, int *h) { (void)path; (void)w; (void)h; return 0; }

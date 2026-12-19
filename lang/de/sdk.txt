@@ -691,3 +691,95 @@ Morning
 = Morgen
 Waves
 = Wellen
+
+# --- Downloads: HTTP and HTTPS (fetch.c, tls.c) -----------------------------------
+ (%llu packets in, %llu out).\n
+=  (%llu Pakete herein, %llu hinaus).\n
+ over WiFi
+=  über WLAN
+%s (TLS error %d, %s)
+= %s (TLS-Fehler %d, %s)
+%s: %s (code %d)
+= %s: %s (Code %d)
+, port %d.\n
+= , Port %d.\n
+, this PC %s
+= , dieser PC %s
+Colibri's clock: %04d-%02d-%02d %02d:%02d UTC.
+= Uhr von Colibri: %04d-%02d-%02d %02d:%02d UTC.
+Failed while %s, after %.1f s (%.1f s in total).\n
+= Fehlgeschlagen beim Schritt „%s“, nach %.1f s (%.1f s insgesamt).\n
+HTTPS is not available
+= HTTPS ist nicht verfügbar
+Network: %s%s
+= Netzwerk: %s%s
+Sending took too long.
+= Das Senden hat zu lange gedauert.
+Server: %s
+= Server: %s
+TLS failed: error %d (%s)
+= TLS fehlgeschlagen: Fehler %d (%s)
+TLS handshake failed: the server sent alert %d (%s)
+= TLS-Handshake fehlgeschlagen: Der Server hat Alarm %d gesendet (%s)
+TLS handshake failed: we sent alert %d (%s)
+= TLS-Handshake fehlgeschlagen: Wir haben Alarm %d gesendet (%s)
+That is not a web address
+= Das ist keine Webadresse
+The connection broke.
+= Die Verbindung ist abgebrochen.
+The server closed the secure connection.
+= Der Server hat die sichere Verbindung beendet.
+The site's certificate could not be accepted
+= Das Zertifikat der Seite konnte nicht angenommen werden
+The site's certificate is expired or not valid yet (is the computer's clock right?)
+= Das Zertifikat der Seite ist abgelaufen oder noch nicht gültig (geht die Uhr des Computers richtig?)
+The site's certificate is made out to a different name
+= Das Zertifikat der Seite ist auf einen anderen Namen ausgestellt
+The site's certificate is not from a trusted authority
+= Das Zertifikat der Seite stammt nicht von einer vertrauenswürdigen Stelle
+Unsupported address type: %s
+= Diese Art von Adresse geht hier nicht: %s
+connected
+= verbunden
+connecting (TCP)
+= Verbinden (TCP)
+error
+= Fehler
+getting an address
+= Adresse wird geholt
+invalid
+= ungültig
+looking up the name (DNS)
+= Name nachschlagen (DNS)
+no answer in time
+= keine Antwort in der Zeit
+no cable / not connected
+= kein Kabel / nicht verbunden
+no network
+= kein Netzwerk
+no network card
+= keine Netzwerkkarte
+not connected
+= nicht verbunden
+not found
+= nicht gefunden
+out of memory
+= kein Speicher mehr frei
+receiving the page
+= Seite empfangen
+refused
+= abgelehnt
+reset by the other side
+= von der Gegenseite abgebrochen
+secure handshake (TLS)
+= Sicherer Handshake (TLS)
+sending the request
+= Anfrage senden
+starting
+= Start
+too many connections open
+= zu viele offene Verbindungen
+waiting for the answer
+= Auf die Antwort warten
+The site uses an encryption Colibri does not support
+= Die Seite nutzt eine Verschlüsselung, die Colibri nicht kann

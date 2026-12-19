@@ -1,4 +1,4 @@
-/* curl -- fetch a page or a file (http)
+/* curl -- fetch a page or a file (http and https, through the SDK's c_fetch)
    (it was part of the Terminal; now its own program, so it works over SSH and in pipes too) */
 #include "common.h"
 #include <time.h>
@@ -8,82 +8,74 @@
 static int argc_;
 static char **argv_;
 
+static void print_lines(const char *p, size_t n) {    /* the body as text, line by line */
+    static char line[1024];
+    int ll = 0;
+    for (size_t i = 0; i < n; i++) {
+        char ch = p[i];
+        if (ch == '\r') continue;
+        if (ch == '\n' || ll >= (int)sizeof(line) - 1) {
+            line[ll] = 0;
+            out(COL_TEXT, "%s", line);
+            ll = 0;
+            if (ch == '\n') continue;
+        }
+        line[ll++] = ch == '\t' ? ' ' : ch;
+    }
+    if (ll) { line[ll] = 0; out(COL_TEXT, "%s", line); }
+}
+
 static void b_curl(void) {
-    char host[128], path[512], req[800], save[300] = "";
+    char url[2048], save[300] = "";
     const char *u = 0;
-    unsigned ip;
-    int port = 80, h, n, total = 0, body = 0, i, ll = 0, hl = 0, status = 0;
-    long long got = 0;
-    FILE *fp = 0;
-    static char buf[16384], line[1024], hdr[4096];
+    CFetch *f;
+    size_t n;
+    char *body;
+    int i;
     for (i = 1; i < argc_; i++) {
         if (!strcmp(argv_[i], "-o") && i + 1 < argc_) full_path(argv_[++i], save, sizeof(save));
         else if (!strcmp(argv_[i], "-O")) save[0] = 1;
         else u = argv_[i];
     }
-    if (!u) { out(COL_ERROR, "curl: which address? e.g. curl http://example.com  (save: curl -o name http://...)"); return; }
-    if (!strncmp(u, "https://", 8)) { out(COL_ERROR, "https needs encryption: that comes with the browser"); return; }
-    if (!strncmp(u, "http://", 7)) u += 7;
-    for (i = 0; *u && *u != '/' && *u != ':' && i < 127; u++) host[i++] = *u;
-    host[i] = 0;
-    if (*u == ':') { port = atoi(u + 1); while (*u && *u != '/') u++; }
-    snprintf(path, sizeof(path), "%s", *u ? u : "/");
-    if (save[0] == 1) {                                  /* -O: name from the address */
-        const char *nm = strrchr(path, '/');
-        nm = nm && nm[1] ? nm + 1 : "download";
-        full_path(nm, save, sizeof(save));
-    }
-    if (!net_resolve(host, &ip)) return;
+    if (!u) { out(COL_ERROR, "curl: which address? e.g. curl https://example.com  (save: curl -o name https://...)"); return; }
+    if (!strstr(u, "://")) snprintf(url, sizeof(url), "http://%s", u);     /* (like curl: no scheme = http) */
+    else snprintf(url, sizeof(url), "%s", u);
     fflush(stdout);
-    h = c_tcp_connect(ip, port, 8000);
-    if (h < 0) { out(COL_ERROR, "could not connect to %s:%d (%s)", host, port, h == -C_ECONNREFUSED ? "refused" : "no answer"); return; }
-    snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: Colibri-curl/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n", path, host);
-    if (c_tcp_send(h, req, (int)strlen(req)) < 0) { out(COL_ERROR, "the connection broke"); c_tcp_close(h); return; }
-    while ((n = c_tcp_recv(h, buf, sizeof(buf), 8000)) > 0) {
-        int start = 0;
-        total += n;
-        if (!body) {                                    /* the head: up to the empty line */
-            for (i = 0; i < n && !body; i++) {
-                if (hl < (int)sizeof(hdr) - 1) hdr[hl++] = buf[i];
-                if (hl >= 4 && !memcmp(hdr + hl - 4, "\r\n\r\n", 4)) { body = 1; start = i + 1; }
-                else if (hl >= 2 && !memcmp(hdr + hl - 2, "\n\n", 2)) { body = 1; start = i + 1; }
-            }
-            if (!body) continue;
-            hdr[hl] = 0;
-            { const char *sp = strchr(hdr, ' '); status = sp ? atoi(sp + 1) : 0; }
-            if (status >= 300 && status < 400) {
-                char *loc = strstr(hdr, "\nLocation:");
-                if (!loc) loc = strstr(hdr, "\nlocation:");
-                if (loc) { char *e = strchr(loc + 1, '\r'); if (e) *e = 0; out(COL_YELLOW, "moved to:%s", loc + 10); }
-            } else if (status != 200) out(COL_ERROR, "the server says: %d", status);
-            if (save[0]) {
-                if (status != 200) break;
-                fp = fopen(save, "wb");
-                if (!fp) { out(COL_ERROR, "cannot write %s", save); break; }
-            }
-        }
-        if (fp) { fwrite(buf + start, 1, n - start, fp); got += n - start; continue; }
-        for (i = start; i < n; i++) {
-            char ch = buf[i];
-            if (ch == '\r') continue;
-            if (ch == '\n' || ll >= (int)sizeof(line) - 1) {
-                line[ll] = 0;
-                out(COL_TEXT, "%s", line);
-                ll = 0;
-                continue;
-            }
-            if (ch == '\t') ch = ' ';
-            line[ll++] = ch;
-        }
+    c_fetch_identity("Colibri-curl/2.0", "*/*", 0);
+    f = c_fetch_start(url);
+    if (!f) { out(COL_ERROR, "curl: out of memory"); return; }
+    while (!c_fetch_pump(f)) usleep(5000);            /* redirects are followed, HTTPS checked */
+    if (!c_fetch_ok(f)) {
+        out(COL_ERROR, "curl: %s", c_fetch_error(f));
+        out(COL_DIM, "%s", c_fetch_detail(f));
+        c_fetch_free(f);
+        return;
     }
-    if (ll && !fp) { line[ll] = 0; out(COL_TEXT, "%s", line); }
-    c_tcp_close(h);
-    if (n == 0) out(COL_ERROR, "(the server stopped answering)");
-    if (fp) {
+    if (c_fetch_status(f) != 200) out(COL_ERROR, "the server says: %d", c_fetch_status(f));
+    body = c_fetch_body(f, &n);
+    if (save[0] == 1) {                                  /* -O: name from the address (after redirects) */
+        CUrl cu;
+        const char *nm = 0;
+        if (!c_url_parse(c_fetch_url(f), &cu)) {
+            char *q = strchr(cu.path, '?');
+            if (q) *q = 0;
+            nm = strrchr(cu.path, '/');
+        }
+        full_path(nm && nm[1] ? nm + 1 : "download", save, sizeof(save));
+    }
+    if (save[0]) {
+        FILE *fp;
+        if (c_fetch_status(f) != 200) { c_fetch_free(f); return; }
+        if (!(fp = fopen(save, "wb"))) { out(COL_ERROR, "cannot write %s", save); c_fetch_free(f); return; }
+        fwrite(body, 1, n, fp);
         fclose(fp);
-        out(COL_GREEN, "saved %s (%lld bytes)", save, got);
+        out(COL_GREEN, "saved %s (%zu bytes)", save, n);
         if (strlen(save) > 8 && !strcasecmp(save + strlen(save) - 8, ".colibri")) out(COL_DIM, "install it: start %s", save);
-    } else out(COL_DIM, "%d bytes received", total);
+    } else {
+        print_lines(body, n);
+        out(COL_DIM, "%zu bytes received", n);
+    }
+    c_fetch_free(f);
 }
 
 int main(int argc, char **argv) {

@@ -16,7 +16,6 @@
 #include <dirent.h>
 #include <math.h>
 #include "browser.h"
-#include "net.h"
 #include "js.h"
 
 #define TABS_H 38
@@ -64,7 +63,7 @@ typedef struct Tab {
     Hist hist[HIST];
     int nhist, hpos;
     /* loading the next page */
-    Fetch *main;
+    CFetch *main;
     char pending_url[2048];
     int pending_kind, pending_hpos;
     int view_source;
@@ -98,7 +97,7 @@ static int nclosed;
 
 /* --- Loading jobs: style sheets and pictures ------------------------------------ */
 enum { J_FREE, J_CSS, J_IMG };
-typedef struct { int kind; Fetch *f; Tab *tab; Document *doc; int css; Image *img; } Job;
+typedef struct { int kind; CFetch *f; Tab *tab; Document *doc; int css; Image *img; } Job;
 static Job jobs[JOBS];
 
 /* --- Window ------------------------------------------------------------------- */
@@ -145,8 +144,8 @@ static void set_menus(void);
 static void copy_str(char *dst, const char *src, int max) { snprintf(dst, max, "%s", src ? src : ""); }
 
 static void host_of(const char *url, char *out, int max) {
-    Url u;
-    if (!url_parse(url, &u) && u.host[0]) {
+    CUrl u;
+    if (!c_url_parse(url, &u) && u.host[0]) {
         const char *h = u.host;
         if (!strncmp(h, "www.", 4)) h += 4;
         copy_str(out, h, max);
@@ -168,27 +167,27 @@ static void fit_text(const char *s, int font, int w, char *out, int max) {
     copy_str(out, "...", max);
 }
 
-static void html_escape(Buf *b, const char *s, size_t n) {
+static void html_escape(CBuf *b, const char *s, size_t n) {
     for (size_t i = 0; i < n; i++) {
         char ch = s[i];
-        if (ch == '<') buf_adds(b, "&lt;");
-        else if (ch == '>') buf_adds(b, "&gt;");
-        else if (ch == '&') buf_adds(b, "&amp;");
-        else if (ch == '"') buf_adds(b, "&quot;");
-        else if (ch) buf_addc(b, ch);
+        if (ch == '<') c_buf_adds(b, "&lt;");
+        else if (ch == '>') c_buf_adds(b, "&gt;");
+        else if (ch == '&') c_buf_adds(b, "&amp;");
+        else if (ch == '"') c_buf_adds(b, "&quot;");
+        else if (ch) c_buf_addc(b, ch);
     }
 }
-static void buf_text(Buf *b, const char *s) { html_escape(b, s, strlen(s)); }   /* a text of our own pages */
+static void buf_text(CBuf *b, const char *s) { html_escape(b, s, strlen(s)); }   /* a text of our own pages */
 
 static char *read_file(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
-    Buf b = {0};
+    CBuf b = {0};
     char tmp[16384];
     size_t k;
-    while ((k = fread(tmp, 1, sizeof(tmp), f)) > 0) buf_add(&b, tmp, k);
+    while ((k = fread(tmp, 1, sizeof(tmp), f)) > 0) c_buf_add(&b, tmp, k);
     fclose(f);
-    buf_addc(&b, 0);
+    c_buf_addc(&b, 0);
     *n = b.len - 1;
     return b.data;
 }
@@ -244,9 +243,9 @@ Image *image_get(const char *url) {
         im->state = d && image_decode(d, n, im) == 0 ? IMG_OK : IMG_FAILED;
         free(d);
     } else if (!strncmp(url, "file:", 5)) {
-        Url u;
+        CUrl u;
         size_t n;
-        char *d = url_parse(url, &u) ? 0 : read_file(u.path, &n);
+        char *d = c_url_parse(url, &u) ? 0 : read_file(u.path, &n);
         im->state = d && image_decode((unsigned char *)d, n, im) == 0 ? IMG_OK : IMG_FAILED;
         free(d);
     } else if (strncmp(url, "http:", 5) && strncmp(url, "https:", 6)) im->state = IMG_FAILED;
@@ -393,21 +392,21 @@ static const char *start_css =
     ".note a{color:#1a73e8;text-decoration:none}"
     "</style>";
 
-static void start_page(Buf *b) {
-    buf_adds(b, "<!DOCTYPE html><html><head><title>");
+static void start_page(CBuf *b) {
+    c_buf_adds(b, "<!DOCTYPE html><html><head><title>");
     buf_text(b, c_tr("New Tab"));
-    buf_adds(b, "</title>");
-    buf_adds(b, start_css);
+    c_buf_adds(b, "</title>");
+    c_buf_adds(b, start_css);
     time_t now = time(0);
     struct tm *tm = localtime(&now);
     int h = tm ? tm->tm_hour : 12;
     const char *hi = c_tr(h >= 5 && h < 12 ? "Good morning" : h >= 12 && h < 18 ? "Good afternoon" : "Good evening");
-    buf_adds(b, "</head><body><div class=hero><h1 class=hi>");
-    buf_adds(b, hi);
-    buf_adds(b, "</h1><form action=\"about:start\" method=get><div class=sb>"
+    c_buf_adds(b, "</head><body><div class=hero><h1 class=hi>");
+    c_buf_adds(b, hi);
+    c_buf_adds(b, "</h1><form action=\"about:start\" method=get><div class=sb>"
                 "<input class=q name=q placeholder=\"");
     buf_text(b, c_tr("Search the web or type an address"));
-    buf_adds(b, "\"></div></form><div class=tiles>");
+    c_buf_adds(b, "\"></div></form><div class=tiles>");
     for (int i = 0; i < nbooks; i++) {
         if (!strcmp(books[i].url, "about:start")) continue;
         char t[8] = "?";
@@ -418,28 +417,28 @@ static void start_page(Buf *b) {
         char cl[16];
         CColor c = letter_color(site[0] ? site : books[i].title);
         snprintf(cl, sizeof(cl), "#%06x", (unsigned)(c & 0xFFFFFF));
-        buf_adds(b, "<a class=tile href=\"");
+        c_buf_adds(b, "<a class=tile href=\"");
         html_escape(b, books[i].url, strlen(books[i].url));
-        buf_adds(b, "\"><span class=ic style=\"background:");
-        buf_adds(b, cl);
-        buf_adds(b, "\">");
+        c_buf_adds(b, "\"><span class=ic style=\"background:");
+        c_buf_adds(b, cl);
+        c_buf_adds(b, "\">");
         html_escape(b, t, strlen(t));
-        buf_adds(b, "</span><span class=nm>");
+        c_buf_adds(b, "</span><span class=nm>");
         char fit[64];
         copy_str(fit, books[i].title, 18);
         if (strlen(books[i].title) > 17) strcat(fit, "...");
         html_escape(b, fit, strlen(fit));
-        buf_adds(b, "</span></a>");
+        c_buf_adds(b, "</span></a>");
     }
-    buf_adds(b, "</div><p class=note>");
+    c_buf_adds(b, "</div><p class=note>");
     buf_text(b, c_tr("Pages are shown without JavaScript: Wikipedia, news and simple sites work well; "
                      "apps like YouTube or Google Maps do not."));
-    buf_adds(b, " <a href=\"about:browser\">");
+    c_buf_adds(b, " <a href=\"about:browser\">");
     buf_text(b, c_tr("More about it"));
-    buf_adds(b, "</a></p></div></body></html>");
+    c_buf_adds(b, "</a></p></div></body></html>");
 }
 
-static void about_page(Buf *b) {
+static void about_page(CBuf *b) {
     /* (the texts one by one, so that each can be translated) */
     static const char *const works[] = {
         "HTML and CSS: text, fonts, colours, boxes, floats, tables, flexbox, simple grids",
@@ -451,81 +450,81 @@ static void about_page(Buf *b) {
         "JavaScript: pages that need it stay empty or look broken (YouTube, Google Maps, web apps)",
         "Videos, sound, SVG pictures, web fonts and animations",
         "Logging in to most sites"};
-    buf_adds(b, "<!DOCTYPE html><html><head><title>");
+    c_buf_adds(b, "<!DOCTYPE html><html><head><title>");
     buf_text(b, c_tr("About Browser"));
-    buf_adds(b, "</title>");
-    buf_adds(b, page_css);
-    buf_adds(b, "</head><body><div class=wrap><h1>");
+    c_buf_adds(b, "</title>");
+    c_buf_adds(b, page_css);
+    c_buf_adds(b, "</head><body><div class=wrap><h1>");
     buf_text(b, c_tr("Browser for Colibri OS"));
-    buf_adds(b, "</h1><p>");
+    c_buf_adds(b, "</h1><p>");
     buf_text(b, c_tr("Version 1.0. Built from scratch: its own HTML, CSS and layout engine, HTTP, and HTTPS with BearSSL."));
-    buf_adds(b, "</p><div class=box><b>");
+    c_buf_adds(b, "</p><div class=box><b>");
     buf_text(b, c_tr("What works"));
-    buf_adds(b, "</b><ul>");
-    for (size_t i = 0; i < sizeof(works) / sizeof(works[0]); i++) { buf_adds(b, "<li>"); buf_text(b, c_tr(works[i])); buf_adds(b, "</li>"); }
-    buf_adds(b, "</ul></div><div class=box><b>");
+    c_buf_adds(b, "</b><ul>");
+    for (size_t i = 0; i < sizeof(works) / sizeof(works[0]); i++) { c_buf_adds(b, "<li>"); buf_text(b, c_tr(works[i])); c_buf_adds(b, "</li>"); }
+    c_buf_adds(b, "</ul></div><div class=box><b>");
     buf_text(b, c_tr("What does not work"));
-    buf_adds(b, "</b><ul>");
-    for (size_t i = 0; i < sizeof(not_yet) / sizeof(not_yet[0]); i++) { buf_adds(b, "<li>"); buf_text(b, c_tr(not_yet[i])); buf_adds(b, "</li>"); }
-    buf_adds(b, "</ul></div></div></body></html>");
+    c_buf_adds(b, "</b><ul>");
+    for (size_t i = 0; i < sizeof(not_yet) / sizeof(not_yet[0]); i++) { c_buf_adds(b, "<li>"); buf_text(b, c_tr(not_yet[i])); c_buf_adds(b, "</li>"); }
+    c_buf_adds(b, "</ul></div></div></body></html>");
 }
 
-static void error_page(Buf *b, const char *url, const char *why, const char *detail) {
-    buf_adds(b, "<!DOCTYPE html><html><head><title>");
+static void error_page(CBuf *b, const char *url, const char *why, const char *detail) {
+    c_buf_adds(b, "<!DOCTYPE html><html><head><title>");
     char host[256];
     host_of(url, host, sizeof(host));
     html_escape(b, host[0] ? host : url, strlen(host[0] ? host : url));
-    buf_adds(b, "</title>");
-    buf_adds(b, page_css);
-    buf_adds(b, "</head><body><div class=wrap><h1>");
+    c_buf_adds(b, "</title>");
+    c_buf_adds(b, page_css);
+    c_buf_adds(b, "</head><body><div class=wrap><h1>");
     buf_text(b, c_tr("This site can't be reached"));
-    buf_adds(b, "</h1><p>");
+    c_buf_adds(b, "</h1><p>");
     buf_text(b, c_tr(why));                              /* (net.c's are translated already: stays) */
-    buf_adds(b, "</p><p style=\"font-size:13px\">");
+    c_buf_adds(b, "</p><p style=\"font-size:13px\">");
     html_escape(b, url, strlen(url));
-    buf_adds(b, "</p><p><a href=\"");
+    c_buf_adds(b, "</p><p><a href=\"");
     html_escape(b, url, strlen(url));
-    buf_adds(b, "\">");
+    c_buf_adds(b, "\">");
     buf_text(b, c_tr("Try again"));
-    buf_adds(b, "</a></p>");
+    c_buf_adds(b, "</a></p>");
     if (detail && detail[0]) {
         /* the facts, for a photo of the screen when something goes wrong */
-        buf_adds(b, "<div style=\"margin-top:28px;padding:12px 16px;background:#f1f3f4;border-radius:8px;font-size:12px;color:#5f6368\">"
+        c_buf_adds(b, "<div style=\"margin-top:28px;padding:12px 16px;background:#f1f3f4;border-radius:8px;font-size:12px;color:#5f6368\">"
                     "<b>");
         buf_text(b, c_tr("Details"));
-        buf_adds(b, "</b><br>");
+        c_buf_adds(b, "</b><br>");
         for (const char *p = detail; *p;) {
             const char *nl = strchr(p, '\n');
             size_t n = nl ? (size_t)(nl - p) : strlen(p);
             html_escape(b, p, n);
-            if (nl) buf_adds(b, "<br>");
+            if (nl) c_buf_adds(b, "<br>");
             p += n + (nl ? 1 : 0);
         }
-        buf_adds(b, "</div>");
+        c_buf_adds(b, "</div>");
     }
-    buf_adds(b, "</div></body></html>");
+    c_buf_adds(b, "</div></body></html>");
 }
 
-static void text_page(Buf *b, const char *title, const char *text, size_t n) {
-    buf_adds(b, "<!DOCTYPE html><html><head><title>");
+static void text_page(CBuf *b, const char *title, const char *text, size_t n) {
+    c_buf_adds(b, "<!DOCTYPE html><html><head><title>");
     html_escape(b, title, strlen(title));
-    buf_adds(b, "</title></head><body style=\"margin:8px\"><pre style=\"white-space:pre-wrap;word-wrap:break-word;font-size:13px\">");
+    c_buf_adds(b, "</title></head><body style=\"margin:8px\"><pre style=\"white-space:pre-wrap;word-wrap:break-word;font-size:13px\">");
     html_escape(b, text, n);
-    buf_adds(b, "</pre></body></html>");
+    c_buf_adds(b, "</pre></body></html>");
 }
 
-static void folder_page(Buf *b, const char *path) {
-    buf_adds(b, "<!DOCTYPE html><html><head><title>");
+static void folder_page(CBuf *b, const char *path) {
+    c_buf_adds(b, "<!DOCTYPE html><html><head><title>");
     html_escape(b, path, strlen(path));
-    buf_adds(b, "</title>");
-    buf_adds(b, page_css);
-    buf_adds(b, "</head><body><div class=wrap><h1>");
+    c_buf_adds(b, "</title>");
+    c_buf_adds(b, page_css);
+    c_buf_adds(b, "</head><body><div class=wrap><h1>");
     {
         char t[600];
         snprintf(t, sizeof(t), c_tr("Index of %s"), path);
         buf_text(b, t);
     }
-    buf_adds(b, "</h1><ul>");
+    c_buf_adds(b, "</h1><ul>");
     DIR *d = opendir(path);
     if (d) {
         struct dirent *e;
@@ -533,22 +532,22 @@ static void folder_page(Buf *b, const char *path) {
             if (e->d_name[0] == '.') continue;
             char full[1200];
             snprintf(full, sizeof(full), "file://%s%s%s", path, path[strlen(path) - 1] == '/' ? "" : "/", e->d_name);
-            buf_adds(b, "<li><a href=\"");
+            c_buf_adds(b, "<li><a href=\"");
             html_escape(b, full, strlen(full));
-            buf_adds(b, "\">");
+            c_buf_adds(b, "\">");
             html_escape(b, e->d_name, strlen(e->d_name));
-            buf_adds(b, "</a></li>");
+            c_buf_adds(b, "</a></li>");
         }
         closedir(d);
     }
-    buf_adds(b, "</ul></div></body></html>");
+    c_buf_adds(b, "</ul></div></body></html>");
 }
 
 /* --- Tabs: create, close ------------------------------------------------------------- */
 static void cancel_jobs(Tab *t) {
     for (int i = 0; i < JOBS; i++)
         if (jobs[i].kind && jobs[i].tab == t) {
-            fetch_free(jobs[i].f);
+            c_fetch_free(jobs[i].f);
             if (jobs[i].kind == J_IMG && jobs[i].img && jobs[i].img->state == IMG_LOADING) jobs[i].img->state = IMG_WAITING;
             memset(&jobs[i], 0, sizeof(Job));
         }
@@ -606,7 +605,7 @@ static void close_tab(int i) {
         copy_str(closed_urls[0], t->url, 2048);
         if (nclosed < 8) nclosed++;
     }
-    if (t->main) fetch_free(t->main);
+    if (t->main) c_fetch_free(t->main);
     drop_page(t);
     free(t->source);
     free(t);
@@ -636,8 +635,8 @@ static void scroll_clamp(Tab *t) {
 }
 
 static void scroll_to_fragment(Tab *t) {
-    Url u;
-    if (!t->doc || url_parse(t->url, &u) || !u.fragment[0]) { t->want_fragment = 0; return; }
+    CUrl u;
+    if (!t->doc || c_url_parse(t->url, &u) || !u.fragment[0]) { t->want_fragment = 0; return; }
     Node *n = doc_find_id(t->doc->root, u.fragment);
     if (n) { t->scroll = n->y; scroll_clamp(t); }
     t->want_fragment = 0;
@@ -734,16 +733,16 @@ static void commit(Tab *t, const char *url, char *html, size_t len, Image *prese
     for (int i = 0; i < t->doc->ncss; i++) {
         if (!t->doc->css[i].url || t->doc->css[i].text) continue;
         if (!strncmp(t->doc->css[i].url, "file:", 5)) {
-            Url u;
+            CUrl u;
             size_t n;
-            if (!url_parse(t->doc->css[i].url, &u)) t->doc->css[i].text = read_file(u.path, &n);
+            if (!c_url_parse(t->doc->css[i].url, &u)) t->doc->css[i].text = read_file(u.path, &n);
         } else if (!strncmp(t->doc->css[i].url, "http", 4)) t->css_pending++;
     }
     t->css_deadline = c_millis() + 6000;
     t->want_fragment = strchr(url, '#') != 0;
     if (t->doc->has_refresh && t->doc->refresh_url[0]) {
         char abs[1024];
-        url_resolve(url, t->doc->refresh_url, abs, sizeof(abs));
+        c_url_resolve(url, t->doc->refresh_url, abs, sizeof(abs));
         if (strcmp(abs, url)) { copy_str(t->refresh_url, abs, sizeof(t->refresh_url)); t->refresh_at = c_millis() + 1000; }
     }
     if (!t->css_pending) do_layout(t);
@@ -752,25 +751,25 @@ static void commit(Tab *t, const char *url, char *html, size_t len, Image *prese
 }
 
 static void commit_error(Tab *t, const char *url, const char *why, const char *detail) {
-    Buf b = {0};
+    CBuf b = {0};
     error_page(&b, url, why, detail);
-    buf_addc(&b, 0);
+    c_buf_addc(&b, 0);
     commit(t, url, b.data, b.len - 1, 0);
-    buf_free(&b);
+    c_buf_free(&b);
     t->is_error = 1;
 }
 
-static void commit_html(Tab *t, const char *url, Buf *b) {
-    buf_addc(b, 0);
+static void commit_html(Tab *t, const char *url, CBuf *b) {
+    c_buf_addc(b, 0);
     commit(t, url, b->data, b->len - 1, 0);
-    buf_free(b);
+    c_buf_free(b);
 }
 
 static void save_download(const char *url, char *data, size_t n) {
     mkdir("/downloads", 0755);
-    Url u;
+    CUrl u;
     char name[256] = "download";
-    if (!url_parse(url, &u)) {
+    if (!c_url_parse(url, &u)) {
         char path[2048];
         copy_str(path, u.path, sizeof(path));
         char *q = strchr(path, '?');
@@ -800,24 +799,24 @@ static void save_download(const char *url, char *data, size_t n) {
 
 /* the page's own fetch finished */
 static void main_done(Tab *t) {
-    Fetch *f = t->main;
+    CFetch *f = t->main;
     t->main = 0;
-    const char *url = fetch_url(f);
+    const char *url = c_fetch_url(f);
     char shown[2100];
     if (t->view_source) snprintf(shown, sizeof(shown), "view-source:%s", url);
     else copy_str(shown, url, sizeof(shown));
-    if (!fetch_ok(f)) {
-        commit_error(t, shown, fetch_error(f), fetch_detail(f));
-        fetch_free(f);
+    if (!c_fetch_ok(f)) {
+        commit_error(t, shown, c_fetch_error(f), c_fetch_detail(f));
+        c_fetch_free(f);
         return;
     }
     size_t n;
-    char *body = fetch_body(f, &n);
-    const char *type = fetch_type(f);
+    char *body = c_fetch_body(f, &n);
+    const char *type = c_fetch_type(f);
     char title[256];
     host_of(url, title, sizeof(title));
     if (t->view_source) {
-        Buf b = {0};
+        CBuf b = {0};
         text_page(&b, url, body, n);
         commit_html(t, shown, &b);
     } else if (!type[0] || str_istr(type, "html") || str_istr(type, "xml")) {
@@ -828,31 +827,31 @@ static void main_done(Tab *t) {
             im->url = strdup(url);
             im->state = image_decode((unsigned char *)body, n, im) == 0 ? IMG_OK : IMG_FAILED;
         }
-        Buf b = {0};
-        buf_adds(&b, "<!DOCTYPE html><html><head><title>");
+        CBuf b = {0};
+        c_buf_adds(&b, "<!DOCTYPE html><html><head><title>");
         const char *slash = strrchr(url, '/');
         html_escape(&b, slash ? slash + 1 : url, strlen(slash ? slash + 1 : url));
-        buf_adds(&b, "</title></head><body style=\"margin:0;background:#0e0e0e;text-align:center\"><img style=\"max-width:100%\" src=\"");
+        c_buf_adds(&b, "</title></head><body style=\"margin:0;background:#0e0e0e;text-align:center\"><img style=\"max-width:100%\" src=\"");
         html_escape(&b, url, strlen(url));
-        buf_adds(&b, "\"></body></html>");
-        buf_addc(&b, 0);
+        c_buf_adds(&b, "\"></body></html>");
+        c_buf_addc(&b, 0);
         commit(t, url, b.data, b.len - 1, im);
-        buf_free(&b);
+        c_buf_free(&b);
     } else if (str_ieqn(type, "text/", 5) || str_istr(type, "json") || str_istr(type, "javascript")) {
-        Buf b = {0};
+        CBuf b = {0};
         text_page(&b, title, body, n);
         commit_html(t, url, &b);
     } else {
         save_download(url, body, n);
-        if (!t->doc) { Buf b = {0}; start_page(&b); commit_html(t, "about:start", &b); }
+        if (!t->doc) { CBuf b = {0}; start_page(&b); commit_html(t, "about:start", &b); }
         dirty_all = 1;
     }
-    fetch_free(f);
+    c_fetch_free(f);
 }
 
 /* go to an address (already a full URL) */
 static void navigate_post(Tab *t, const char *url, int kind, const char *post, size_t post_len, const char *post_type) {
-    if (t->main) { fetch_free(t->main); t->main = 0; }
+    if (t->main) { c_fetch_free(t->main); t->main = 0; }
     t->pending_kind = kind;
     t->view_source = 0;
     t->refresh_at = 0;
@@ -876,9 +875,9 @@ static void navigate_post(Tab *t, const char *url, int kind, const char *post, s
         }
     }
     if (!strncmp(url, "about:", 6)) {
-        Buf b = {0};
+        CBuf b = {0};
         if (!strcmp(url, "about:browser")) about_page(&b);
-        else if (!strcmp(url, "about:blank")) buf_adds(&b, "<html><head><title>about:blank</title></head><body></body></html>");
+        else if (!strcmp(url, "about:blank")) c_buf_adds(&b, "<html><head><title>about:blank</title></head><body></body></html>");
         else { start_page(&b); url = "about:start"; }
         commit_html(t, url, &b);
         return;
@@ -887,10 +886,10 @@ static void navigate_post(Tab *t, const char *url, int kind, const char *post, s
         t->view_source = 1;
         url += 12;
         if (!strncmp(url, "file:", 5)) {
-            Url u;
+            CUrl u;
             size_t n;
-            char *d = url_parse(url, &u) ? 0 : read_file(u.path, &n);
-            Buf b = {0};
+            char *d = c_url_parse(url, &u) ? 0 : read_file(u.path, &n);
+            CBuf b = {0};
             if (d) text_page(&b, url, d, n); else error_page(&b, url, c_tr("The file was not found"), 0);
             free(d);
             char shown[2100];
@@ -900,22 +899,22 @@ static void navigate_post(Tab *t, const char *url, int kind, const char *post, s
         }
     }
     if (!strncmp(url, "file:", 5)) {
-        Url u;
-        if (url_parse(url, &u)) return;
+        CUrl u;
+        if (c_url_parse(url, &u)) return;
         struct stat st;
-        Buf b = {0};
+        CBuf b = {0};
         if (stat(u.path, &st) == 0 && S_ISDIR(st.st_mode)) { folder_page(&b, u.path); commit_html(t, url, &b); return; }
         size_t n;
         char *d = read_file(u.path, &n);
         if (!d) { error_page(&b, url, c_tr("The file was not found"), 0); commit_html(t, url, &b); return; }
         if (c_ends_with(u.path, ".html") || c_ends_with(u.path, ".htm") || c_ends_with(u.path, ".xhtml")) commit(t, url, d, n, 0);
         else if (c_ends_with(u.path, ".png") || c_ends_with(u.path, ".jpg") || c_ends_with(u.path, ".jpeg") || c_ends_with(u.path, ".gif")) {
-            buf_adds(&b, "<!DOCTYPE html><html><head><title>");
+            c_buf_adds(&b, "<!DOCTYPE html><html><head><title>");
             const char *slash = strrchr(u.path, '/');
             html_escape(&b, slash ? slash + 1 : u.path, strlen(slash ? slash + 1 : u.path));
-            buf_adds(&b, "</title></head><body style=\"margin:0;background:#0e0e0e;text-align:center\"><img style=\"max-width:100%\" src=\"");
+            c_buf_adds(&b, "</title></head><body style=\"margin:0;background:#0e0e0e;text-align:center\"><img style=\"max-width:100%\" src=\"");
             html_escape(&b, url, strlen(url));
-            buf_adds(&b, "\"></body></html>");
+            c_buf_adds(&b, "\"></body></html>");
             commit_html(t, url, &b);
         } else {
             const char *slash = strrchr(u.path, '/');
@@ -928,12 +927,12 @@ static void navigate_post(Tab *t, const char *url, int kind, const char *post, s
     if (!strncmp(url, "javascript:", 11)) { c_notify("This link needs JavaScript, which the browser does not have"); return; }
     if (!strncmp(url, "mailto:", 7) || !strncmp(url, "tel:", 4)) { c_notify("E-mail and phone links are not supported"); return; }
     if (strncmp(url, "http:", 5) && strncmp(url, "https:", 6)) {
-        Buf b = {0};
+        CBuf b = {0};
         error_page(&b, url, c_tr("This kind of address is not supported"), 0);
         commit_html(t, url, &b);
         return;
     }
-    t->main = post ? fetch_post(url, post, post_len, post_type) : fetch_start(url);
+    t->main = post ? c_fetch_post(url, post, post_len, post_type) : c_fetch_start(url);
     dirty_chrome = 1;
 }
 
@@ -969,12 +968,12 @@ static void address_to_url(const char *typed, char *out, int max) {
         snprintf(out, max, "%s%s", local ? "http://" : "https://", p);
         return;
     }
-    Buf b = {0};
-    buf_adds(&b, SEARCH_URL);
-    url_encode_component(p, &b);
-    buf_addc(&b, 0);
+    CBuf b = {0};
+    c_buf_adds(&b, SEARCH_URL);
+    c_url_encode_component(p, &b);
+    c_buf_addc(&b, 0);
     copy_str(out, b.data, max);
-    buf_free(&b);
+    c_buf_free(&b);
 }
 
 static void go_typed(void) {
@@ -1008,7 +1007,7 @@ static void go_forward(void) {
 static void reload(void) {
     Tab *t = T();
     if (!t) return;
-    if (t->main) { fetch_free(t->main); t->main = 0; dirty_chrome = 1; return; }   /* stop */
+    if (t->main) { c_fetch_free(t->main); t->main = 0; dirty_chrome = 1; return; }   /* stop */
     navigate(t, t->url[0] ? t->url : "about:start", NAV_RELOAD);
 }
 
@@ -1025,36 +1024,36 @@ static const char *field_value(Node *n) {
 }
 
 /* the form's data, either "a=1&b=2" or multipart (with files) */
-typedef struct { Buf *b; int multipart; } FormOut;
+typedef struct { CBuf *b; int multipart; } FormOut;
 #define BOUNDARY "----ColibriBrowserForm7d3f9a2c"
 
 static void form_add(FormOut *o, const char *name, const char *value, int is_file) {
-    Buf *b = o->b;
+    CBuf *b = o->b;
     if (!o->multipart) {
-        if (b->len) buf_addc(b, '&');
-        url_encode_component(name, b);
-        buf_addc(b, '=');
+        if (b->len) c_buf_addc(b, '&');
+        c_url_encode_component(name, b);
+        c_buf_addc(b, '=');
         if (is_file) { const char *sl = strrchr(value, '/'); value = sl ? sl + 1 : value; }   /* only the name */
-        url_encode_component(value, b);
+        c_url_encode_component(value, b);
         return;
     }
-    buf_adds(b, "--" BOUNDARY "\r\nContent-Disposition: form-data; name=\"");
-    buf_adds(b, name);
-    buf_adds(b, "\"");
+    c_buf_adds(b, "--" BOUNDARY "\r\nContent-Disposition: form-data; name=\"");
+    c_buf_adds(b, name);
+    c_buf_adds(b, "\"");
     if (is_file) {
         const char *sl = strrchr(value, '/');
-        buf_adds(b, "; filename=\"");
-        buf_adds(b, value[0] ? (sl ? sl + 1 : value) : "");
-        buf_adds(b, "\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+        c_buf_adds(b, "; filename=\"");
+        c_buf_adds(b, value[0] ? (sl ? sl + 1 : value) : "");
+        c_buf_adds(b, "\"\r\nContent-Type: application/octet-stream\r\n\r\n");
         size_t n = 0;
         char *d = value[0] ? read_file(value, &n) : 0;
-        if (d) buf_add(b, d, n);
+        if (d) c_buf_add(b, d, n);
         free(d);
     } else {
-        buf_adds(b, "\r\n\r\n");
-        buf_adds(b, value);
+        c_buf_adds(b, "\r\n\r\n");
+        c_buf_adds(b, value);
     }
-    buf_adds(b, "\r\n");
+    c_buf_adds(b, "\r\n");
 }
 
 static void collect_fields(Node *n, Node *submitter, FormOut *o) {
@@ -1119,11 +1118,11 @@ static void submit_form_now(Tab *t, Node *form, Node *submitter) {
     const char *method = node_attr(form, "method");
     const char *enctype = node_attr(form, "enctype");
     int post = method && str_ieq(method, "post");
-    Buf data = {0};
+    CBuf data = {0};
     FormOut o = {&data, post && enctype && str_ieq(enctype, "multipart/form-data")};
     collect_fields(form, submitter, &o);
-    if (o.multipart) buf_adds(&data, "--" BOUNDARY "--\r\n");
-    buf_addc(&data, 0);
+    if (o.multipart) c_buf_adds(&data, "--" BOUNDARY "--\r\n");
+    c_buf_addc(&data, 0);
     data.len--;
     const char *action = node_attr(form, "action");
     if (action && !strcmp(action, "about:start")) {
@@ -1133,31 +1132,31 @@ static void submit_form_now(Tab *t, Node *form, Node *submitter) {
             if (t->lay.items[i].kind == IT_FIELD && q && q->form_value && q->form_value[0]) {
                 char url[2048];
                 address_to_url(q->form_value, url, sizeof(url));
-                buf_free(&data);
+                c_buf_free(&data);
                 if (url[0]) navigate(t, url, NAV_NEW);
                 return;
             }
         }
-        buf_free(&data);
+        c_buf_free(&data);
         return;
     }
     if (submitter && node_attr(submitter, "formaction")) action = node_attr(submitter, "formaction");
     char url[2048];
-    url_resolve(t->doc->base_url, action && action[0] ? action : t->url, url, sizeof(url));
+    c_url_resolve(t->doc->base_url, action && action[0] ? action : t->url, url, sizeof(url));
     if (post) {
         navigate_post(t, url, NAV_NEW, data.data ? data.data : "", data.len,
                       o.multipart ? "multipart/form-data; boundary=" BOUNDARY : "application/x-www-form-urlencoded");
     } else {
         url[strcspn(url, "?#")] = 0;
-        Buf u = {0};
-        buf_adds(&u, url);
-        buf_addc(&u, '?');
-        if (data.len) buf_add(&u, data.data, data.len);
-        buf_addc(&u, 0);
+        CBuf u = {0};
+        c_buf_adds(&u, url);
+        c_buf_addc(&u, '?');
+        if (data.len) c_buf_add(&u, data.data, data.len);
+        c_buf_addc(&u, 0);
         navigate(t, u.data, NAV_NEW);
-        buf_free(&u);
+        c_buf_free(&u);
     }
-    buf_free(&data);
+    c_buf_free(&data);
 }
 
 /* accept="image/(any),.pdf" -> "png jpg jpeg gif bmp pdf" (what the Open window shows) */
@@ -1184,7 +1183,7 @@ static void accept_types(const char *accept, char *out, int max) {
 static int start_job(int kind, Tab *t, int css, Image *img, const char *url) {
     for (int i = 0; i < JOBS; i++)
         if (!jobs[i].kind) {
-            Fetch *f = fetch_start(url);
+            CFetch *f = c_fetch_start(url);
             if (!f) return 0;
             jobs[i] = (Job){kind, f, t, t->doc, css, img};
             return 1;
@@ -1217,7 +1216,7 @@ static void job_done(Job *j) {
     if (j->kind == J_CSS) {
         if (j->doc == t->doc && j->css < t->doc->ncss) {
             size_t n;
-            char *body = fetch_ok(j->f) && fetch_status(j->f) < 400 ? fetch_take_body(j->f, &n) : 0;
+            char *body = c_fetch_ok(j->f) && c_fetch_status(j->f) < 400 ? c_fetch_take_body(j->f, &n) : 0;
             t->doc->css[j->css].text = body ? body : strdup("");
             if (t->css_pending > 0) t->css_pending--;
             if (t->laid) { t->restyle = 1; t->relayout = 1; t->relayout_at = c_millis() + 200; }
@@ -1226,7 +1225,7 @@ static void job_done(Job *j) {
     } else if (j->kind == J_IMG) {
         Image *im = j->img;
         size_t n;
-        char *body = fetch_ok(j->f) && fetch_status(j->f) < 400 ? fetch_body(j->f, &n) : 0;
+        char *body = c_fetch_ok(j->f) && c_fetch_status(j->f) < 400 ? c_fetch_body(j->f, &n) : 0;
         uint64_t d0 = c_millis();
         im->state = body && image_decode((unsigned char *)body, n, im) == 0 ? IMG_OK : IMG_FAILED;
         perf.img += c_millis() - d0;
@@ -1243,7 +1242,7 @@ static void job_done(Job *j) {
             } else t->repaint = 1;
         }
     }
-    fetch_free(j->f);
+    c_fetch_free(j->f);
     memset(j, 0, sizeof(Job));
 }
 
@@ -1330,14 +1329,14 @@ static void pump(void) {
     uint64_t start = c_millis();
     for (int i = 0; i < ntabs; i++) {
         Tab *t = tabs[i];
-        int was_connecting = t->main && fetch_connecting(t->main);
-        if (t->main && fetch_pump(t->main)) { main_done(t); dirty_chrome = 1; }
-        else if (t->main && was_connecting != fetch_connecting(t->main)) dirty_chrome = 1;
+        int was_connecting = t->main && c_fetch_connecting(t->main);
+        if (t->main && c_fetch_pump(t->main)) { main_done(t); dirty_chrome = 1; }
+        else if (t->main && was_connecting != c_fetch_connecting(t->main)) dirty_chrome = 1;
         if (c_millis() - start > 40) break;
     }
     for (int i = 0; i < JOBS; i++) {
         if (!jobs[i].kind) continue;
-        if (fetch_pump(jobs[i].f)) {
+        if (c_fetch_pump(jobs[i].f)) {
             int img = jobs[i].kind == J_IMG;
             job_done(&jobs[i]);
             if (img && scrolling()) break;              /* unpacking pictures takes a while: one per round while scrolling */
@@ -1411,9 +1410,9 @@ static void bubble_text(char *text, int max) {
     if (hover_link[0]) copy_str(text, hover_link, max);
     else if (t && t->main) {
         char host[256] = "";
-        Url u;
-        if (!url_parse(t->pending_url, &u)) copy_str(host, u.host, sizeof(host));
-        snprintf(text, max, c_tr(fetch_connecting(t->main) ? "Connecting to %s..." : "Waiting for %s..."), host);
+        CUrl u;
+        if (!c_url_parse(t->pending_url, &u)) copy_str(host, u.host, sizeof(host));
+        snprintf(text, max, c_tr(c_fetch_connecting(t->main) ? "Connecting to %s..." : "Waiting for %s..."), host);
     } else if (t && loading(t)) copy_str(text, c_tr("Loading pictures..."), max);
 }
 
@@ -1646,8 +1645,8 @@ static void request_icon(Tab *t, const char *url) {
     char u[1100];
     if (t->doc->icon_url[0]) copy_str(u, t->doc->icon_url, sizeof(u));
     else {
-        Url p;
-        if (url_parse(url, &p)) return;
+        CUrl p;
+        if (c_url_parse(url, &p)) return;
         int def = (!strcmp(p.scheme, "https") && p.port == 443) || (!strcmp(p.scheme, "http") && p.port == 80);
         if (def) snprintf(u, sizeof(u), "%s://%s/favicon.ico", p.scheme, p.host);
         else snprintf(u, sizeof(u), "%s://%s:%d/favicon.ico", p.scheme, p.host, p.port);
@@ -2103,8 +2102,8 @@ static void command(int id) {
     case M_CLOSE_TAB: close_tab(cur); break;
     case M_REOPEN: if (nclosed) { new_tab(closed_urls[0], 1); memmove(closed_urls[0], closed_urls[1], sizeof(closed_urls[0]) * 7); nclosed--; } break;
     case M_LOCATION: focus_address(); break;
-    case M_RELOAD: if (t && t->main) { fetch_free(t->main); t->main = 0; } reload(); break;
-    case M_STOP: if (t && t->main) { fetch_free(t->main); t->main = 0; cancel_jobs(t); dirty_chrome = 1; } break;
+    case M_RELOAD: if (t && t->main) { c_fetch_free(t->main); t->main = 0; } reload(); break;
+    case M_STOP: if (t && t->main) { c_fetch_free(t->main); t->main = 0; cancel_jobs(t); dirty_chrome = 1; } break;
     case M_BOOKBAR:
         show_bookbar = !show_bookbar;
         c_pref_set_int("bookmarks_bar", C_PREF_BOOL, show_bookbar);
@@ -2157,7 +2156,7 @@ static void link_url(Tab *t, Node *a, char *out, int max) {
     const char *href = node_attr(a, "href");
     out[0] = 0;
     if (!href || !t->doc) return;
-    url_resolve(t->doc->base_url, href, out, max);
+    c_url_resolve(t->doc->base_url, href, out, max);
 }
 
 static int hit_tab(int mx, int my, int *close) {
@@ -2717,6 +2716,7 @@ int main(int argc, char **argv) {
     int opened = 0;
     for (int i = 0; i < 5 && !opened; i++) opened = c_window_open(&win, sizes[i][0], sizes[i][1], "Browser", WINDOW_RESIZABLE) >= 0;
     if (!opened) return 1;
+    c_fetch_identity(NET_USER_AGENT, NET_ACCEPT, NET_LANGUAGE);
     setup_fonts();
     load_colors();
     show_bookbar = (int)c_pref_int("bookmarks_bar", 1);

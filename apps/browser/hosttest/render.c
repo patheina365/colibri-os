@@ -34,10 +34,10 @@ static char *fetch(const char *url, size_t *n) {
     snprintf(cmd, sizeof(cmd), "mkdir -p /tmp/bt/cache; f=/tmp/bt/cache/%08x; [ -f $f ] || curl -sL --compressed --max-time 20 -A 'Mozilla/5.0' '%s' -o $f; cat $f", h, url);
     FILE *p = popen(cmd, "r");
     if (!p) return 0;
-    Buf b = {0};
+    CBuf b = {0};
     char tmp[65536];
     size_t k;
-    while ((k = fread(tmp, 1, sizeof(tmp), p)) > 0) buf_add(&b, tmp, k);
+    while ((k = fread(tmp, 1, sizeof(tmp), p)) > 0) c_buf_add(&b, tmp, k);
     pclose(p);
     *n = b.len;
     return b.data;
@@ -49,15 +49,15 @@ Image *image_get(const char *url) {
     Image *im = calloc(1, sizeof(Image));
     im->url = strdup(url);
     im->state = IMG_FAILED;
-    Url u;
+    CUrl u;
     if (getenv("NOIMG")) { im->next = images; images = im; return im; }
-    if (url_parse(url, &u) == 0 && (!strcmp(u.scheme, "http") || !strcmp(u.scheme, "https"))) {
+    if (c_url_parse(url, &u) == 0 && (!strcmp(u.scheme, "http") || !strcmp(u.scheme, "https"))) {
         size_t n;
         unsigned char *d = (unsigned char *)fetch(url, &n);
         if (d && image_decode(d, n, im) == 0) im->state = IMG_OK;
         else fprintf(stderr, "image failed: %s\n", url);
         free(d);
-    } else if (url_parse(url, &u) == 0 && !strcmp(u.scheme, "file")) {
+    } else if (c_url_parse(url, &u) == 0 && !strcmp(u.scheme, "file")) {
         FILE *f = fopen(u.path, "rb");
         if (f) {
             fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
@@ -88,12 +88,12 @@ static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
 static void load_css(Document *d) {
     for (int i = 0; i < d->ncss; i++) {
         if (!d->css[i].url) continue;
-        Url u;
-        if (url_parse(d->css[i].url, &u) == 0 && strcmp(u.scheme, "file")) {
+        CUrl u;
+        if (c_url_parse(d->css[i].url, &u) == 0 && strcmp(u.scheme, "file")) {
             size_t m;
             d->css[i].text = fetch(d->css[i].url, &m);
             fprintf(stderr, "css %s: %zu bytes\n", d->css[i].url, m);
-        } else if (url_parse(d->css[i].url, &u) == 0 && !strcmp(u.scheme, "file")) {
+        } else if (c_url_parse(d->css[i].url, &u) == 0 && !strcmp(u.scheme, "file")) {
             size_t m;
             char *t = read_file(u.path, &m);
             if (t) d->css[i].text = t;
@@ -133,7 +133,7 @@ static void run_js(Document *d, Layout *l, const char *url, int W) {
     char nav[2048];
     if (js && js_take_nav(js, nav, sizeof(nav))) fprintf(stderr, "js navigates to %s\n", nav);
     fprintf(stderr, "js: %.0f ms, changes %d, forced layouts %d (%.0f ms), title now: %s\n", now() - j0, changed, hook_n, hook_ms, d->title);
-    if (getenv("DOM")) { Buf b = {0}; html_serialize(d->root, &b, 0); fwrite(b.data, 1, b.len, stdout); buf_free(&b); }
+    if (getenv("DOM")) { CBuf b = {0}; html_serialize(d->root, &b, 0); fwrite(b.data, 1, b.len, stdout); c_buf_free(&b); }
     if (changed & JS_CH_DOM) {
         css_compute(d, W);
         layout_free(l);

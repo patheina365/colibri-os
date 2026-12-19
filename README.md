@@ -183,7 +183,7 @@ Parts made by others keep their own licences:
 | Part | Licence |
 |---|---|
 | DOOM (`apps/doom`), from doomgeneric | GPL 2, the shareware WAD by id Software |
-| BearSSL (`apps/browser/bearssl`) | MIT |
+| BearSSL (`crypto/bearssl`) | MIT |
 | Monocypher (`crypto`) | BSD 2-clause or CC0 |
 | uACPI (`drivers/acpi/uacpi`) | MIT |
 | Fonts (`system/fonts`, `tools/fonts`) | see the licence file next to each font |

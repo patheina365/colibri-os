@@ -406,14 +406,14 @@ static void collect_text(Atoms *at, Node *n) {
                 if (e > k) {
                     if (ws == WS_PRE) {
                         /* keep inner spaces: copy with tabs made into spaces */
-                        Buf b = {0};
+                        CBuf b = {0};
                         for (int q = k; q < e; q++) {
-                            if (t[q] == '\t') buf_add(&b, "    ", 4);
-                            else if (t[q] != '\r') buf_addc(&b, t[q]);
+                            if (t[q] == '\t') c_buf_add(&b, "    ", 4);
+                            else if (t[q] != '\r') c_buf_addc(&b, t[q]);
                         }
                         const char *w = arena_strndup(&at->c->l->text, b.data ? b.data : "", b.len);
                         add_word(at, s, font, w, (int)b.len, 0, at->started);
-                        buf_free(&b);
+                        c_buf_free(&b);
                     } else add_word(at, s, font, t + k, e - k, sp, sp == 0 && !first ? 1 : (sp == 0 && at->started));
                     first = 0;
                 } else if (sp && ws == WS_PRE_WRAP) {
@@ -503,7 +503,7 @@ static void replaced_size(Ctx *c, Node *n, int cw, int *w, int *h) {
             }
             if (src && src[0]) {
                 char abs[2048];
-                url_resolve(c->d->base_url, src, abs, sizeof(abs));
+                c_url_resolve(c->d->base_url, src, abs, sizeof(abs));
                 n->img = image_get(abs);
             }
         }
@@ -832,7 +832,7 @@ static int line_runs(Lines *L, Run *runs, int max, int *total) {
             continue;
         }
         int j = i;
-        Buf b = {0};
+        CBuf b = {0};
         int lead = i > 0 ? L->f[i].spaces * a->spacew : 0;      /* the space before belongs to nobody */
         while (j < L->nf) {
             Atom *x = &L->at->a[L->f[j].atom];
@@ -841,12 +841,12 @@ static int line_runs(Lines *L, Run *runs, int max, int *total) {
                           x->link != a->link || x->bgnode != a->bgnode || x->valign != a->valign || x->s->letter_spacing)) break;
             int sp = L->f[j].spaces;
             if (j == 0 || j == i) sp = 0;
-            for (int k = 0; k < sp; k++) buf_addc(&b, ' ');
-            buf_add(&b, L->f[j].text, L->f[j].len);
+            for (int k = 0; k < sp; k++) c_buf_addc(&b, ' ');
+            c_buf_add(&b, L->f[j].text, L->f[j].len);
             j++;
         }
         const char *text = arena_strndup(&c->l->text, b.data ? b.data : "", b.len);
-        buf_free(&b);
+        c_buf_free(&b);
         int w = c_text_width(text, a->font);
         if (a->s->letter_spacing) w += a->s->letter_spacing * (int)strlen(text);
         runs[nr++] = (Run){i, j, w, text, lead};

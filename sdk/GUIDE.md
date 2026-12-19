@@ -771,24 +771,34 @@ c_net_info(&n);
 if (n.state == 3) printf("Address %s\n", c_ip_text(n.ip));   /* 3 = connected */
 ```
 
-### Fetching a web page or a file (HTTP)
+### Fetching a web page or a file (HTTP and HTTPS)
+
+`c_fetch` does the whole job: name lookup, connection, encryption (HTTPS),
+redirects, packed answers. It goes step by step, so your window stays usable:
 
 ```c
-unsigned ip;
-if (c_dns_lookup("example.com", &ip, 3000) == 0) {
-    int h = c_tcp_connect(ip, 80, 5000);
-    if (h >= 0) {
-        const char *ask = "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n";
-        c_tcp_send(h, ask, strlen(ask));
-        char buf[4096]; int n;
-        while ((n = c_tcp_recv(h, buf, sizeof(buf), 5000)) > 0) { /* use buf */ }
-        c_tcp_close(h);
-    }
+CFetch *f = c_fetch_start("https://example.com/list.json");
+for (;;) {                                   /* or: once each time round your event loop */
+    if (c_fetch_pump(f)) break;              /* 1 = finished */
+    c_event(&e, 20);                         /* keep drawing and answering meanwhile */
 }
+if (c_fetch_ok(f) && c_fetch_status(f) == 200) {
+    size_t n;
+    char *text = c_fetch_body(f, &n);        /* the whole answer, with a NUL after it */
+    ...
+} else printf("%s\n", c_fetch_error(f));    /* what went wrong, in plain words */
+c_fetch_free(f);
 ```
 
-- `c_ping(ip, 1000)`: the round trip in ms; negative = no answer
-- HTTPS (encrypted) is only done by the browser itself for now.
+- HTTPS checks the site's certificate for real (the roots in `/system/certs/roots.pem`).
+  A wrong, expired or unknown certificate fails: there is no "continue anyway".
+- `c_fetch_post(url, body, len, "application/json")` sends something;
+  `c_fetch_request("PUT", url, "Name: value\r\n", body, len, type)` any method with your own headers.
+- `c_fetch_identity("MyApp/1.0", 0, 0)` says who is asking (User-Agent).
+- Web addresses: `c_url_parse`, `c_url_resolve` (a link against its page), `c_url_encode_component`.
+- Your own protocol over TCP: `c_dns_lookup`, `c_tcp_connect`, `c_tcp_send`, `c_tcp_recv`;
+  encrypted with `c_tls_new(socket, host)`, `c_tls_handshake`, `c_tls_send`, `c_tls_recv`.
+- `c_ping(ip, 1000)`: the round trip in ms; negative = no answer.
 
 ### Wi-Fi
 

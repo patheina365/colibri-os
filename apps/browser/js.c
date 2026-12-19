@@ -6,7 +6,6 @@
    on top of them. Nodes stay in the document's arena until the page goes, so a number
    stays valid even after its node was removed from the tree. */
 #include "js.h"
-#include "net.h"
 #include "../../extern.nosync/quickjs-ng/quickjs.h"
 #include <colibri.h>
 #include <ctype.h>
@@ -30,7 +29,7 @@ static const char prelude_src[] = {
 enum { S_WAIT, S_LOADING, S_READY, S_DONE };
 typedef struct {
     Node *n;
-    Fetch *f;
+    CFetch *f;
     char *src;
     size_t len;
     int state;
@@ -38,7 +37,7 @@ typedef struct {
     char url[1024];
 } Script;
 
-typedef struct { int id; Fetch *f; } Req;
+typedef struct { int id; CFetch *f; } Req;
 
 struct JsPage {
     JSRuntime *rt;
@@ -140,9 +139,9 @@ static int is_comment(const Node *n) { return n->type == N_COMMENT; }
 static int is_fragment(const Node *n) { return n->type == N_ELEMENT && n->name && !strcmp(n->name, "#fragment"); }
 
 /* the text of every text node below n (textContent) */
-static void all_text(const Node *n, Buf *b) {
+static void all_text(const Node *n, CBuf *b) {
     for (const Node *c = dom_first(n); c; c = dom_next(c)) {
-        if (c->type == N_TEXT) buf_add(b, c->text, c->text_len);
+        if (c->type == N_TEXT) c_buf_add(b, c->text, c->text_len);
         else if (c->type == N_ELEMENT && !is_comment(c)) all_text(c, b);
     }
 }
@@ -226,25 +225,25 @@ static void run_source(JsPage *p, Node *script, const char *src, size_t len, con
 }
 
 static void run_inline(JsPage *p, Node *n) {
-    Buf b = {0};
-    for (Node *c = dom_first(n); c; c = dom_next(c)) if (c->type == N_TEXT) buf_add(&b, c->text, c->text_len);
+    CBuf b = {0};
+    for (Node *c = dom_first(n); c; c = dom_next(c)) if (c->type == N_TEXT) c_buf_add(&b, c->text, c->text_len);
     char name[160];
     snprintf(name, sizeof(name), "%.120s (inline)", p->url);
-    if (b.len) { buf_addc(&b, 0); run_source(p, n, b.data, b.len - 1, name); }
-    buf_free(&b);
+    if (b.len) { c_buf_addc(&b, 0); run_source(p, n, b.data, b.len - 1, name); }
+    c_buf_free(&b);
 }
 
 static char *read_local(const char *url, size_t *n) {
-    Url u;
-    if (url_parse(url, &u)) return 0;
+    CUrl u;
+    if (c_url_parse(url, &u)) return 0;
     FILE *f = fopen(u.path, "rb");
     if (!f) return 0;
-    Buf b = {0};
+    CBuf b = {0};
     char tmp[4096];
     size_t k;
-    while ((k = fread(tmp, 1, sizeof(tmp), f)) > 0) buf_add(&b, tmp, k);
+    while ((k = fread(tmp, 1, sizeof(tmp), f)) > 0) c_buf_add(&b, tmp, k);
     fclose(f);
-    buf_addc(&b, 0);
+    c_buf_addc(&b, 0);
     *n = b.len - 1;
     return b.data;
 }
@@ -267,7 +266,7 @@ static void add_script(JsPage *p, Node *n, int dynamic, int at) {
     n->flags |= NF_JS_SEEN;
     const char *src = node_attr(n, "src");
     if (src && src[0]) {
-        url_resolve(p->d->base_url, src, s->url, sizeof(s->url));
+        c_url_resolve(p->d->base_url, src, s->url, sizeof(s->url));
         if (!strncmp(s->url, "file:", 5)) {
             s->src = read_local(s->url, &s->len);
             s->state = s->src ? S_READY : S_DONE;
@@ -328,16 +327,16 @@ static void pump_scripts(JsPage *p) {
     for (int i = 0; i < p->nscripts; i++) {
         Script *s = &p->scripts[i];
         if (s->state == S_WAIT && busy < 6) {
-            s->f = fetch_start(s->url);
+            s->f = c_fetch_start(s->url);
             s->state = s->f ? S_LOADING : S_DONE;
             if (s->f) busy++;
         }
-        if (s->state == S_LOADING && s->f && fetch_pump(s->f)) {
+        if (s->state == S_LOADING && s->f && c_fetch_pump(s->f)) {
             size_t n = 0;
-            s->src = fetch_ok(s->f) && fetch_status(s->f) < 400 ? fetch_take_body(s->f, &n) : 0;
+            s->src = c_fetch_ok(s->f) && c_fetch_status(s->f) < 400 ? c_fetch_take_body(s->f, &n) : 0;
             s->len = s->src ? n : 0;
             if (!s->src) fprintf(stderr, "[js] could not load %s\n", s->url);
-            fetch_free(s->f);
+            c_fetch_free(s->f);
             s->f = 0;
             s->state = S_READY;
         }
@@ -393,10 +392,10 @@ NATIVE(n_text) {
     P; NODE(0);
     if (n->type == N_TEXT || n->type == N_COMMENT) return JS_NewStringLen(ctx, n->text ? n->text : "", n->text_len);
     if (n->type == N_DOCUMENT) return JS_NULL;
-    Buf b = {0};
+    CBuf b = {0};
     all_text(n, &b);
     JSValue r = JS_NewStringLen(ctx, b.data ? b.data : "", b.len);
-    buf_free(&b);
+    c_buf_free(&b);
     return r;
 }
 
@@ -563,10 +562,10 @@ NATIVE(n_insert_html) {                               /* insertAdjacentHTML: 0 b
 NATIVE(n_html) {
     P; NODE(0);
     int outer = argc > 1 && JS_ToBool(ctx, argv[1]);
-    Buf b = {0};
+    CBuf b = {0};
     html_serialize(n, &b, outer);
     JSValue r = JS_NewStringLen(ctx, b.data ? b.data : "", b.len);
-    buf_free(&b);
+    c_buf_free(&b);
     return r;
 }
 
@@ -608,10 +607,10 @@ NATIVE(n_value) {
     P; NODE(0);
     if (n->form_value) return JS_NewString(ctx, n->form_value);
     if (n->tag == T_TEXTAREA) {
-        Buf b = {0};
+        CBuf b = {0};
         all_text(n, &b);
         JSValue r = JS_NewStringLen(ctx, b.data ? b.data : "", b.len);
-        buf_free(&b);
+        c_buf_free(&b);
         return r;
     }
     if (n->tag == T_SELECT) {
@@ -796,10 +795,10 @@ NATIVE(n_set_url) {                                   /* history.pushState: the 
     const char *s = JS_ToCString(ctx, argv[0]);
     if (!s) return JS_EXCEPTION;
     char abs[2048];
-    url_resolve(p->url, s, abs, sizeof(abs));
+    c_url_resolve(p->url, s, abs, sizeof(abs));
     JS_FreeCString(ctx, s);
-    Url a, b;
-    if (!url_parse(abs, &a) && !url_parse(p->url, &b) && !strcmp(a.host, b.host) && !strcmp(a.scheme, b.scheme)) {
+    CUrl a, b;
+    if (!c_url_parse(abs, &a) && !c_url_parse(p->url, &b) && !strcmp(a.host, b.host) && !strcmp(a.scheme, b.scheme)) {
         snprintf(p->url, sizeof(p->url), "%s", abs);
         p->changes |= JS_CH_URL;
     }
@@ -810,7 +809,7 @@ NATIVE(n_nav) {
     P;
     const char *s = JS_ToCString(ctx, argv[0]);
     if (!s) return JS_EXCEPTION;
-    url_resolve(p->url, s, p->nav_url, sizeof(p->nav_url));
+    c_url_resolve(p->url, s, p->nav_url, sizeof(p->nav_url));
     JS_FreeCString(ctx, s);
     p->nav = argc > 1 && JS_ToBool(ctx, argv[1]) ? 2 : 1;
     if (!strncmp(p->nav_url, "javascript:", 11)) p->nav = 0;
@@ -823,7 +822,7 @@ NATIVE(n_resolve) {
     if (!s) return JS_EXCEPTION;
     const char *base = argc > 1 && JS_IsString(argv[1]) ? JS_ToCString(ctx, argv[1]) : 0;
     char out[2048];
-    url_resolve(base ? base : p->d->base_url, s, out, sizeof(out));
+    c_url_resolve(base ? base : p->d->base_url, s, out, sizeof(out));
     JS_FreeCString(ctx, s);
     if (base) JS_FreeCString(ctx, base);
     return JS_NewString(ctx, out);
@@ -863,7 +862,7 @@ NATIVE(n_scroll_to) {
 NATIVE(n_cookie) {
     P;
     char out[4096];
-    net_cookies_for_script(p->url, out, sizeof(out));
+    c_fetch_cookies_for(p->url, out, sizeof(out));
     return JS_NewString(ctx, out);
 }
 
@@ -871,7 +870,7 @@ NATIVE(n_set_cookie) {
     P;
     const char *s = JS_ToCString(ctx, argv[0]);
     if (!s) return JS_EXCEPTION;
-    net_cookie_from_script(p->url, s);
+    c_fetch_cookie_set(p->url, s);
     JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
 }
@@ -895,13 +894,13 @@ NATIVE(n_http) {                                      /* (method, url, headers, 
     int id = 0;
     if (method && url) {
         char abs[2048];
-        url_resolve(p->d->base_url, url, abs, sizeof(abs));
+        c_url_resolve(p->d->base_url, url, abs, sizeof(abs));
         for (int i = 0; i < 16; i++)
             if (!p->reqs[i].f) {
                 /* the Content-Type the page gave goes in the headers; ours only if there is none */
                 const char *type = headers && str_istr(headers, "content-type:") ? "" : "application/octet-stream";
-                Fetch *f = fetch_request(method, abs, headers, body, blen, type);
-                if (f && !(argc > 4 && JS_ToBool(ctx, argv[4]))) fetch_no_cookies(f);   /* another site */
+                CFetch *f = c_fetch_request(method, abs, headers, body, blen, type);
+                if (f && !(argc > 4 && JS_ToBool(ctx, argv[4]))) c_fetch_no_cookies(f);   /* another site */
                 if (f) {
                     id = ++p->next_req;
                     p->reqs[i].id = id;
@@ -922,7 +921,7 @@ NATIVE(n_abort) {
     int id = 0;
     JS_ToInt32(ctx, &id, argv[0]);
     for (int i = 0; i < 16; i++)
-        if (p->reqs[i].f && p->reqs[i].id == id) { fetch_free(p->reqs[i].f); p->reqs[i].f = 0; }
+        if (p->reqs[i].f && p->reqs[i].id == id) { c_fetch_free(p->reqs[i].f); p->reqs[i].f = 0; }
     return JS_UNDEFINED;
 }
 
@@ -1071,8 +1070,8 @@ JsPage *js_page_new(Document *d, const char *url) {
 
 void js_page_free(JsPage *p) {
     if (!p) return;
-    for (int i = 0; i < p->nscripts; i++) { if (p->scripts[i].f) fetch_free(p->scripts[i].f); free(p->scripts[i].src); }
-    for (int i = 0; i < 16; i++) if (p->reqs[i].f) fetch_free(p->reqs[i].f);
+    for (int i = 0; i < p->nscripts; i++) { if (p->scripts[i].f) c_fetch_free(p->scripts[i].f); free(p->scripts[i].src); }
+    for (int i = 0; i < 16; i++) if (p->reqs[i].f) c_fetch_free(p->reqs[i].f);
     if (p->ctx) {
         JS_FreeValue(p->ctx, p->ctl);
         JS_FreeContext(p->ctx);
@@ -1097,20 +1096,20 @@ void js_set_view(JsPage *p, int w, int h, int scroll) {
 static void http_pump(JsPage *p) {
     for (int i = 0; i < 16; i++) {
         Req *r = &p->reqs[i];
-        if (!r->f || !fetch_pump(r->f)) continue;
-        Fetch *f = r->f;
+        if (!r->f || !c_fetch_pump(r->f)) continue;
+        CFetch *f = r->f;
         r->f = 0;
         size_t n = 0;
-        char *body = fetch_ok(f) ? fetch_body(f, &n) : 0;
+        char *body = c_fetch_ok(f) ? c_fetch_body(f, &n) : 0;
         JSValue a[6] = {
             JS_NewInt32(p->ctx, r->id),
-            JS_NewInt32(p->ctx, fetch_ok(f) ? fetch_status(f) : 0),
-            JS_NewString(p->ctx, fetch_headers(f)),
+            JS_NewInt32(p->ctx, c_fetch_ok(f) ? c_fetch_status(f) : 0),
+            JS_NewString(p->ctx, c_fetch_headers(f)),
             body ? JS_NewStringLen(p->ctx, body, n) : JS_NewString(p->ctx, ""),
-            JS_NewString(p->ctx, fetch_url(f)),
-            fetch_ok(f) ? JS_NULL : JS_NewString(p->ctx, fetch_error(f)),
+            JS_NewString(p->ctx, c_fetch_url(f)),
+            c_fetch_ok(f) ? JS_NULL : JS_NewString(p->ctx, c_fetch_error(f)),
         };
-        fetch_free(f);
+        c_fetch_free(f);
         JS_FreeValue(p->ctx, call_ctl(p, "httpDone", 6, a, SLICE_SCRIPT));
     }
 }

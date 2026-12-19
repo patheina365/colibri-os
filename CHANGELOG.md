@@ -14,6 +14,19 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.1.1 — 19.12.2026
+
+Kleine Version: Schluss mit dem kurzen Einfrieren.
+
+- **Kein Einfrieren mehr beim WLAN-Einschalten (hoffentlich):** Die zentrale Sperre im Kern ist jetzt fair – wer
+  wartet, kommt der Reihe nach dran. Vorher wartete auf einem PC mit 12 Kernen ein Kern über 100 ms, obwohl niemand die Sperre
+  länger als 15 ms hielt. Auf echter Hardware noch zu prüfen.
+- **Netz bleibt während Nvidia:** Jeder Treiber-Helfer (WLAN, Nvidia, Stick-Speichern, Akku) hat jetzt seinen
+  eigenen Prozessorkern. Vorher teilten sich alle einen, und während Nvidia die Karte startete, war der PC nicht
+  im Netz.
+- **Sichere Downloads für alle:** HTTPS lebt jetzt im SDK statt nur im Browser. `curl` kann https, und es gibt
+  dieselbe Liste der Stammzertifikate für Colibri-Apps und Linux-Programme (`/system/certs/roots.pem`).
+
 ## 0.9.1.0 — 19.12.2026
 
 Mittlere Version: Speicher für große Dateien, Dateien über SSH, Internet für Linux-Programme und ein einheitlicheres Aussehen.

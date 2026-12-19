@@ -88,3 +88,12 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   onto the desktop.
 - **Desktop:** an app shortcut's menu says "Remove from Desktop".
 - **Buttons:** flat and softly rounded like the cards and fields, in every app.
+
+## 0.9.1.1
+
+- **No more short freezes:** the big kernel lock is fair now (ticket order). On a 12-core PC a core waited over
+  100 ms while nobody held the lock longer than 15 ms.
+- **Drivers don't stop each other:** each driver worker (WiFi, Nvidia, stick saving, battery) runs on its own
+  core; while the Nvidia driver started the card, the WiFi stood still before.
+- **HTTPS for every app:** the Browser's HTTP(S) client and TLS (BearSSL) moved into the SDK (`c_fetch_*`);
+  `curl` speaks https; one root certificate file, `/system/certs/roots.pem`, for Colibri apps and Linux programs.

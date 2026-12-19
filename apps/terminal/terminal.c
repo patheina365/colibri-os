@@ -239,7 +239,7 @@ static void b_help(void) {
     out(COL_TEXT, "  remote                let other computers sign in here: on, off, code, remove");
     out(COL_TEXT, "  nslookup name         the address behind a name");
     out(COL_TEXT, "  traceroute name       every router on the way there");
-    out(COL_TEXT, "  curl http://...       fetch a web page as text (no https yet; -O saves it)");
+    out(COL_TEXT, "  curl https://...      fetch a web page as text (-O saves it)");
     out(COL_YELLOW, "With the password:");
     out(COL_TEXT, "  sudo reboot / sudo poweroff   restart / switch off right now");
     out(COL_TEXT, "  sudo shutdown 22:30   switch off at that time");
@@ -270,8 +270,8 @@ static void draw_now(void);
 
 /* runtimes: what programs written for Java, Linux ... can run on */
 
-/* curl http://example.com/       fetch a page (plain http) and show it as text
-   curl -o name http://host/file  save it into a file (also programs, pictures, ...) */
+/* curl https://example.com/      fetch a page (http or https) and show it as text
+   curl -o name https://host/file save it into a file (also programs, pictures, ...) */
 
 
 /* --- Text tools: grep, head, tail, wc, sort -------------------------------- */
