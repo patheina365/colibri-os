@@ -105,3 +105,9 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Switches slide once** even when they show a system state (WiFi, services).
 - **1024 open files per program**, like Linux.
 - The crash vault in graphics memory is no longer used once the Nvidia driver owns the card.
+
+## 0.9.1.3
+
+- **Nvidia stage 3b:** the picture's memory is allocated without display caching (like nvidia-drm's dumb buffers);
+  the screen stayed black because the display engine kept its first picture. The report also says whether the
+  processor reaches the picture's memory.

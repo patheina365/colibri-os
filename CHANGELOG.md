@@ -14,6 +14,12 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.1.3 — 20.12.2026
+
+- **Nvidia Stufe 3b:** Das Bild blieb schwarz, obwohl der Monitor mit 180 Hz lief: Die Grafikkarte hatte sich ihr
+  erstes (schwarzes) Bild gemerkt und nie wieder nachgeschaut. Jetzt liest sie das Bild immer neu. Der Bericht sagt
+  zusätzlich, ob der Prozessor den Bildspeicher erreicht.
+
 ## 0.9.1.2 — 20.12.2026
 
 Kleine Version: das Bild über die Grafikkarte (zum Ausprobieren) und Kleinigkeiten.

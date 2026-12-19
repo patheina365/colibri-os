@@ -469,10 +469,21 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
     mp.type = NVKMS_KAPI_ALLOCATION_TYPE_SCANOUT;
     mp.size = (NvU64)pitch * h;
     mp.useVideoMemory = NV_TRUE;
+    mp.noDisplayCaching = NV_TRUE;                          /* the processor writes into it while it is shown (like
+                                                               nvidia-drm's dumb buffers): without, the display engine
+                                                               keeps its first picture -- black -- and never looks again */
     mp.compressible = &compress;
     if (!(show_mem = kapi.allocateMemory(device, &mp))) { kms_say("  no room for the picture in the card's memory"); goto out; }
     if (!kapi.mapMemory(device, show_mem, NVKMS_KAPI_MAPPING_TYPE_KERNEL, &cpu) || !cpu) {
         kms_say("  the picture's memory cannot be reached from the processor"); goto out;
+    }
+    {                                                         /* does what the processor writes arrive? (one look, logged) */
+        volatile NvU32 *px = (volatile NvU32 *)cpu;
+        NvU32 back;
+        px[0] = 0x12345678u;
+        back = px[0];
+        kms_say("  picture memory at %llx, pitch %u: %s", (NvU64)(NvUPtr)cpu, pitch,
+                back == 0x12345678u ? "the processor reaches it" : "what is written does NOT come back");
     }
     nvkms_memset(cpu, 0, (size_t)pitch * h);                  /* black until Colibri draws into it */
 
