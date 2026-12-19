@@ -23,6 +23,7 @@
 #define LX_MAP_FIXED_NOREPLACE  0x100000
 #define LX_CLONE_VM             0x100
 #define LX_CLONE_SIGHAND        0x800
+#define LX_CLONE_VFORK          0x4000
 #define LX_CLONE_THREAD         0x10000
 #define LX_CLONE_SETTLS         0x80000
 #define LX_CLONE_PARENT_SETTID  0x100000
@@ -277,6 +278,8 @@ static i64 lx_execve(Frame *f, int dirfd, u64 upath, u64 uargv, u64 uenvp) {
 
 /* --- the translator ----------------------------------------------------------- */
 
+static int lx_uid(void) { return current->sudo_until > ticks ? 0 : 1000; }
+
 /* Every call's answer: into rax; a waiting signal comes first (e.g. raise(): Linux delivers before returning) */
 static Frame *lx_answer(Frame *f, i64 ret) {
     f->rax = ret;
@@ -284,9 +287,66 @@ static Frame *lx_answer(Frame *f, i64 ret) {
     return f;
 }
 
-/* clone(flags, stack, ptid, ctid, tls): only threads, no fork */
+/* vfork, clone(CLONE_VM | CLONE_VFORK): a child program that borrows its parent's memory until it calls execve
+   (then it gets memory of its own) or ends; its parent waits that long (lx_vfork_wait). This is how glibc
+   starts programs: posix_spawn, Python's subprocess, Java's ProcessBuilder. (A real fork, with a copy of the
+   memory, is not there.) The child gets the parent's open files, folder and signal handlers. */
+static i64 lx_vfork(Frame *f, u64 stack) {
+    Process *p, *from = current;
+    Thread *t;
+    Frame *cf;
+    u64 fl = (u64)irq_save();
+    p = proc_alloc_slot();
+    if (!p) { irq_restore(fl); return -C_EAGAIN; }
+    p->state = PS_DEAD;                                     /* reserved, but not running yet */
+    p->pid = next_pid++;
+    t = thread_new(p, p->pid);
+    irq_restore(fl);
+    if (!t) { p->state = PS_FREE; return -C_EAGAIN; }
+    memcpy(p->name, from->name, sizeof(p->name));
+    memcpy(p->path, from->path, sizeof(p->path));
+    memcpy(p->cwd, from->cwd, sizeof(p->cwd));
+    p->pml4 = from->pml4;
+    p->vm = from->vm;
+    p->borrowed = from->pid;
+    p->window_next = U_WINDOWS;
+    p->parent = from->pid;
+    p->session = session_of(from);
+    p->user = from->user;
+    p->confined = from->confined;
+    p->sudo_until = from->sudo_until;
+    p->core = from->core;
+    for (int i = 0; i < MAX_FILES; i++)
+        if (from->files[i].used) { p->files[i] = from->files[i]; file_ref(&p->files[i]); }
+    memcpy(sig_table(p), sig_table(from), sizeof(SigAction) * NSIG_);
+    cf = (Frame *)(t->kstack + KSTACK_SIZE - sizeof(Frame));
+    *cf = *f;                                               /* goes on where its parent called, with 0 */
+    cf->rax = 0;
+    if (stack) cf->rsp = stack;
+    t->krsp = (u64)cf;
+    __asm__ volatile("fxsave %0" : "=m"(t->fpu));
+    t->fs_base = cur->fs_base;
+    t->sig_mask = cur->sig_mask;
+    p->start_tick = ticks;
+    p->state = PS_READY;
+    t->state = TS_READY;
+    cur->vfork_child = p->pid;
+    return p->pid;
+}
+
+/* The parent after vfork: comes back here (net_wait) until the child has its own memory or has ended */
+static Frame *lx_vfork_wait(Frame *f, u64 nr) {
+    Process *c = proc_find(cur->vfork_child);
+    if (c && c->borrowed == current->pid && c->state != PS_DEAD && c->state != PS_FREE) return net_wait(f, nr);
+    f->rax = (u64)cur->vfork_child;
+    cur->vfork_child = 0;
+    return lx_answer(f, (i64)f->rax);
+}
+
+/* clone(flags, stack, ptid, ctid, tls): threads, and vfork's kind of child; no fork */
 static i64 lx_clone(Frame *f, u64 a, u64 b, u64 c, u64 d, u64 e) {
     i64 ret;
+    if ((a & (LX_CLONE_VM | LX_CLONE_VFORK | LX_CLONE_THREAD)) == (LX_CLONE_VM | LX_CLONE_VFORK)) return lx_vfork(f, b);
     if ((a & (LX_CLONE_VM | LX_CLONE_SIGHAND | LX_CLONE_THREAD)) != (LX_CLONE_VM | LX_CLONE_SIGHAND | LX_CLONE_THREAD)) return -C_ENOSYS;
     ret = thread_create(f, b, e, (a & LX_CLONE_SETTLS) != 0);
     if (ret > 0) {
@@ -340,7 +400,11 @@ static Frame *lx_memory_threads(Frame *f) {
     case 149: case 150: case 151: case 152: ret = 0; break;                         /* mlock & co: nothing is swapped */
 
     /* threads and waiting */
-    case 56:  ret = lx_clone(f, a, b, c, d, e); break;                              /* clone(flags, stack, ptid, ctid, tls) */
+    case 56:                                                                        /* clone(flags, stack, ptid, ctid, tls) */
+        if (cur->vfork_child) return lx_vfork_wait(f, nr);                          /* (vfork's parent, back again) */
+        ret = lx_clone(f, a, b, c, d, e);
+        if (ret > 0 && cur->vfork_child) return net_wait(f, nr);                    /* wait for the child (lx_vfork_wait) */
+        break;
     case 435: ret = -C_ENOSYS; break;                                               /* clone3: libraries fall back to clone */
     case 186: ret = cur->tid; break;                                                /* gettid */
     case 218: cur->clear_tid = a; ret = cur->tid; break;                            /* set_tid_address */
@@ -404,9 +468,11 @@ static Frame *lx_signals_ids_time(Frame *f) {
     case 234: ret = signal_send((int)a, (int)b, (int)c); break;                     /* tgkill */
 
     /* who am I */
-    case 102: case 104: case 107: case 108: ret = 0; break;                         /* getuid getgid geteuid getegid */
+    /* A Linux program is user 1000 (a normal user, as the first user on a Linux PC), 0 (root) only while it
+       may do sudo things: pip and others warn or refuse when they think they run as root without reason */
+    case 102: case 104: case 107: case 108: ret = lx_uid(); break;                  /* getuid getgid geteuid getegid */
     case 118: case 120:                                                             /* getresuid / getresgid */
-        if (user_ok(a, 4) && user_ok(b, 4) && user_ok(c, 4)) { *(u32 *)a = *(u32 *)b = *(u32 *)c = 0; ret = 0; } else ret = -C_EFAULT;
+        if (user_ok(a, 4) && user_ok(b, 4) && user_ok(c, 4)) { *(u32 *)a = *(u32 *)b = *(u32 *)c = (u32)lx_uid(); ret = 0; } else ret = -C_EFAULT;
         break;
     case 105: case 106: case 113: case 114: case 117: case 119: ret = 0; break;     /* set*id: everyone is the same user here */
     case 111: case 121: case 124: ret = current->pid; break;                        /* getpgrp getpgid getsid */
@@ -580,11 +646,7 @@ static i64 lx_poll(u64 a, u64 b, i64 timeout) {
         short ev = *(short *)(a + i * 8 + 4), rev = 0;
         OpenFile *o = fd_get(fd);
         if (fd < 0) { *(short *)(a + i * 8 + 6) = 0; continue; }
-        if (!o) rev = LX_POLLNVAL;
-        else if (o->pipe) rev = ev & (o->wend ? 4 : 1);                         /* pipes: said ready; read/write wait themselves */
-        else if (o->chr) rev = chardev_poll(o->chr, ev);                         /* a driver's device: it says */
-        else if (o->sock) rev = sock_ready(o->sock, ev);                         /* a socket: bytes there, connected ... */
-        else rev = ev & 5;
+        rev = o ? file_ready(o, ev) : LX_POLLNVAL;                                /* (epoll.c: pipes, devices, sockets ...) */
         *(short *)(a + i * 8 + 6) = rev;
         if (rev) ready++;
     }
@@ -657,7 +719,23 @@ static Frame *lx_files(Frame *f) {
         if (!ret) return f;                                                         /* the new program starts */
         if (ret == LX_AGAIN) { f->rip -= 2; f->rax = nr; return schedule(f); }      /* "syscall" is 2 bytes: run it again */
         break;
-    case 57: case 58: ret = -C_ENOSYS; break;                                       /* fork, vfork: Colibri starts programs new (posix_spawn later) */
+    case 57: ret = -C_ENOSYS; break;                                                /* fork: no copies of a program's memory (vfork is there) */
+    case 58:                                                                        /* vfork */
+        if (cur->vfork_child) return lx_vfork_wait(f, nr);
+        ret = lx_vfork(f, 0);
+        if (ret > 0) return net_wait(f, nr);
+        break;
+    case 213: ret = (int)a > 0 ? ep_create(0) : -C_EINVAL; break;                   /* epoll_create(size) */
+    case 291: ret = a & ~(u64)LX_O_CLOEXEC ? -C_EINVAL : ep_create(a != 0); break;  /* epoll_create1(flags) */
+    case 233: ret = ep_ctl((int)a, (int)b, (int)c, d); break;                       /* epoll_ctl(epfd, op, fd, event) */
+    case 232: case 281: case 441: {                                                 /* epoll_wait, epoll_pwait(.., mask), epoll_pwait2(.., timespec, mask) */
+        int wait;
+        i64 ms = (int)d;
+        if (nr == 441) ms = !d ? -1 : user_ok(d, 16) ? (i64)(((u64 *)d)[0] * 1000 + ((u64 *)d)[1] / 1000000) : 0;
+        ret = ep_wait((int)a, b, (int)c, ms, &wait);
+        if (wait) return net_wait(f, nr);                                           /* nothing yet: look again soon */
+        break;
+    }
     default:
         return 0;
     }

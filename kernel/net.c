@@ -486,6 +486,17 @@ static void dhcp_tick(void) {
 }
 
 /* --- DNS: names into addresses ------------------------------------------------ */
+static int parse_ip(const char *s, u32 *ip);
+
+/* The name server asked: one the user chose ("system.dns", e.g. 1.1.1.1: "sudo ip dns 1.1.1.1"), else the
+   router's (DHCP). Looked up at every question, so a change counts at once. */
+static u32 dns_server(void) {
+    char t[20];
+    u32 ip;
+    int type;
+    if (prefs_get("system.dns", &type, t, sizeof(t)) > 0 && type == C_PREF_TEXT && parse_ip(t, &ip)) return ip;
+    return my_dns;
+}
 typedef struct { char name[128]; u32 ip; u16 id; int state; int tries; u64 sent, expires; } DnsEntry;
 enum { DNS_FREE, DNS_ASKING, DNS_DONE, DNS_FAILED };
 static DnsEntry dns_tab[16];
@@ -515,7 +526,7 @@ static void dns_ask(DnsEntry *e) {
     }
     *p++ = 0;
     put16(p, 1); put16(p + 2, 1); p += 4;
-    udp_send(my_dns, 0xC0DE, 53, (int)(p - q));
+    udp_send(dns_server(), 0xC0DE, 53, (int)(p - q));
     dbg_dns_out++;
     e->sent = ticks; e->tries++;
 }
@@ -1033,7 +1044,7 @@ void net_info(CNetInfo *o) {
     memset(o, 0, sizeof(*o));
     o->wifi = nic_is_wifi;
     o->state = !have_nic ? 0 : net_state;
-    o->ip = my_ip; o->mask = my_mask; o->gateway = my_gw; o->dns = my_dns;
+    o->ip = my_ip; o->mask = my_mask; o->gateway = my_gw; o->dns = dns_server();
     memcpy(o->mac, nic.mac, 6);
     memcpy(o->card, nic.name, sizeof(o->card));
     o->rx = rx_count; o->tx = tx_count;

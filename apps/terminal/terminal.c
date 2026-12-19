@@ -185,6 +185,7 @@ static void b_help(void) {
     out(COL_TEXT, "  ps / top / kill       programs: list / live / end one");
     out(COL_TEXT, "  df / free             free space on the stick / free memory");
     out(COL_TEXT, "  ip / ping google.com  internet: is it connected? does a computer answer?");
+    out(COL_TEXT, "  sudo ip dns 1.1.1.1   find names with that name server (ip dns auto: the router's)");
     out(COL_TEXT, "  nettest               how fast router and internet answer, how much is lost");
     out(COL_TEXT, "  clear                 empty the screen");
     out(COL_YELLOW, "With the password (sudo):");
@@ -536,20 +537,8 @@ static int find_command(const char *name, char *path, int max) {
     struct stat st;
     if (!name || !*name) return 0;
     for (int i = 0; shell_only[i]; i++) if (!strcmp(name, shell_only[i])) return 0;
-    if (strchr(name, '/')) resolve(name, path, max);
-    else {
-        snprintf(path, max, "/system/bin/%s", name);
-        if (stat(path, &st) < 0) {                  /* or a runtime's command: java -> /system/runtimes/java/bin/java */
-            DIR *d = opendir("/system/runtimes");
-            struct dirent *e;
-            while (d && (e = readdir(d))) {
-                if (e->d_name[0] == '.') continue;
-                snprintf(path, max, "/system/runtimes/%s/bin/%s", e->d_name, name);
-                if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) break;
-            }
-            if (d) closedir(d);
-        }
-    }
+    if (!strchr(name, '/')) return c_find_command(name, path, max);    /* /system/bin, the runtimes (the SDK's) */
+    resolve(name, path, max);
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
@@ -698,6 +687,8 @@ static void job_key(int t, int mods) {
 }
 
 /* job_run, step 1: find the n programs, make their pipes and start them. 0 = they run, -1 = they could not */
+static int job_merge[6];                               /* "2>&1" in that part of the line: its errors go where its output goes */
+
 static int job_start(char ***avs, int *acs, int n, int out_file) {
     int in_p[2], out_p[2] = {-1, -1}, err_p[2], mid[6][2], tty_out = !capturing && out_file < 0;
     char paths[6][300];
@@ -722,7 +713,7 @@ static int job_start(char ***avs, int *acs, int n, int out_file) {
         sp.argc = acs[i];
         sp.fd_in = i == 0 ? in_p[0] : mid[i - 1][0];
         sp.fd_out = i == n - 1 ? (out_file >= 0 ? out_file : out_p[1]) : mid[i][1];
-        sp.fd_err = err_p[1];
+        sp.fd_err = job_merge[i] ? sp.fd_out : err_p[1];
         sp.cwd = cwd;
         job_pids[i] = c_spawn_ex(&sp);
         if (job_pids[i] < 0) { out(COL_ERROR, "%s: could not start", avs[i][0]); job_pids[i] = 0; }
@@ -1014,11 +1005,22 @@ static void run_one(char *line) {
     last_status = 0;
     if (!*p) return;
     if (!strncmp(p, "sudo", 4) && (p[4] == ' ' || !p[4]) && !sudo_program(p)) { run(p); return; }   /* built-in sudo runs the rest itself */
-    /* split at | (not inside "quotes"), find > in the last part */
+    /* split at | (not inside "quotes"), take out 2>&1, find > in the last part */
     stages[ns++] = p;
     for (char *c = p; *c; c++) {
         if (*c == '"') quote = !quote;
         else if (!quote && *c == '|' && ns < 6) { *c = 0; stages[ns++] = c + 1; }
+    }
+    for (int i = 0; i < 6; i++) job_merge[i] = 0;
+    for (int i = 0; i < ns; i++) {
+        quote = 0;
+        for (char *c = stages[i]; *c; c++) {
+            if (*c == '"') quote = !quote;
+            else if (!quote && !strncmp(c, "2>&1", 4) && (c == stages[i] || c[-1] == ' ') && (!c[4] || c[4] == ' ')) {
+                memset(c, ' ', 4);
+                job_merge[i] = 1;
+            }
+        }
     }
     quote = 0;
     for (char *c = stages[ns - 1]; *c; c++) {

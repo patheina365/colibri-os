@@ -72,9 +72,9 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 
 | Package | Version | What it is | Size |
 |---|---|---|---|
-| [Java](../../tree/package/java) | 21.0.13 | Java 21 for programs written in Java | 158.2 MB |
-| [Linux Base](../../tree/package/linux) | 1.1 | What Linux programs need to start: musl 1.2.5 (Java uses it) and glibc 2.41 from Debian (most Linux programs and graphics drivers use it) | 4.7 MB |
-| [Python](../../tree/package/python) | 3.13.18-2 | Python 3.13 for scripts and programs written in Python: python3 and python in the Terminal | 47.4 MB |
+| [Java](../../tree/package/java) | 21.0.13-2 | Java 21 for programs written in Java | 159.0 MB |
+| [Linux Base](../../tree/package/linux) | 2.0 | What Linux programs need to start: glibc 2.41 from Debian, the C library almost every Linux program is built for (Java, Python, graphics drivers ...) | 3.5 MB |
+| [Python](../../tree/package/python) | 3.13.18-3 | Python 3.13 for scripts and programs written in Python: python3 and python in the Terminal, pip for packages (python3 -m pip install --user NAME) | 47.3 MB |
 
 ### Tests
 

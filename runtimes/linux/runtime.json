@@ -1,12 +1,10 @@
 {
   "name": "Linux Base",
   "group": "Runtimes",
-  "version": "1.1",
-  "author": "musl (MIT), glibc (LGPL)",
-  "description": "What Linux programs need to start: musl 1.2.5 (Java uses it) and glibc 2.41 from Debian (most Linux programs and graphics drivers use it).",
+  "version": "2.0",
+  "author": "glibc (LGPL)",
+  "description": "What Linux programs need to start: glibc 2.41 from Debian, the C library almost every Linux program is built for (Java, Python, graphics drivers ...).",
   "files": {
-    "lib/ld-musl-x86_64.so.1": "extern.nosync/linux-dl/root/lib/ld-musl-x86_64.so.1",
-    "lib/libc.musl-x86_64.so.1": "extern.nosync/linux-dl/root/lib/ld-musl-x86_64.so.1",
     "lib64/ld-linux-x86-64.so.2": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
     "lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
     "lib/x86_64-linux-gnu/libc.so.6": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/libc.so.6",
@@ -15,7 +13,9 @@
     "lib/x86_64-linux-gnu/libpthread.so.0": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/libpthread.so.0",
     "lib/x86_64-linux-gnu/librt.so.1": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/librt.so.1",
     "lib/x86_64-linux-gnu/libresolv.so.2": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/libresolv.so.2",
-    "copyright.txt": "runtimes/linux/COPYRIGHT",
+    "lib/x86_64-linux-gnu/libutil.so.1": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/libutil.so.1",
+    "lib/x86_64-linux-gnu/libnss_dns.so.2": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/libnss_dns.so.2",
+    "lib/x86_64-linux-gnu/libnss_files.so.2": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/libnss_files.so.2",
     "copyright-glibc.txt": "extern.nosync/linux-dl/glibc/root/usr/share/doc/libc6/copyright"
   }
 }

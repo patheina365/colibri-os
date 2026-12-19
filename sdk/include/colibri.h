@@ -955,6 +955,7 @@ enum { C_SIGNED_CHANGED = -1,   /* signed, but changed since: never install it *
        C_SIGNED_COLIBRI = 1 };  /* signed with Colibri's key */
 int c_package_signed(const void *data, size_t n, size_t *content);
 const char *c_package_key(void);                /* Colibri's public key for packages, as hex (Settings > Security) */
+int c_find_command(const char *name, char *path, int max);   /* "python3" -> its program: /system/bin, then the runtimes (also their second names, aliases.txt). 1 = found */
 int c_app_version(const char *app, char *out, int max);     /* "powerbird" -> "2.7" (as installed); 0 = part of Colibri, no version of its own */
 long long c_folder_size(const char *path);                  /* bytes in it, with everything inside */
 /* the accent colours to choose from (Settings, "accent"); the colour itself: c_setting(SET_ACCENT) */

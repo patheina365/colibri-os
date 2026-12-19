@@ -644,7 +644,7 @@ static int find_volume(void) {
 
 /* --- What has to be saved --------------------------------------------------------------- */
 #define MAX_GONE 64
-static char gone[MAX_GONE][160];
+static char gone[MAX_GONE][256];             /* (a path, as long as a Linux path may be here) */
 static int gone_count;
 static volatile int changes;
 static u64 last_change;
@@ -675,7 +675,7 @@ void fat_changed(Node *n) {
    may be forgotten: a forgotten users.key brought the old account back after a reset. */
 int fat_flush(void);
 void fat_deleted(Node *n) {
-    char p[160];
+    char p[256];
     u64 f;
     int len;
     if (!fat_on || in_tmp(n)) return;
@@ -760,7 +760,7 @@ int fat_flush(void) {
     changes = 0;
     if (fat_progress) { fp_done = 0; fp_total = gone_count + count_dirty(node_root()); }
     for (;;) {
-        char path[160];
+        char path[256];
         u64 f = irq_save();
         if (!gone_count) { irq_restore(f); break; }
         memcpy(path, gone[0], sizeof(path));

@@ -42,7 +42,7 @@ enum { TS_FREE, TS_READY, TS_WAITING, TS_DEAD };
 
 struct CharOpen;
 typedef struct Sock Sock;
-typedef struct { Node *node; u64 pos; int flags; int used; Node *list; Pipe *pipe; int wend; int dev; struct CharOpen *chr; Sock *sock; } OpenFile;   /* pipe: one end of a pipe (wend = the write end); dev: a DEV_* device; chr: a driver's device (chardev.c); sock: a network socket (sock.c) */
+typedef struct { Node *node; u64 pos; int flags; int used; Node *list; Pipe *pipe; int wend; int dev; struct CharOpen *chr; Sock *sock; struct Epoll *ep; } OpenFile;   /* pipe: one end of a pipe (wend = the write end); dev: a DEV_* device; chr: a driver's device (chardev.c); sock: a network socket (sock.c) */
 enum { FDEV_NONE, FDEV_NULL, FDEV_ZERO, FDEV_RANDOM };
 #define O_NONBLOCK_ 0x800                   /* Linux O_NONBLOCK: a read/write that would wait returns -C_EAGAIN */
 
@@ -73,6 +73,9 @@ typedef struct Process {
     int net_pending;
     int core;                           /* its home core (the core manager picks it) */
     u64 cpu_seen;                       /* cpu_time at the last count (how busy it is) */
+    int borrowed;                       /* uses the memory of this program (its parent, vfork) until execve or
+                                           its end; 0 = its own memory */
+    int linux;                          /* a Linux program (it came with a loader, ld-linux) */
 } Process;
 
 /* One worker of a program (or of the kernel) */
@@ -94,6 +97,7 @@ typedef struct Thread {
     int idle;                           /* a core's "nothing to do" thread */
     int pin;                            /* only on core pin-1 (0 = any) */
     void (*look)(Frame *f);             /* worker_look: called once at its next switch */
+    int vfork_child;                    /* waits until this child has its own memory (vfork, linux.c) */
     ModuleRun *guard;                   /* it is inside a driver module: a fault there ends in module_catch */
 } Thread;
 
@@ -266,12 +270,24 @@ static void sock_unref(Sock *s);
 static i64 sock_send(Sock *s, const u8 *buf, u64 n, u32 ip, u16 port, int have_to);
 static i64 sock_recv(Sock *s, u8 *buf, u64 n, u32 *from_ip, u16 *from_port);
 int net_allowed(const char *path);
+struct Epoll;
+static void ep_ref(struct Epoll *e);                        /* (epoll.c) */
+static void ep_unref(struct Epoll *e);
 
 static void file_close(OpenFile *o) {
     if (o->pipe) pipe_unref(o->pipe, o->wend);
     if (o->chr) chardev_unref(o->chr);
     if (o->sock) sock_unref(o->sock);
+    if (o->ep) ep_unref(o->ep);
     memset(o, 0, sizeof(*o));
+}
+
+/* one more owner of what o has open (a copy: dup, fcntl, into a new program) */
+static void file_ref(OpenFile *o) {
+    if (o->pipe) pipe_ref(o->pipe, o->wend);
+    if (o->chr) chardev_ref(o->chr);
+    if (o->sock) sock_ref(o->sock);
+    if (o->ep) ep_ref(o->ep);
 }
 
 static int session_of(Process *p) { return p->session ? p->session : p->pid; }
@@ -915,9 +931,7 @@ int process_start_args(const char *path, int argc, const char *const *argv, cons
             if (fd < 0 || fd >= MAX_FILES || !from->files[fd].used) continue;
             p->files[i] = from->files[fd];
             p->files[i].flags &= ~O_NONBLOCK_;          /* the starter may not wait, the program does */
-            if (p->files[i].pipe) pipe_ref(p->files[i].pipe, p->files[i].wend);
-            if (p->files[i].chr) chardev_ref(p->files[i].chr);
-            if (p->files[i].sock) sock_ref(p->files[i].sock);
+            file_ref(&p->files[i]);
         }
         if (setup->sudo && !setup->confined && from->sudo_until > ticks) p->sudo_until = from->sudo_until;
         p->confined = setup->confined;
@@ -1026,6 +1040,14 @@ void process_reap(void) {
     for (i = 2; i < MAX_PROCS; i++) {
         Process *p = &procs[i];
         if (p->state != PS_DEAD || p == current) continue;
+        if (p->borrowed) {                  /* ended before execve: the memory is its parent's, it stays */
+            for (int k = 0; k < smp_online; k++) if (cpus[k].proc == p) goto next;
+            p->vm = 0;
+            p->pml4 = 0;
+            klog("Program %s cleaned up", p->name);
+            p->state = PS_FREE;
+            continue;
+        }
         {
             int busy = 0;                   /* still on a core (its page tables in use there)? Next time */
             for (int k = 0; k < smp_online; k++) if (cpus[k].proc == p || cpus[k].cr3 == (u64)p->pml4) busy = 1;
@@ -1036,6 +1058,7 @@ void process_reap(void) {
         p->vm = 0;
         klog("Program %s cleaned up", p->name);
         p->state = PS_FREE;
+    next:;
     }
 }
 
@@ -1447,13 +1470,20 @@ static i64 sys_lseek(u64 a, u64 b, u64 c) {
 }
 
 /* uname(utsname*): the system's name and version */
+/* uname: Colibri apps hear "Colibri 0.7 ..."; a Linux program hears "Linux", with a kernel version whose
+   calls Colibri's Linux layer has (pip, Python's platform, Java's os.name go by it: a Linux program
+   runs here, and "Colibri" would make pip build every package from its source). The Colibri version
+   stays in "version". */
 static i64 sys_uname(u64 a) {
+    static const char linux_release[] = "5.15.0-colibri";
     if (!user_ok(a, 390)) return -C_EFAULT;
     memset((void *)a, 0, 390);
-    memcpy((void *)a, "Colibri", 8);
+    memcpy((void *)a, current->linux ? "Linux" : "Colibri", current->linux ? 6 : 8);
     memcpy((void *)(a + 65), "colibri", 8);
-    memcpy((void *)(a + 130), VERSION, sizeof(VERSION));
-    memcpy((void *)(a + 195), VERSION, sizeof(VERSION));
+    if (current->linux) memcpy((void *)(a + 130), linux_release, sizeof(linux_release));
+    else memcpy((void *)(a + 130), VERSION, sizeof(VERSION));
+    if (current->linux) format((char *)(a + 195), 65, "#1 Colibri %s", VERSION);
+    else memcpy((void *)(a + 195), VERSION, sizeof(VERSION));
     memcpy((void *)(a + 260), "x86_64", 7);
     return 0;
 }
@@ -1536,9 +1566,7 @@ static i64 sys_dup(u64 nr, u64 a, u64 b) {
     if (to == (int)a) return to;
     if (current->files[to].used) file_close(&current->files[to]);
     current->files[to] = *o;
-    if (o->pipe) pipe_ref(o->pipe, o->wend);
-    if (o->chr) chardev_ref(o->chr);
-    if (o->sock) sock_ref(o->sock);
+    file_ref(o);
     return to;
 }
 
@@ -1555,9 +1583,7 @@ static i64 sys_fcntl(u64 a, u64 b, u64 c) {
         while (to < MAX_FILES && current->files[to].used) to++;
         if (to >= MAX_FILES) return -C_EMFILE;
         current->files[to] = *o;
-        if (o->pipe) pipe_ref(o->pipe, o->wend);
-        if (o->chr) chardev_ref(o->chr);
-        if (o->sock) sock_ref(o->sock);
+        file_ref(o);
         current->files[to].flags = b == 1030 ? o->flags | 0x80000 : o->flags & ~0x80000;
         return to;
     }
@@ -2295,6 +2321,13 @@ Frame *syscall_dispatch(Frame *f) {
         if (!user_ok(dst, 16)) { ret = -C_EFAULT; break; }
         if (nr == SYS_CLOCK_GETTIME && a > 1) return linux_syscall(f);   /* CPU-time clocks etc.: linux.c */
         ret = clock_fill(nr, a, dst);
+        break;
+    }
+    case 201: {                                 /* time(where): Linux's oldest clock call; glibc uses it (Python, OpenSSL) */
+        u64 now[2];
+        clock_fill(SYS_GETTIMEOFDAY, 0, (u64)now);
+        if (a) { if (!user_ok(a, 8)) { ret = -C_EFAULT; break; } *(u64 *)a = now[0]; }
+        ret = (i64)now[0];
         break;
     }
     case SYS_GETDENTS64: ret = sys_getdents(a, b, c); break;

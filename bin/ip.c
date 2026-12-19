@@ -26,10 +26,30 @@ static void b_ip(void) {
     out(COL_DIM, "  packets   %llu in, %llu out", n.rx, n.tx);
 }
 
+/* ip dns 1.1.1.1 / ip dns auto: which name server finds names (sudo: it is the system's) */
+static void b_dns(const char *to) {
+    int a, b, c, d;
+    char end;
+    if (!strcasecmp(to, "auto")) {
+        if (c_pref_delete("system.dns") < 0) { out(COL_ERROR, "that needs sudo: sudo ip dns auto"); return; }
+        out(COL_GREEN, "Names are found by the router's name server again.");
+        return;
+    }
+    if (sscanf(to, "%d.%d.%d.%d%c", &a, &b, &c, &d, &end) != 4 || a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) {
+        out(COL_ERROR, "ip dns: give an address like 1.1.1.1, or auto");
+        return;
+    }
+    if (c_pref_set_text("system.dns", to) < 0) { out(COL_ERROR, "that needs sudo: sudo ip dns %s", to); return; }
+    out(COL_GREEN, "Names are found by %s now (back: sudo ip dns auto).", to);
+}
+
 int main(int argc, char **argv) {
     cmd_start(argc, argv);
     argc_ = argc;
     argv_ = argv;
-    b_ip();
+    if (argc >= 2 && !strcmp(argv[1], "dns")) {
+        if (argc == 3) b_dns(argv[2]);
+        else out(COL_ERROR, "ip dns 1.1.1.1 (a name server of your choice) or ip dns auto (the router's)");
+    } else b_ip();
     return out_failed;
 }

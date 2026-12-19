@@ -40,6 +40,7 @@
 #include "thread.c"
 #include "signal.c"
 #include "sock.c"
+#include "epoll.c"
 #include "linux.c"
 #include "chardev.c"
 #include "shared.c"

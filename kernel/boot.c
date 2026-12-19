@@ -34,7 +34,7 @@ static void efi_say(EFI_SYSTEM_TABLE *st, const char *s) {
 }
 
 /* --- Load everything from \COLIBRI on the stick into memory ------------ */
-#define MAX_STICK_FILES 2048
+#define MAX_STICK_FILES 16384       /* (Python alone brings 1,250 files and folders, its packages more) */
 static StickFile *stick_files;
 static int stick_count;
 static u64 stick_bytes;
@@ -82,7 +82,7 @@ static void stick_read_dir(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *dir, const 
     for (;;) {
         UINTN sz = sizeof(entry_buf);
         u16 *name;
-        char child[160];
+        char child[256];
         int n = 0, i, lower;
         u64 attr, fsize;
         if (EFI_ERROR(dir->Read(dir, &sz, e)) || sz == 0) break;
@@ -98,18 +98,18 @@ static void stick_read_dir(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *dir, const 
             for (i = 0; name[i]; i++) if (name[i] >= 'a' && name[i] <= 'z') upper_only = 0;
             lower = upper_only;
         }
-        for (i = 0; name[i] && n < 158; i++) {
+        for (i = 0; name[i] && n < 254; i++) {
             u16 c = name[i];
             if (lower && c >= 'A' && c <= 'Z') c += 32;
             if (c < 0x80) child[n++] = c;
-            else if (c < 0x800 && n < 157) { child[n++] = 0xC0 | (c >> 6); child[n++] = 0x80 | (c & 63); }
+            else if (c < 0x800 && n < 253) { child[n++] = 0xC0 | (c >> 6); child[n++] = 0x80 | (c & 63); }
             else child[n++] = '_';
         }
         child[n] = 0;
         if (stick_count >= MAX_STICK_FILES) return;
         if (attr & EFI_FILE_DIRECTORY) {
             EFI_FILE_PROTOCOL *sub;
-            if (depth > 8) continue;
+            if (depth > 16) continue;
             memcpy(stick_files[stick_count].path, child, n + 1);
             stick_files[stick_count++].is_dir = 1;
             if (!EFI_ERROR(dir->Open(dir, &sub, name, 1, 0))) {

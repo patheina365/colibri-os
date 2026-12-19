@@ -14,6 +14,25 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.7.1.0 — 19.12.2026
+
+Mittlere Version: Linux-Programme laufen viel vollständiger.
+
+- **Nur noch ein Baukasten für Linux-Programme:** Linux Base 2.0 hat nur noch glibc, musl ist raus.
+  Java (21.0.13-2) und Python (3.13.18-3) sind jetzt die glibc-Ausgaben. Bitte alle drei neu installieren.
+- **pip findet fertige Pakete:** Linux-Programme sehen bei `uname` jetzt „Linux“. Vorher wollte pip jedes Paket
+  (z. B. pygame, numpy) selbst bauen, und dafür fehlt Colibri ein C-Compiler.
+- **Programme starten Programme:** `vfork` ist da. Pythons `subprocess`, pip und Javas `ProcessBuilder` können
+  andere Programme starten.
+- **asyncio und Netzwerk-Programme:** `epoll` (auf viele Verbindungen gleichzeitig warten) und `socketpair`
+  sind da. Pipes sagen jetzt ehrlich, ob Daten da sind.
+- **Lange Dateinamen:** bis 255 Zeichen wie unter Linux (vorher 63). Beim Start liest Colibri bis zu 16 384
+  Dateien vom Stick (vorher 2048) und Ordner bis Tiefe 16.
+- **Eigener Namensserver:** `sudo ip dns 1.1.1.1` nimmt einen Namensserver deiner Wahl, `sudo ip dns auto` wieder den vom Router.
+- **Terminal und Shell:** `2>&1` (Fehler in dieselbe Ausgabe) geht, in der Shell auch `2> datei`.
+- `python` ist ein zweiter Name für `python3`.
+- Noch nicht: ein pygame-**Fenster** (dafür fehlt die Brücke von SDL zu Colibri-Fenstern), echtes `fork`.
+
 ## 0.7.0.1 — 18.12.2026
 
 Kleine Version.

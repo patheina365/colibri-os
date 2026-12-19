@@ -64,6 +64,20 @@ void pipe_unref(Pipe *p, int write_end) {
     irq_restore(f);
 }
 
+/* ready for ev (POLLIN 1, POLLOUT 4)? Read end: bytes there; POLLHUP 0x10 when no writer is left.
+   Write end: room left; POLLERR 8 when nobody reads any more (poll, epoll: epoll.c) */
+int pipe_ready(Pipe *p, int write_end, int ev) {
+    int r = 0;
+    if (write_end) {
+        if (p->readers <= 0) r |= 8;
+        else if (p->count < PIPE_SIZE) r |= 4;
+    } else {
+        if (p->count) r |= 1;
+        if (p->writers <= 0) r |= 0x10;
+    }
+    return r & (ev | 8 | 0x10);
+}
+
 /* bytes read; 0 = the end (no writer left); -C_EAGAIN = empty, wait */
 i64 pipe_read(Pipe *p, u8 *dst, u64 n) {
     u64 got = 0;

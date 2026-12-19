@@ -138,7 +138,7 @@ Node *node_create(const char *path, int is_dir) {
     path += last + 1;
     n = 0;
     while (path[n] && path[n] != '/') n++;
-    if (n == 0 || n > 63) return 0;
+    if (n == 0 || n > 255) return 0;
     k = node_find_child(p, path, n);
     if (k) return k;
     k = kmalloc(sizeof(Node));
@@ -170,7 +170,7 @@ int node_rename(Node *k, const char *to) {
     if (!p || !p->is_dir) return -C_ENOENT;
     n = 0;
     while (to[last + 1 + n] && to[last + 1 + n] != '/') n++;
-    if (!n || n > 63) return -C_EINVAL;
+    if (!n || n > 255) return -C_EINVAL;
     for (Node *q = p; q; q = q->parent) if (q == k) return -C_EINVAL;     /* not into itself */
     if (there && node_delete(there) < 0) return -C_EBUSY;
     fat_deleted(k);                                    /* away from the old place on the stick (a folder with all in it) */

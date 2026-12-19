@@ -23,7 +23,7 @@ that do the same job in two ways.
    kernel/thread.c  threads, thread-local base, wait/wake on an address
    kernel/signal.c  errors in a program (memory, divide by 0): hand them to
                     the program's own handler instead of ending it
-   kernel/loader.c  starting a program: ELF (+ its loader, e.g. ld-musl),
+   kernel/loader.c  starting a program: ELF (+ its loader, e.g. ld-linux),
                     later PE
    kernel/files.c, net.c, pipe.c  (already there)
 ```

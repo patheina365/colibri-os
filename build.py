@@ -334,6 +334,8 @@ def build_runtimes():
             shutil.copyfile(f, os.path.join(stage, rel))
         if info.get("needs"):
             open(os.path.join(stage, "needs.txt"), "w").write("\n".join(info["needs"]) + "\n")
+        if info.get("aliases"):                           # second names of its commands (sdk/lib/command.c)
+            open(os.path.join(stage, "aliases.txt"), "w").write("".join("%s %s\n" % kv for kv in sorted(info["aliases"].items())))
         open(os.path.join(stage, "version"), "w").write(info["version"] + "\n")   # c_runtime_version reads it
         os.makedirs(out, exist_ok=True)
         size = make_package(info, rid, stage, dst, kind=1)

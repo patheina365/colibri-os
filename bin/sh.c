@@ -57,6 +57,16 @@ static int split(const char *s, char *store, int store_max, char **words) {
         int in_word = 0, quote = 0;
         while (*s == ' ' || *s == '\t') s++;
         if (!*s || *s == '#') break;
+        if (s[0] == '2' && s[1] == '>') {               /* 2>&1 (errors where the output goes), 2> file */
+            int both = s[2] == '&' && s[3] == '1';
+            words[n++] = store + k;
+            store[k++] = '\001';
+            memcpy(store + k, both ? "2>&1" : "2>", both ? 4 : 2);
+            k += both ? 4 : 2;
+            store[k++] = 0;
+            s += both ? 4 : 2;
+            continue;
+        }
         if (strchr("|;&<>", *s)) {                      /* an operator */
             words[n++] = store + k;
             store[k++] = '\001';
@@ -115,8 +125,8 @@ static int any_op(const char *w) { return w && w[0] == '\001'; }
 /* --- Finding and starting commands ----------------------------------------- */
 static int find_command(const char *name, char *path, int max) {
     struct stat st;
-    if (strchr(name, '/')) full_path(name, path, max);
-    else snprintf(path, max, "/system/bin/%s", name);
+    if (!strchr(name, '/')) return c_find_command(name, path, max);    /* /system/bin, the runtimes (python3 ...) */
+    full_path(name, path, max);
     return stat(path, &st) == 0 && !S_ISDIR(st.st_mode);
 }
 
@@ -125,6 +135,7 @@ typedef struct {
     char *argv[MAX_STAGES][MAX_WORDS];
     int argc[MAX_STAGES], stages;
     int in_fd, out_fd, opened_in, opened_out;
+    int merge[MAX_STAGES], err_fd[MAX_STAGES];          /* 2>&1, 2> file: per command of the line (-1: the screen) */
 } Pipeline;
 
 /* Split words[0..count) at | and open the files of < > >>. 0 = run it, -1 = stop (*status says why) */
@@ -134,6 +145,16 @@ static int parse_pipeline(char **w, int count, Pipeline *pl, int *status) {
         if (is_op(w[i], "|")) {
             if (!pl->argc[pl->stages]) { fail("nothing before |"); *status = 2; return -1; }
             if (++pl->stages >= MAX_STAGES) { fail("at most %d commands in a row", MAX_STAGES); *status = 2; return -1; }
+            continue;
+        }
+        if (is_op(w[i], "2>&1")) { pl->merge[pl->stages] = 1; continue; }
+        if (is_op(w[i], "2>")) {
+            char p[300];
+            if (i + 1 >= count || any_op(w[i + 1])) { fail("a file name is missing after 2>"); *status = 2; return -1; }
+            full_path(w[++i], p, sizeof(p));
+            if (pl->err_fd[pl->stages] >= 0) close(pl->err_fd[pl->stages]);
+            pl->err_fd[pl->stages] = open(p, O_WRONLY | O_CREAT | O_TRUNC);
+            if (pl->err_fd[pl->stages] < 0) { fail("%s: cannot write there", w[i]); *status = 1; return -1; }
             continue;
         }
         if (is_op(w[i], ">") || is_op(w[i], ">>") || is_op(w[i], "<")) {
@@ -226,7 +247,7 @@ static int start_pipeline(Pipeline *pl) {
         sp.argv = (const char *const *)pl->argv[i];
         sp.argc = pl->argc[i];
         sp.fd_in = prev;
-        sp.fd_err = 2;
+        sp.fd_err = pl->merge[i] ? sp.fd_out : pl->err_fd[i] >= 0 ? pl->err_fd[i] : 2;
         sp.flags = C_SPAWN_SUDO;
         pids[i] = c_spawn_ex(&sp);
         if (pids[i] < 0) {
@@ -255,10 +276,12 @@ static int run_pipeline(char **w, int count) {
     pl.in_fd = 0;
     pl.out_fd = 1;
     pl.opened_in = pl.opened_out = -1;
+    for (int i = 0; i < MAX_STAGES; i++) pl.err_fd[i] = -1;
     if (parse_pipeline(w, count, &pl, &status) == 0 && !(pl.stages == 1 && run_builtin(&pl, &status)))
         status = start_pipeline(&pl);
     if (pl.opened_in >= 0) close(pl.opened_in);
     if (pl.opened_out >= 0) close(pl.opened_out);
+    for (int i = 0; i < MAX_STAGES; i++) if (pl.err_fd[i] >= 0) close(pl.err_fd[i]);
     return status;
 }
 

@@ -17,10 +17,11 @@ enum { LX_EAFNOSUPPORT = 97, LX_EINPROGRESS = 115, LX_EALREADY = 114, LX_EISCONN
 
 typedef struct Sock {
     int refs, stream, state, err, tcp, pid;
+    Pipe *in, *out;                     /* a local pair (socketpair): two pipes, one each way; no network */
     u32 peer_ip;
     u16 peer_port;
     u64 deadline;                       /* connecting: give up then */
-    struct Ask {                        /* questions to a name server (musl asks for IPv4 and IPv6 at once) */
+    struct Ask {                        /* questions to a name server (a C library asks for IPv4 and IPv6 at once) */
         u8 q[300], a[512];
         int qn, an;                     /* qn 0 = a free place */
         u32 ip;
@@ -66,6 +67,8 @@ static void sock_ref(Sock *s) { if (s) s->refs++; }
 static void sock_unref(Sock *s) {
     if (!s || --s->refs > 0) return;
     if (s->tcp >= 0) net_tcp_close(s->pid, s->tcp);
+    if (s->in) pipe_unref(s->in, 0);
+    if (s->out) pipe_unref(s->out, 1);
     memset(s, 0, sizeof(*s));
 }
 
@@ -139,6 +142,7 @@ static struct Ask *answered(Sock *s) {                  /* the first question wi
 }
 
 static i64 sock_send(Sock *s, const u8 *buf, u64 n, u32 ip, u16 port, int have_to) {
+    if (s->out) return pipe_write(s->out, buf, n);       /* a local pair */
     if (!s->stream) {
         if (!have_to) { ip = s->peer_ip; port = s->peer_port; }
         if (!port) return -LX_EDESTADDRREQ;
@@ -165,6 +169,7 @@ static i64 sock_send(Sock *s, const u8 *buf, u64 n, u32 ip, u16 port, int have_t
 }
 
 static i64 sock_recv(Sock *s, u8 *buf, u64 n, u32 *from_ip, u16 *from_port) {
+    if (s->in) return pipe_read(s->in, buf, n);           /* a local pair */
     if (!s->stream) {
         struct Ask *q = answered(s);
         int k;
@@ -190,6 +195,7 @@ static i64 sock_recv(Sock *s, u8 *buf, u64 n, u32 *from_ip, u16 *from_port) {
 /* for poll: 1 can be read, 4 written, 8 error, 16 the other side hung up */
 static int sock_ready(Sock *s, int want) {
     int r = 0;
+    if (s->in) return pipe_ready(s->in, 0, want & 1) | pipe_ready(s->out, 1, want & 4);   /* a local pair */
     if (!s->stream) return (want & 4) | (answered(s) ? want & 1 : 0);
     sock_update(s);
     if (s->state == SK_FAILED) return 8 | (want & 5);
@@ -228,6 +234,42 @@ static void write_addr(u64 a, u64 lenp, u32 ip, u16 port) {
     if (len > 16) len = 16;
     if (user_ok(a, len)) memcpy((void *)a, sa, len);
     *(u32 *)lenp = 16;
+}
+
+/* socketpair(AF_UNIX, type, 0, fds): two sockets joined to each other, as two pipes crosswise (asyncio wakes
+   itself up this way, programs talk to their helpers). Stays in the program: no network, no Privacy list.
+   (SOCK_DGRAM's message borders are not kept: bytes as in a stream.) */
+static i64 sock_pair(int family, int type, u64 fds) {
+    Sock *s[2] = {0, 0};
+    Pipe *p[2] = {0, 0};
+    int fd[2] = {-1, -1};
+    if (family != 1) return -LX_EAFNOSUPPORT;
+    if ((type & 0xF) != 1 && (type & 0xF) != 2 && (type & 0xF) != 5) return -LX_EAFNOSUPPORT;
+    if (!user_ok(fds, 8)) return -C_EFAULT;
+    for (int k = 0; k < 2; k++) {
+        if ((fd[k] = fd_free()) >= MAX_FILES || !(s[k] = sock_new(1)) || !(p[k] = pipe_new())) break;
+        current->files[fd[k]].used = 1;                 /* (taken, so the second fd_free finds another) */
+    }
+    if (!p[1]) {                                        /* something ran out: give back what was taken */
+        for (int k = 0; k < 2; k++) {
+            if (fd[k] >= 0 && fd[k] < MAX_FILES && current->files[fd[k]].used && !current->files[fd[k]].sock) current->files[fd[k]].used = 0;
+            if (s[k]) memset(s[k], 0, sizeof(*s[k]));
+            if (p[k]) { pipe_unref(p[k], 0); pipe_unref(p[k], 1); }
+        }
+        return -C_EMFILE;
+    }
+    for (int k = 0; k < 2; k++) {
+        OpenFile *o = &current->files[fd[k]];
+        s[k]->in = p[k];                                /* reads what the other one writes */
+        s[k]->out = p[1 - k];
+        s[k]->state = SK_OPEN;
+        memset(o, 0, sizeof(*o));
+        o->used = 1; o->sock = s[k];
+        o->flags = type & O_NONBLOCK_;
+        if (type & 0x80000) o->flags |= LX_O_CLOEXEC;
+        ((int *)fds)[k] = fd[k];
+    }
+    return 0;
 }
 
 /* socket and friends; 0 if it is none of these. Calls that would wait (and may) come again later */
@@ -313,7 +355,7 @@ static Frame *lx_sockets(Frame *f) {
         ret = 0;
         break;
     }
-    case 53: ret = -LX_EAFNOSUPPORT; break;                                     /* socketpair: no local sockets yet */
+    case 53: ret = sock_pair((int)a, (int)b, d); break;                         /* socketpair(family, type, protocol, fds[2]) */
     case 54: if ((s = sock_of((int)a, &ret))) ret = 0; break;                   /* setsockopt: taken as said */
     case 55: {                                                                  /* getsockopt(fd, level, name, value, len*) */
         int v = 0;

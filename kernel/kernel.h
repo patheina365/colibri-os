@@ -29,7 +29,7 @@ extern BootInfo *start_info;    /* main.c: what the start program brought along 
 
 /* A file from the stick, loaded into memory at boot */
 typedef struct StickFile {
-    char path[160];             /* e.g. "/apps/calculator/program" */
+    char path[256];             /* e.g. "/apps/calculator/program" */
     u8 *data;
     u64 size;
     int is_dir;
@@ -411,7 +411,7 @@ void reboot(void);
 
 /* files.c: files in memory */
 typedef struct Node {
-    char name[64];
+    char name[256];                     /* up to 255 bytes, as on Linux (Python's packages have long names) */
     int is_dir;
     u8 *data;
     u64 size, capacity;         /* capacity = owned bytes (whole pages); 0 = data lives in stick memory */

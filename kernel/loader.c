@@ -4,7 +4,7 @@
    - the program's parts go into its memory as regions (vm.c) with the
      rights the file asks for (read / write / run)
    - a program that names a loader (PT_INTERP, e.g. Linux's
-     /lib/ld-musl-x86_64.so.1) gets that loader too; the loader then
+     /lib64/ld-linux-x86-64.so.2) gets that loader too; the loader then
      fetches the program's libraries (.so files) itself through open + mmap
    - a program without a loader (Colibri apps) is fixed up here
    Later: Windows programs (PE) get their own start function here, on the
@@ -17,7 +17,7 @@
 #define LX_O_CLOEXEC 0x80000                    /* Linux open flag: close at execve */
 
 #define LD_PROGRAM   U_PROGRAM                  /* the program itself */
-#define LD_LOADER    0x00004F0000000000ull      /* its loader (ld-musl), far from the program */
+#define LD_LOADER    0x00004F0000000000ull      /* its loader (ld-linux), far from the program */
 #define LD_STACK     (8ull * 1024 * 1024)       /* stack of the first thread (taken page by page) */
 
 static u64 cpu_features_edx(void) {
@@ -164,7 +164,15 @@ static u64 loader_stack(Process *p, int argc, const char *const *argv, int envc,
     u64 seed[2];
     if (!vm_reserve(v, U_STACK_TOP - LD_STACK, LD_STACK, VM_R | VM_W, 1, VMK_STACK)) return 0;
     if (argc > MAX_ARGS) argc = MAX_ARGS;
-    for (int k = 0; k < argc; k++) args[k] = stack_put(v, &sp, argv[k], strlen(argv[k]) + 1);
+    for (int k = 0; k < argc; k++) {
+        const char *word = argv[k], *base = p->path;
+        int slash = 0;
+        for (const char *c = p->path; *c; c++) if (*c == '/') base = c + 1;
+        for (const char *c = word; *c; c++) slash |= *c == '/';
+        if (!k && !slash && strcmp(word, base)) word = p->path;               /* started by a second name ("python" for
+                                                                                 python3): its own path, so that it finds itself */
+        args[k] = stack_put(v, &sp, word, strlen(word) + 1);
+    }
     if (envp) {                                             /* given by the program that ran execve */
         if (envc > MAX_ENVS) envc = MAX_ENVS;
         for (ne = 0; ne < envc; ne++) envs[ne] = stack_put(v, &sp, envp[ne], strlen(envp[ne]) + 1);
@@ -217,6 +225,7 @@ static int loader_start_env(Process *p, Node *node, const char *path, int argc, 
     int err = elf_place(p->vm, node, LD_PROGRAM, &prog);
     if (err) return err;
     p->vm->brk_base = p->vm->brk_now = prog.end + PAGE_SIZE;   /* Linux brk: right after the program */
+    p->linux = prog.interp[0] != 0;                         /* (a Colibri app has no loader; uname answers it as such) */
     if (prog.interp[0]) {
         Node *ld = loader_find(prog.interp);
         if (!ld) {
@@ -270,8 +279,11 @@ static int loader_exec(Frame *f, const char *path, int argc, const char *const *
         return err == -2 ? -8 : err < 0 && err > -4 ? -C_ENOMEM : err;   /* -8: ENOEXEC */
     }
     __asm__ volatile("mov %0, %%cr3" ::"r"(pml4) : "memory");
-    free_address_space(old_pml4);
-    vm_free(old_vm);
+    if (current->borrowed) current->borrowed = 0;           /* (vfork: the old memory is its parent's, which goes on now) */
+    else {
+        free_address_space(old_pml4);
+        vm_free(old_vm);
+    }
 
     for (i = 0; i < MAX_THREADS; i++)                       /* the other threads end (Linux does the same) */
         if (threads[i].proc == current && &threads[i] != cur && threads[i].state != TS_FREE && threads[i].state != TS_DEAD) {
