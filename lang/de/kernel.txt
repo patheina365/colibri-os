@@ -160,6 +160,10 @@ A report about the last crash was found and saved (%s).
 = Ein Bericht über den letzten Absturz wurde gefunden und gesichert (%s).
 The graphics card's driver got stuck and was stopped. Everything else keeps running.
 = Der Treiber der Grafikkarte hing und wurde gestoppt. Alles andere läuft weiter.
+The WiFi driver got stuck and was stopped. Everything else keeps running.
+= Der WLAN-Treiber hing und wurde gestoppt. Alles andere läuft weiter.
+Not enough memory to delete this on the stick now. Try again in a moment.
+= Gerade ist zu wenig Speicher frei, um das auf dem Stick zu löschen. Bitte gleich noch einmal versuchen.
 
 # --- Installing and updating (shown by Setup and Settings) -------------------------------------------
 at least 2 GB

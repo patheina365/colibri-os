@@ -55,3 +55,20 @@ setting, animations on the lock screen.
 
 **Runtimes:** Python 3.13.18-4, Linux Base 2.2, X11 24.1.6-2, Java 21.0.13-3 -- please reinstall (packages
 wrote every file name in small letters before, so Python missed e.g. xml.dom.minidom).
+
+## 0.9.0.1
+
+A small version: the cleanliness check of 0.9.0.0 and the Nvidia hang.
+
+- **Nvidia:** the hang in stage 3a (reading the screens) on the RTX 5060 is fixed: a card interrupt kept the GPU lock
+  until its second part ran, and that part waited for the step that needed the lock. Applies to every card of this
+  driver. Not tested on the real PC yet.
+- **Data loss fixed:** renaming a folder whose files were still on the stick lost them. A deletion that cannot be
+  noted for the stick no longer happens instead of being lost silently.
+- `cp a.txt A.TXT` deleted the file (the file system ignores case).
+- A file a program writes all the time no longer keeps saving going for ever.
+- **One watchdog for every driver:** a hanging Wi-Fi driver is stopped, everything else goes on.
+- Installing onto the SSD copies the current state.
+- Switches in long lists no longer slide for ever; a resting thumb no longer halves the touchpad speed.
+- Clean-up: clickable rows, picture shrinking, PNG saving, dropping files and more exist once in the SDK instead of
+  in many copies. The wallpaper picker shows up to 64 pictures and notices new ones.

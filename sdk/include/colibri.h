@@ -859,6 +859,9 @@ int c_toolbar_button(CWindow *win, CUi *ui, int *right, int width, const char *l
 int c_group(CWindow *win, int x, int y, int w, const char *heading, int rows);
 /* One row: label on the left, value on the right (value may be 0: place a control there) */
 void c_group_row(CWindow *win, int x, int y, int w, int index, const char *label, const char *value);
+/* The background of a group's row one can click (h high: C_ROW_H or taller): the chosen one in the accent
+   colour, the one under the pointer lit. Draw it first, the row's content on it. 1 = the pointer is on it */
+int c_group_row_lit(CWindow *win, CUi *ui, int x, int y, int w, int h, int chosen);
 /* Background colour of sidebars (glass-aware) */
 CColor c_sidebar_color(void);
 

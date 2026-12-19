@@ -174,21 +174,18 @@ static void draw(CWindow *win, int x, int y, int s, int sym, CColor color, int s
     int S = win->scale ? win->scale : 1;
     float u = s * S / 24.0f;                            /* one unit of the grid in real pixels */
     CMatrix m = {u, 0, 0, u, (float)(x * S), (float)(y * S)};
-    CPath tile = {0};
     Parts q = {{0}, {0}, {0}, {1.7f, 1, 1, 4, {0}, 0, 0}};
     CStroke sf = {1.3f, 1, 1, 4, {0}, 0, 0};
     CPaint g;
-    Fade f = {lighter(color, 46), color, y * S, s * S};
-    c_paint_start(&g, win);
-    if (tiled) {
-        if (style == C_ICON_CIRCLE) c_path_circle(&tile, 12, 12, 12, 12);
-        else rrect(&tile, 0, 0, 24, 24, 5.6f);
-        if (style == C_ICON_TINT) c_paint_fill(&g, &tile, m, 0, (color & 0xFFFFFF) | (c_theme.dark ? 0x40000000u : 0x2E000000u));
-        else c_paint_fill_with(&g, &tile, m, 0, color, fade, &f);
+    if (tiled) {                                        /* the tile: the same smooth shape as buttons and cards */
+        CColor tint = (color & 0xFFFFFF) | (c_theme.dark ? 0x40000000u : 0x2E000000u);
+        c_smooth_rect(win, x, y, s, s, style == C_ICON_CIRCLE ? s / 2.0f : s * 5.6f / 24, style == C_ICON_TINT ? tint : lighter(color, 46),
+                      style == C_ICON_TINT ? tint : color, 0);
     } else {                                            /* without the tile: the drawing fills more of the room */
         m.a = m.d = u * 1.2f;                           /* (1.2 times, around the middle: it stays inside) */
         m.e -= 2.4f * u; m.f -= 2.4f * u;
     }
+    c_paint_start(&g, win);
     if (sym == C_SYM_GEAR) {
         gear(&q.fill);
         c_paint_fill(&g, &q.fill, m, 1, wf);            /* (even-odd: the hole stays open) */
@@ -197,7 +194,6 @@ static void draw(CWindow *win, int x, int y, int s, int sym, CColor color, int s
     } else if (sym == C_SYM_FONTS) {                    /* "Aa": the font's own smooth letters */
         c_paint_end(&g);
         c_text(win, x + (s - c_text_width("Aa", C_FONT_BOLD)) / 2, y + (s - c_font_height(C_FONT_BOLD)) / 2 - 1, "Aa", C_FONT_BOLD, w);
-        c_path_free(&tile);
         return;
     } else parts(&q, sym);
     if (q.fill.n) c_paint_fill(&g, &q.fill, m, 0, wf);
@@ -205,7 +201,7 @@ static void draw(CWindow *win, int x, int y, int s, int sym, CColor color, int s
     if (q.line.n) c_paint_stroke(&g, &q.line, m, &q.st, w);
     if (q.thin.n) c_paint_stroke(&g, &q.thin, m, &sf, w);
     c_paint_end(&g);
-    c_path_free(&q.fill); c_path_free(&q.line); c_path_free(&q.thin); c_path_free(&tile);
+    c_path_free(&q.fill); c_path_free(&q.line); c_path_free(&q.thin);
 }
 
 void c_draw_icon(CWindow *win, int x, int y, int s, int sym, int style, CColor color) {

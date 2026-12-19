@@ -87,6 +87,7 @@ typedef struct Process {
 typedef struct Thread {
     u8 fpu[512] __attribute__((aligned(16)));
     int tid, state;
+    int again;                          /* its system call runs again a moment later (syscall_again) */
     Process *proc;
     u64 kstack;                         /* lower end of the kernel stack */
     u64 krsp;                           /* saved state (pointer to Frame) */
@@ -2339,20 +2340,25 @@ static Frame *other_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
 }
 
 static Frame *syscall_work(Frame *f);
-/* Every system call. One that needed a file still on the stick while the stick was busy (node_ready)
-   waits a moment and runs again */
+/* Every system call. One that cannot go on right now (a file still on the stick while the stick is busy:
+   node_ready -> syscall_again) waits a moment and runs again. The mark is the calling thread's own, so
+   several cores never mix up whose call it was. */
+void syscall_again(void) { if (cur) cur->again = 1; }
 Frame *syscall_dispatch(Frame *f) {
     u64 nr = f->rax, rip = f->rip;
+    Thread *me = cur;
     Frame *r;
-    files_retry = 0;
+    if (me) me->again = 0;
     r = syscall_work(f);
-    if (files_retry) {
-        files_retry = 0;
-        f->rip = rip - 2;                               /* "syscall" is 2 bytes */
-        f->rax = nr;
-        cur->wake = ticks + 10;
-        cur->state = TS_WAITING;
-        return schedule(f);
+    if (me && me->again) {
+        me->again = 0;
+        if (r == f && cur == me) {                      /* (it went on to another thread meanwhile: leave it) */
+            f->rip = rip - 2;                           /* "syscall" is 2 bytes */
+            f->rax = nr;
+            me->wake = ticks + 10;
+            me->state = TS_WAITING;
+            return schedule(f);
+        }
     }
     return r;
 }

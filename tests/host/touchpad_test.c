@@ -119,7 +119,9 @@ int main(void) {
     must("thumb presses at the bottom: the left button", n == 1 && ev[0].buttons == 1);
     { int f[][4] = {{1, 1, 1010, 2410}, {1, 2, 2400, 1000}}; n = run(&t, &m, 2, f, 2, 1, 9100, ev); }
     must("the other finger moves: the pointer follows, button held", n == 1 && ev[0].dx == 140 && ev[0].buttons == 1 && !ev[0].wheel);
-    { int f[][4] = {{1, 1, 1010, 2410}, {1, 2, 2400, 1000}}; n = run(&t, &m, 2, f, 2, 0, 9200, ev); }
+    { int f[][4] = {{1, 1, 1010, 2410}, {1, 2, 2800, 1000}}; n = run(&t, &m, 2, f, 2, 1, 9150, ev); }
+    must("a thumb held perfectly still: the finger alone steers, at full speed", n == 1 && ev[0].dx == 140 && ev[0].buttons == 1);
+    { int f[][4] = {{1, 1, 1010, 2410}, {1, 2, 2800, 1000}}; n = run(&t, &m, 2, f, 2, 0, 9200, ev); }
     must("... and let go", n == 1 && ev[0].buttons == 0);
     printf("%d failed\n", bad);
     {   /* a forged device: sizes and counts of 4 billion must not keep the kernel busy or overflow */

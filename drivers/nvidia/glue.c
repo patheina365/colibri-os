@@ -243,7 +243,12 @@ NvU32 os_strtoul(const char *s, char **end, NvU32 base) {
     return v;
 }
 
-/* --- Locks: one thread only -> nobody ever waits --------------------------- */
+/* --- Locks: one thread only -> nobody ever waits ---------------------------
+   (Nvidia's own GPU lock keeps its owner itself and loops on its semaphore while another holds it. The only
+   other "thread" here is the card's interrupt: it may keep the GPU lock for its second part, the bottom
+   half. That part runs at once (irq_poll), and a wait on a semaphore runs one still open, so the loop
+   always ends.) */
+static void irq_bottom_half(void);
 NV_STATUS os_alloc_spinlock(void **l) { *l = mem_get(8); return *l ? NV_OK : NV_ERR_NO_MEMORY; }
 void os_free_spinlock(void *l) { mem_put(l); }
 NvU64 os_acquire_spinlock(void *l) { (void)l; return 0; }
@@ -255,7 +260,7 @@ NV_STATUS os_cond_acquire_mutex(void *l) { (void)l; return NV_OK; }
 void os_release_mutex(void *l) { (void)l; }
 void *os_alloc_semaphore(NvU32 initial) { (void)initial; return mem_get(8); }
 void os_free_semaphore(void *l) { mem_put(l); }
-NV_STATUS os_acquire_semaphore(void *l) { (void)l; return NV_OK; }
+NV_STATUS os_acquire_semaphore(void *l) { (void)l; irq_bottom_half(); return NV_OK; }
 NV_STATUS os_cond_acquire_semaphore(void *l) { (void)l; return NV_OK; }
 NV_STATUS os_release_semaphore(void *l) { (void)l; return NV_OK; }
 void *os_alloc_rwlock(void) { return mem_get(8); }
@@ -275,7 +280,11 @@ NvBool os_semaphore_may_sleep(void) { return NV_TRUE; }
      never announced (3 times), MSI does not arrive on this PC and we switch to
      asking for good.
    Inside the handler the core sees "interrupt context" and another thread, so its
-   locks behave as on Linux: finding the GPU lock busy, it leaves the work for later. */
+   locks behave as on Linux: finding the GPU lock busy, it leaves the work for later.
+   When the handler asks for its second part (the bottom half), it has taken the GPU lock and keeps it
+   until that part is done: so it runs right away. (It ran only after the core's step before, and a step
+   that waited -- NVKMS reading the screens -- then wanted the GPU lock itself and waited for ever:
+   a real RTX 5060, 18.12.) The lock was free when the handler took it, so nobody else holds it now. */
 #define IRQ_BACKUP_NS 1000000ull            /* MSI: ask anyway once per millisecond */
 #define IRQ_MISSES 3                        /* backup found work the ring did not announce */
 static nv_state_t *irq_nv;                  /* the card, from stage 2 on */
@@ -298,7 +307,7 @@ static void irq_poll(void) {
     in_isr = 1;
     handled = rm_isr(NULL, irq_nv, &bottom);
     in_isr = 0;
-    if (handled && bottom) bh_pending = 1;
+    if (handled && bottom) { bh_pending = 1; irq_bottom_half(); }
     if (!irq_vector || !handled) return;
     if (rang && !irq_heard) { irq_heard = 1; say("Interrupts: the card rings (MSI) -- in use"); }
     if (!rang && ++irq_missed >= IRQ_MISSES && !irq_heard) {
@@ -314,7 +323,7 @@ static void irq_start(nv_state_t *nv, const NvPciGpu *g) {
     irq_heard = irq_missed = 0;
     irq_nv = nv;
 }
-/* The rest of an interrupt's work: only where the core is not running (a step ended) */
+/* The rest of an interrupt's work (it gives the GPU lock back) */
 static void irq_bottom_half(void) {
     if (!irq_nv || !bh_pending) return;
     bh_pending = 0;

@@ -13,7 +13,7 @@
 #include "../drivers/acpi/bridge.h"
 
 #define PW_STACK_PAGES 64                   /* 256 KB */
-#define PW_HANG_MS     60000                /* so long in the module without coming back: it hangs */
+#define PW_HANG_MS     60000                /* so long in the module without a sign of life: it hangs */
 #define PW_READ_MS     15000                /* how often the battery is read when nothing is reported */
 #define PW_TRIES       "system.battery_tries"
 
@@ -21,8 +21,6 @@ static const AcModule *pw_mod;
 static struct Thread *pw_worker;
 static u8 *pw_stack;
 static ModuleRun pw_run;
-static volatile int pw_inside;              /* the worker is in the module (the watchdog counts) */
-static volatile u64 pw_since;
 static volatile int pw_started;             /* the module is running */
 static volatile int pw_events;              /* AC_... bits for the kernel loop */
 static volatile int pw_light_want = -1;     /* brightness to set, -1 = nothing */
@@ -47,6 +45,7 @@ static SYSV void pwc_log(const char *line) {
     u64 f = irq_save();
     klog("%s", line);
     irq_restore(f);
+    module_alive();
 }
 static SYSV void pwc_sleep(acb_u64 ms) { worker_sleep(ms); }
 static AcColibri pw_colibri = {
@@ -61,11 +60,7 @@ static void pw_call_work(void) { pw_ret = pw_mod->work(); }
 static void pw_call_battery(void) { pw_mod->battery(&pw_read); }
 static void pw_call_light(void) { pw_ret = pw_mod->light(pw_arg); }
 static int pw_call(void (*fn)(void)) {      /* 0 = fine, -1 = it crashed: never again */
-    int r;
-    pw_since = time_ms();
-    pw_inside = 1;
-    r = module_run(&pw_run, fn, pw_stack, PW_STACK_PAGES);
-    pw_inside = 0;
+    int r = module_run(&pw_run, fn, pw_stack, PW_STACK_PAGES);
     if (r < 0) { klog("Battery: %s", pw_run.fault); pw_fail("The battery driver crashed. Colibri goes on without it."); }
     return r;
 }
@@ -167,10 +162,8 @@ void power_service(void) {                  /* kernel loop */
         return;
     }
     if (!pw_worker) return;
-    if (pw_inside && time_ms() - pw_since > PW_HANG_MS) {
-        worker_stop(pw_worker);
+    if (module_hangs(&pw_run, pw_worker, PW_HANG_MS)) {        /* (the shared watchdog, module.c) */
         pw_worker = 0;
-        pw_inside = 0;
         pw_fail("The battery driver got stuck and was stopped.");
     }
     if (!saved_ok && (pw_started || pw_battery.state == C_BATTERY_FAILED)) {    /* it came through: the PC did not stop */

@@ -46,7 +46,7 @@ int touchpad_message(Touchpad *t, const HidFinger *f, int n, int button, uint64_
         dx = f[k].x - t->f[i].x;
         dy = f[k].y - t->f[i].y;
         t->f[i].x = f[k].x; t->f[i].y = f[k].y;
-        if ((dx || dy) && thumb(t, i) && (button || t->button) && fingers(t) > 1) continue;   /* the pressing thumb does not steer */
+        if (thumb(t, i) && (button || t->button) && fingers(t) > 1) continue;   /* the pressing thumb does not steer (nor count, still or not) */
         mx += dx;                                       /* how the fingers that were there moved */
         my += dy;
         moving++;

@@ -1,4 +1,5 @@
 /* cp [-r] SOURCE DEST  /  mv SOURCE DEST -- copy or move files and folders */
+#include <strings.h>
 #include "common.h"
 
 /* a folder copied over one that is there: what is inside goes in (cp -r a b, b there) */
@@ -41,10 +42,10 @@ int main(int argc, char **argv) {
         if (strcmp(b, "/")) strncat(b, nm, sizeof(b) - strlen(b) - 1);
         else snprintf(b, sizeof(b), "%s", nm);
     }
-    if (!strcmp(a, b)) { fail("%s and %s are the same", src, dst); return 1; }
+    if (move ? !strcmp(a, b) : !strcasecmp(a, b)) { fail("%s and %s are the same", src, dst); return 1; }   /* (a.txt and A.TXT: one file; mv may change the case) */
     {
         size_t l = strlen(a);
-        if (is_dir(a) && !strncmp(b, a, l) && b[l] == '/') { fail("cannot put %s inside itself", src); return 1; }
+        if (is_dir(a) && !strncasecmp(b, a, l) && b[l] == '/') { fail("cannot put %s inside itself", src); return 1; }
     }
     if (move) {
         if (rename(a, b) == 0) return 0;                /* the fast way: only the name changes */

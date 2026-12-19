@@ -98,6 +98,13 @@ static int mac_junk(const u16 *name, int depth) {
     return !ds[i] && !name[i];
 }
 
+/* A file that stays on the stick for now: listed with its size, read when it is first needed (files.c, node_ready) */
+static void stick_later(const char *path, int n, u64 size) {
+    memcpy(stick_files[stick_count].path, path, n + 1);
+    stick_files[stick_count].size = size;
+    stick_files[stick_count++].later = 1;
+}
+
 static int always_loaded(const char *path) {
     if (in_folder(path, "/system/runtimes/")) return 0;
     return in_folder(path, "/system/") || in_folder(path, "/apps/") || in_folder(path, "/drivers/");
@@ -147,17 +154,10 @@ static void stick_read_dir(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *dir, const 
             EFI_FILE_PROTOCOL *f;
             void *buf = 0;
             UINTN got = fsize;
-            if (!always_loaded(child) && stick_bytes + fsize > stick_budget) {   /* more than fits now: read when opened */
-                memcpy(stick_files[stick_count].path, child, n + 1);
-                stick_files[stick_count].size = fsize;
-                stick_files[stick_count++].later = 1;
-                continue;
-            }
+            if (!always_loaded(child) && stick_bytes + fsize > stick_budget) { stick_later(child, n, fsize); continue; }   /* more than fits now: read when opened */
             if (in_folder(child, "/drivers/nvidia/")) {
                 if (in_folder(child, "/drivers/nvidia/firmware/") && (!nv_family || !strstr(child, nv_family))) continue;   /* not this PC's card */
-                memcpy(stick_files[stick_count].path, child, n + 1);
-                stick_files[stick_count].size = fsize;
-                stick_files[stick_count++].later = 1;
+                stick_later(child, n, fsize);
                 continue;
             }
             if (EFI_ERROR(dir->Open(dir, &f, name, 1, 0))) continue;

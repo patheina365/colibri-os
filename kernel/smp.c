@@ -99,7 +99,29 @@ void cpu_leave(Frame *f) {
    cores go on meanwhile. Whoever holds a device lock may still take the kernel
    lock for short moments (irq_save) -- so whoever waits for a device lock while
    holding the kernel lock must give the kernel lock away as long as it waits,
-   or the two would wait for each other forever. */
+   or the two would wait for each other forever.
+
+   What that means for a caller that holds the kernel lock (a system call, the
+   kernel loop) and reaches devlock_take -- directly or deep down, e.g. reading
+   the stick:
+     - While it waits, other cores run kernel code: files may be deleted or
+       renamed, processes may end, lists may change. After the wait, a pointer
+       looked up before (a Node *, a Process *) may point to freed memory.
+       Look it up again (by its path, its pid) before using it.
+     - Caller that cannot do that (it is in the middle of walking the file tree):
+       kernel_lock_keep(1) ... kernel_lock_keep(0) around it. Then devlock_take
+       never gives the lock away; if the device is busy, it fails at once (0),
+       and the read or write reports an error instead of waiting.
+       fat_read_file_now (files.c's node_ready in a system call) and the
+       installer's copy do that. It does not fail in practice: a device lock is
+       only held without the kernel lock by whoever holds the stick's lock
+       (fat.c's fat_lock: the saving worker), and those callers took that first.
+     - A worker (interrupts on) never holds the kernel lock, so it never gives
+       it away; it must take it (irq_save) for every look at shared things. */
+static int bkl_keep;                                 /* (with the kernel lock) > 0: devlock_take keeps it */
+void kernel_lock_keep(int on) {
+    if (!irq_enabled()) bkl_keep += on ? 1 : -1;     /* (a worker holds no kernel lock: nothing to keep) */
+}
 int irq_enabled(void) {
     u64 f;
     __asm__ volatile("pushfq; pop %0" : "=r"(f));
@@ -112,7 +134,10 @@ int devlock_take(DevLock *l) {
     while (!devlock_try(l)) {
         if (panic_active || time_ms() > until) return 0;     /* crash screen: the holder stands still for good */
         if (irq_enabled()) worker_sleep(2);                  /* a worker: sleep a moment */
-        else { sti(); __asm__ volatile("hlt"); cli(); }       /* holding the kernel lock: give it away meanwhile (like sleep_ms) */
+        else if (bkl_keep) {                                  /* the caller may not lose it (see above): fail instead */
+            klog("Device lock: busy, and the caller must keep the kernel lock -- not waiting");
+            return 0;
+        } else { sti(); __asm__ volatile("hlt"); cli(); }     /* holding the kernel lock: give it away meanwhile (like sleep_ms) */
     }
     return 1;
 }

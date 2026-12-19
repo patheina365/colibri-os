@@ -157,9 +157,11 @@ static void event(CEvent *e) {
     case EV_CLOSE: ask_first(CLOSE); break;
     case EV_RESIZE: c_window_resize(&win, e->x, e->y); break;
     case EV_MENU: if (!busy) order(e->x); break;
-    case EV_DROP:                                               /* a file let go here: open it */
-        if (c_drop_file(e, next_path, sizeof(next_path)) && !busy) ask_first(LOAD);
+    case EV_DROP: {                                             /* a file let go here: open it (not while asking: */
+        char p[sizeof(next_path)];                              /*  the file the question is about stays the one) */
+        if (c_drop_file(e, p, sizeof(p)) && !busy) { snprintf(next_path, sizeof(next_path), "%s", p); ask_first(LOAD); }
         break;
+    }
     case EV_KEY:
         if (busy) break;
         if (e->mods & MOD_CTRL) {

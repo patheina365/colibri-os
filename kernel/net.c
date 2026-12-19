@@ -796,15 +796,20 @@ static void tcp_tick(void) {
     }
 }
 
+/* A connection's send and receive buffers (kept for the next connection in this place). 1 = there */
+static int tcp_buffers(Tcp *c) {
+    if (!c->sbuf) c->sbuf = kmalloc(TCP_BUF);
+    if (!c->rbuf) c->rbuf = kmalloc(TCP_BUF);
+    return c->sbuf && c->rbuf;
+}
+
 int net_tcp_open(int pid, u32 ip, int port) {
     Tcp *c = 0;
     if (net_state != NET_UP) return -C_ENETUNREACH;
     if (port <= 0 || port > 65535 || !ip) return -C_EINVAL;
     for (int i = 0; i < TCP_MAX; i++) if (!tcps[i].state) { c = &tcps[i]; break; }
     if (!c) return -C_EMFILE;
-    if (!c->sbuf) c->sbuf = kmalloc(TCP_BUF);
-    if (!c->rbuf) c->rbuf = kmalloc(TCP_BUF);
-    if (!c->sbuf || !c->rbuf) return -C_ENOMEM;
+    if (!tcp_buffers(c)) return -C_ENOMEM;
     c->state = T_SYN_SENT; c->pid = pid;
     c->rip = ip; c->rport = (u16)port; c->lport = next_port;
     next_port = next_port >= 65000 ? 49152 : next_port + 1;
@@ -936,9 +941,7 @@ static void tcp_knock(u32 src, const u8 *t, int hl, u16 sport, u16 dport, u32 se
     if (half >= TCP_HALF_MAX) { tcp_free(oldest); c = oldest; }
     else for (int i = 0; i < TCP_MAX && !c; i++) if (!tcps[i].state) c = &tcps[i];
     if (!c) return;
-    if (!c->sbuf) c->sbuf = kmalloc(TCP_BUF);
-    if (!c->rbuf) c->rbuf = kmalloc(TCP_BUF);
-    if (!c->sbuf || !c->rbuf) return;
+    if (!tcp_buffers(c)) return;
     c->state = T_SYN_RCVD; c->listener = l + 1;
     c->rip = src; c->rport = sport; c->lport = dport;
     c->iss = (u32)random_u64();

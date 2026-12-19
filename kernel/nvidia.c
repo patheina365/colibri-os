@@ -116,8 +116,6 @@ static int gpus_list(char *out, int max) {
 static char nv_text[16384];
 static volatile int nv_len;                 /* only grows until the next job */
 static volatile int nv_state;               /* C_GPU_IDLE, _WORKING, _OFF */
-static volatile u64 nv_last;                /* when the driver last said something */
-static volatile int nv_inside;              /* the worker is in the module (its watchdog counts) */
 
 static void nv_line(const char *line) {
     u64 f = irq_save();
@@ -137,20 +135,13 @@ static void nv_say(const char *f, ...) {
 /* --- What Colibri offers the module (bridge.h) ------------------------------
    The worker calls these with interrupts on and without the kernel lock: each
    takes the lock (irq_save) for as long as it needs the kernel. */
-static SYSV void nvc_log(const char *line) { nv_line(line); nv_last = time_ms(); }
+static SYSV void nvc_log(const char *line) { nv_line(line); module_alive(); }
 static SYSV void nvc_delay_us(nvb_u64 us) {
     u64 end = module_time_ns() + us * 1000;
     if (us >= 20000) worker_sleep(us / 1000 - 10);          /* long: leave the core to others (its timer ticks every 10 ms) */
     while (module_time_ns() < end) __asm__ volatile("pause");
 }
-static SYSV const void *nvc_file(const char *path, nvb_u64 *size) {
-    const void *data;
-    nv_inside = 0;                                          /* reading a big file is not hanging */
-    data = module_file(path, (u64 *)size);
-    nv_last = time_ms();
-    nv_inside = 1;
-    return data;
-}
+static SYSV const void *nvc_file(const char *path, nvb_u64 *size) { return module_file(path, (u64 *)size); }
 static SYSV nvb_u64 nvc_ram_bytes(void) { return memory_total(); }
 /* Memory the card reads past the cache: the module owns these 2 MB blocks completely.
    Write the cached contents out first, then change the mode -- on every core. */
@@ -218,11 +209,7 @@ static void nv_call_screens(void) { nv_ret = nv_mod->screens(); }
 static void nv_call_hang(void) { nv_ret = nv_mod->test(0); }
 static void nv_call_crash(void) { nv_ret = nv_mod->test(1); }
 static int nv_call(void (*fn)(void)) {
-    int r;
-    nv_last = time_ms();
-    nv_inside = 1;
-    r = module_run(&nv_run, fn, nv_stack, NV_STACK_PAGES);
-    nv_inside = 0;
+    int r = module_run(&nv_run, fn, nv_stack, NV_STACK_PAGES);
     if (r == 0) return nv_ret;
     nvc_close_screen(0);
     nv_say("The driver crashed: %s. Colibri keeps running; restart the PC to try again.", nv_run.fault);
@@ -306,18 +293,17 @@ static int nv_saved;                        /* so much of the report is on the s
 int gpu_driver_works(void) { return nv_state == C_GPU_WORKING; }
 
 static void nv_look(Frame *f) {             /* in the worker's own timer tick (worker_look) */
-    nv_say("The driver has been quiet for %lu s. It stands here:", (time_ms() - nv_last) / 1000);
+    nv_say("The driver has been quiet for %lu s. It stands here:", module_quiet(&nv_run) / 1000);
     module_trace(f, nv_stack, NV_STACK_PAGES, nv_line);
 }
 
 void gpu_service(void) {
     static u64 next_look, next_save;
-    u64 last = nv_last, now = time_ms(), quiet = now > last ? now - last : 0;   /* (in this order: the driver talks meanwhile) */
-    if (nv_state == C_GPU_WORKING && nv_inside) {
+    u64 now = time_ms(), quiet = module_quiet(&nv_run);    /* (the shared watchdog, module.c) */
+    if (nv_state == C_GPU_WORKING && quiet) {
         if (quiet < NV_QUIET_LOOK) next_look = 0;
         else if (now >= next_look) { next_look = now + 10000; worker_look(nv_worker, nv_look); }
-        if (quiet >= NV_QUIET_STOP || now - nv_started >= NV_JOB_MAX) {
-            worker_stop(nv_worker);
+        if (module_hangs(&nv_run, nv_worker, now - nv_started >= NV_JOB_MAX ? 0 : NV_QUIET_STOP)) {
             nv_state = C_GPU_OFF;
             gfx_close(0);
             nv_say("The driver hangs: stopped after %lu s. Colibri keeps running; restart the PC to try again.", (now - nv_started) / 1000);
@@ -349,7 +335,7 @@ int gpu_syscall(int what, char *user_out, int max, int sudo) {
         if (!nv_worker && !(nv_worker = worker_start("Nvidia driver", nv_work))) return -C_ENOMEM;
         nv_len = nv_saved = 0;
         nv_text[0] = 0;
-        nv_started = nv_last = time_ms();
+        nv_started = time_ms();
         nv_state = C_GPU_WORKING;
         nv_job = what;
         worker_wake(nv_worker);

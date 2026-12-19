@@ -158,6 +158,7 @@ static i64 lx_mmap(u64 addr, u64 len, u64 prot, u64 flags, int fd, u64 off) {
             return chardev_mmap(o->chr, addr, len, prot, fixed, off);
         }
         if (!o->node || o->node->is_dir) return -C_EINVAL;   /* /dev/zero etc. would come here: not needed yet */
+        if (!node_ready(o->node)) return -C_EIO;            /* (still on the stick and not readable now: never a copy of data 0) */
     }
     if ((flags & LX_MAP_FIXED_NOREPLACE) && addr && !vm_is_free(v, addr, addr + len)) return -C_EEXIST;
     if (o && off < o->node->size && !((flags & LX_MAP_SHARED) && (prot & 2))) {

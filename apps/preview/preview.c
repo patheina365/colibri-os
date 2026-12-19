@@ -327,13 +327,8 @@ static int changes(const CEvent *e) {
 }
 
 static void drop(const CEvent *e) {
-    char text[C_DRAG_TEXT];
-    int kind = 0;
-    if (e->type != EV_DROP) return;
-    if (c_drag_get(&kind, text, sizeof(text)) < 0 || kind != C_DRAG_FILES) { c_drag_accept(0); return; }
-    c_drag_accept(0);                   /* the file stays where it is, it is only looked at */
-    text[strcspn(text, "\n")] = 0;
-    if (!asking && !sudo_for) leave(GO_FILE, text, 0);
+    char path[C_DRAG_TEXT];
+    if (c_drop_file(e, path, sizeof(path)) && !asking && !sudo_for) leave(GO_FILE, path, 0);   /* (it stays where it is, it is only looked at) */
 }
 
 /* --- An archive that is opened: unpacked, like the Mac's Archive Utility --------------------------------- */

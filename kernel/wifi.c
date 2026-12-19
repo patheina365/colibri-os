@@ -17,13 +17,17 @@
      - net.c puts frames to send into a ring (wfn_send); the worker sends them
      - the status and the list of networks are copies the worker keeps fresh
    What the worker needs from the kernel (the log, memory, files, the copies
-   above) it does between irq_save and irq_restore, a moment each time. */
+   above) it does between irq_save and irq_restore, a moment each time.
+   If the driver waits for the card forever, the shared watchdog (module.c,
+   module_hangs) stops the worker after WF_HANG_MS: the WiFi is off then, and
+   whoever waited for an answer gets one (wifi_service). */
 #include "kernel.h"
 #include "../drivers/wifi/bridge.h"
 
 static const WfModule *wf_mod;
 static u8 *wf_stack;
 #define WF_STACK_PAGES 64                   /* 256 KB */
+#define WF_HANG_MS     30000                /* one call without a sign of life (the driver waits 10 s at most per answer) */
 static WfCard wf_card;
 static int wf_found = -1;                   /* -1 not looked yet, 0 no card, 1 Intel card, 2 other card */
 static volatile int wf_ready, wf_failed;    /* (set by the worker) */
@@ -56,6 +60,7 @@ static char wf_said[1024];
 static int wf_said_n;
 static SYSV void wfc_log(const char *line) {
     klog("%s", line);                        /* (takes the lock itself) */
+    module_alive();
     while (*line && wf_said_n < (int)sizeof(wf_said) - 2) wf_said[wf_said_n++] = *line++;
     if (wf_said_n && wf_said[wf_said_n - 1] != '\n') wf_said[wf_said_n++] = '\n';
     wf_said[wf_said_n] = 0;
@@ -335,7 +340,7 @@ static int wf_connect_text(char *text, int size) {
 static int wf_driver_test(char *text, int size) {
     static char report[1024];
     WfCard fake;
-    const char *err = wf_load();
+    const char *err = wf_failed ? wf_why : wf_load();
     int n = 0;
     if (err) n = text_add(text, size, n, "WiFi driver test: %s.\n", err);
     else if (wf_ready) n = text_add(text, size, n, "WiFi driver test: the real card is in use.\n");
@@ -416,9 +421,31 @@ static void wf_work(void) {
     }
 }
 
+/* (with the lock) the driver hung in the card and its worker was stopped: the WiFi is
+   off until the next start. The stopped worker never runs again; its module and stack
+   are left as they are (it may still point into them), the module is never called again. */
+static void wf_hung(void) {
+    wf_worker = 0;                                  /* (a new worker answers the next jobs, without the module) */
+    wf_mod = 0;
+    wf_ready = 0;
+    wf_failed = 1;
+    wf_why = "the driver got stuck waiting for the card and was stopped";
+    wf_st.state = 0;
+    wf_nets_n = 0;
+    if (wj_state == WJ_ASKED) {                     /* the program waiting for its job gets an answer */
+        wj_n = text_add(wj_text, sizeof(wj_text), 0, "WiFi: %s.\nColibri keeps running. Restart Colibri to try again.\n", wf_why);
+        wj_done_at = time_ms();
+        wj_state = wj_what == WJ_AUTO ? WJ_FREE : WJ_DONE;
+    }
+    memset(wj_in, 0, sizeof(wj_in));                /* (maybe a password) */
+    klog("WiFi: %s", wf_why);
+    toast(tr("The WiFi driver got stuck and was stopped. Everything else keeps running."));
+}
+
 /* often, from net_service() (with the lock): what follows from the worker's copies */
 void wifi_service(void) {
     static int auto_tried;
+    if (module_hangs(&wf_run, wf_worker, WF_HANG_MS)) wf_hung();   /* (the shared watchdog, module.c) */
     if (wj_state == WJ_DONE && time_ms() - wj_done_at > 5000) wj_state = WJ_FREE;   /* nobody came for the answer */
     if (!auto_tried && ticks > 5000) {                    /* join the saved network */
         char name[33], pw[64];

@@ -170,9 +170,7 @@ static void draw_language(void) {
     }
     gy = c_group(&win, x, y + 150, w, 0, C_LANG_COUNT);
     for (int i = 0; i < C_LANG_COUNT; i++) {
-        int ry = gy + i * C_ROW_H, hover = c_ui_hover(&ui, x, ry, w, C_ROW_H);
-        if (i == now) c_round_rect(&win, x + 4, ry + 3, w - 8, C_ROW_H - 6, 9, c_theme.accent);
-        else if (hover) c_round_rect(&win, x + 4, ry + 3, w - 8, C_ROW_H - 6, 9, c_theme.surface2);
+        int ry = gy + i * C_ROW_H, hover = c_group_row_lit(&win, &ui, x, ry, w, C_ROW_H, i == now);
         c_text(&win, x + 20, ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, c_language_name(i), i == now ? C_FONT_BOLD : C_FONT_NORMAL,
                i == now ? c_theme.accent_text : c_theme.text);
         if (hover && ui.clicked && i != now) c_language_set(i);
@@ -485,13 +483,17 @@ static void draw_look(void) {
     if (c_button(&win, &ui, card_x + PAD, card_y + CARD_H - 80, 100, 36, "Back", 0) || ui.key == K_ESC) { ui.key = 0; next_step(S_ACCOUNT); }
 }
 
-/* The wallpaper: the pictures in two rows; the screen behind the card changes with the choice
-   (the system unpacks the picture and every window gets EV_REDRAW, see main) */
+/* The wallpaper: the pictures two in a row (more, and smaller, when there are many: own pictures added
+   in Files); the screen behind the card changes with the choice (the system unpacks the picture and every
+   window gets EV_REDRAW, see main) */
 static void draw_wallpaper(void) {
-    int w = 340, y = card_y + 36;
+    int y = card_y + 36, room = BTN_Y - 16 - (y + 80), per_row = 2, w = 340;
+    while (per_row < 8 && c_wallpaper_picker(0, &ui, 0, 0, w, per_row, 0) > room) { per_row++; w = CARD_W - 2 * PAD; }
     center_text(y, "Choose a Wallpaper", C_FONT_LARGE, c_theme.text);
     center_text(y + 38, "You can change it any time in Settings.", C_FONT_NORMAL, c_theme.text_dim);
-    c_wallpaper_picker(&win, &ui, card_x + (CARD_W - w) / 2, y + 80, w, 2, 1);
+    c_clip(&win, card_x, y + 72, CARD_W, room + 8);            /* (more than ever fit: never over the buttons) */
+    c_wallpaper_picker(&win, &ui, card_x + (CARD_W - w) / 2, y + 80, w, per_row, 1);
+    c_clip(&win, 0, 0, 0, 0);
     if (main_button("Continue")) next_step(S_NET);
     if (back_button()) next_step(S_LOOK);
 }
@@ -558,10 +560,8 @@ static int net_list(const CWifiStatus *ws, int x, int w, int y, int bx, int by) 
         int rows = net_count > 5 ? 5 : net_count;
         gy = c_group(&win, x, y, w, 0, rows);
         for (i = 0; i < rows; i++) {
-            int ry = gy + i * C_ROW_H, hover = c_ui_hover(&ui, x, ry, w, C_ROW_H), picked = net_pick >= 0 && !strcmp(net_name, nets[i].ssid);
+            int ry = gy + i * C_ROW_H, picked = net_pick >= 0 && !strcmp(net_name, nets[i].ssid), hover = c_group_row_lit(&win, &ui, x, ry, w, C_ROW_H, picked);
             CColor fg = picked ? C_RGB(255, 255, 255) : c_theme.text;
-            if (picked) c_round_rect(&win, x + 4, ry + 3, w - 8, C_ROW_H - 6, 9, c_theme.accent);
-            else if (hover) c_round_rect(&win, x + 4, ry + 3, w - 8, C_ROW_H - 6, 9, c_theme.surface2);
             if (i > 0 && !picked) c_fill(&win, x + 16, ry, w - 32, 1, c_theme.line);
             c_draw_wifi(&win, x + 16, ry + 12, 20, nets[i].signal >= 66 ? 3 : nets[i].signal >= 40 ? 2 : 1, fg,
                         picked ? C_RGBA(255, 255, 255, 100) : c_theme.line);

@@ -1,8 +1,10 @@
 /* Driver modules (drivers/nvidia, drivers/wifi): code built like a Linux
    program (ELF, position independent) that is loaded from the stick, its
    addresses corrected ("relocations"), and called on a stack of its own.
-   Shared by nvidia.c (its module has a worker of its own) and wifi.c (called
-   with interrupts off, short pieces at a time). */
+   Shared by nvidia.c, wifi.c and power.c: each module is called only from its own
+   worker, with interrupts on and without the kernel lock (the bridges take it only for a moment).
+   They share the safety net (a crash comes back as an error) and the hang watchdog
+   (module_hangs: a module that says nothing for too long is stopped). */
 #include "kernel.h"
 
 static const void *module_file(const char *path, u64 *size);
@@ -118,9 +120,11 @@ static void module_trace(const Frame *f, const u8 *stack, u64 pages, void (*say)
 /* Safety net: a crash inside a driver module (or in what it calls) does not stop
    Colibri. The processor's fault comes back here; the caller gets -1 and
    run->fault says what happened, e.g. "page fault in WiFi ieee80211_begin_scan+0x142".
-   Each thread has its own net: the Nvidia worker and a WiFi call can be in their
-   modules at the same time. */
-struct ModuleRun { void *jmp[5]; char fault[160]; };
+   Each thread has its own net: the Nvidia worker and the WiFi worker can be in
+   their modules at the same time.
+   inside/alive feed the watchdog: alive is when the module last showed it is
+   still working (it came in, it said something, a file it asked for arrived). */
+struct ModuleRun { void *jmp[5]; char fault[160]; volatile int inside; volatile u64 alive; };
 
 void module_catch(Frame *f) {
     static const char *names[] = {"division by zero", "debug", "NMI", "breakpoint", "overflow", "bounds",
@@ -147,8 +151,11 @@ static __attribute__((noinline)) int module_run(ModuleRun *run, void (*fn)(void)
     irq_restore(flags);
     if (__builtin_setjmp(run->jmp)) {
         irq_restore(flags);                                 /* the fault came with interrupts off: back to how it was */
+        run->inside = 0;
         return -1;
     }
+    run->alive = time_ms();
+    run->inside = 1;
     *thread_guard() = run;
     __asm__ volatile(
         "mov %%rsp, %%rbx\n\t"
@@ -158,7 +165,36 @@ static __attribute__((noinline)) int module_run(ModuleRun *run, void (*fn)(void)
         "mov %%rbx, %%rsp"
         :: "r"(top), "r"(fn) : "rbx", "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc");
     *thread_guard() = 0;
+    run->inside = 0;
     return 0;
+}
+
+/* --- The hang watchdog, one for every driver worker ------------------------------
+   A module that waits for its hardware forever would keep its worker busy for
+   good, and whoever waits for the worker with it. The kernel loop asks
+   module_hangs every round; each driver decides itself what follows (switch
+   its feature off, tell the user). */
+
+/* (from the module, through its bridge) "still working": e.g. it said something */
+void module_alive(void) {
+    ModuleRun *run = *thread_guard();
+    if (run) run->alive = time_ms();
+}
+/* ms since the module last showed it works; 0 = it is not in the module now */
+u64 module_quiet(ModuleRun *run) {
+    u64 alive = run->alive, now = time_ms();            /* (in this order: the module may talk meanwhile) */
+    return run->inside && now > alive ? now - alive : 0;
+}
+/* (kernel loop, with the lock) quiet for limit ms or more: its worker is stopped for good
+   and 1 comes back. 0 = it works (or is not in the module). limit 0 = stop it now if inside.
+   Safe to stop: the worker cannot hold the kernel lock (we have it), and while it
+   waits for a file (module_file) it does not count, so it holds no device lock either. */
+int module_hangs(ModuleRun *run, struct Thread *worker, u64 limit) {
+    if (!run->inside || !worker || module_quiet(run) < limit) return 0;
+    worker_stop(worker);
+    run->inside = 0;
+    klog("Driver watchdog: stopped the worker after %lu s without a sign", (time_ms() - run->alive) / 1000);
+    return 1;
 }
 
 /* --- Things both bridges offer their module ---------------------------------- */
@@ -186,12 +222,31 @@ static u64 module_time_ns(void) {
     return time_ms() * 1000000ull;
 }
 /* A file from the stick: from memory, or one of those the start left on the stick (Nvidia's driver
-   and firmware, boot.c) -- read now by the same way every lazy file takes (files.c, node_ready) */
+   and firmware, boot.c) -- read now by the same way every lazy file takes (files.c, node_ready).
+   Called by a driver worker, without the kernel lock: the file tree is only looked at
+   with it (irq_save). Reading a big file is not hanging: the watchdog pauses meanwhile. */
 static const void *module_file(const char *path, u64 *size) {
+    ModuleRun *run = *thread_guard();
+    const void *data = 0;
+    u64 f = irq_save();
     Node *n = node_find(path);
-    if (!n || n->is_dir || !node_ready(n)) return 0;
-    if (size) *size = n->size;
-    return n->data;
+    int found = n && !n->is_dir, lazy = found && n->lazy;
+    irq_restore(f);
+    if (!found) return 0;
+    if (lazy) {
+        if (run) run->inside = 0;
+        found = node_ready(n);                              /* (files.c: may read from the stick for a while) */
+        if (run) { run->alive = time_ms(); run->inside = 1; }
+        if (!found) return 0;
+    }
+    f = irq_save();
+    n = node_find(path);                                    /* (looked up again: it may have changed meanwhile) */
+    if (n && !n->is_dir && !n->lazy) {
+        data = n->data;
+        if (size) *size = n->size;
+    }
+    irq_restore(f);
+    return data;
 }
 
 /* What every bridge offers its module (drivers/nvidia, wifi, acpi), in the module's calling

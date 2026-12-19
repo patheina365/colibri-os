@@ -33,7 +33,7 @@ typedef struct StickFile {
     u8 *data;
     u64 size;
     int is_dir;
-    int later;                  /* left on the stick (data = 0): module_file reads it when it is needed */
+    int later;                  /* left on the stick (data = 0): files.c (node_ready) reads it the first time it is opened */
 } StickFile;
 
 void kernel_main(BootInfo *info);
@@ -455,8 +455,8 @@ int fat_install_copy(int drive, u64 first, int (*skip)(const char *path));   /* 
 void fat_changed(Node *n);
 int fat_node_path(Node *n, char *out, int max);     /* "/desktop/a.txt" */
 u8 *fat_read_file_now(const char *path, u64 *size, int *busy);   /* fat_read_file without waiting (*busy = 1: try again) */
-extern int files_retry;                             /* node_ready in a system call: the stick was busy, run the call again */
-void fat_deleted(Node *n);
+void syscall_again(void);                           /* the running system call cannot go on now: it runs again a moment later */
+int fat_deleted(Node *n);          /* 0 = it will be gone on the stick too; -1 = no room: do not delete */
 int fat_flush(void);               /* save everything now; 0 = ok */
 u8 *fat_read_file(const char *path, u64 *size);   /* a file from where Colibri was started, into fresh pages; 0 = no */
 void fat_save_log(void);           /* the log onto the stick now (before a risky step) */
@@ -552,6 +552,9 @@ void worker_look(struct Thread *t, void (*fn)(Frame *f));   /* at its next timer
 void worker_stop(struct Thread *t);                    /* never runs again */
 typedef struct ModuleRun ModuleRun;                    /* module.c: the safety net around a driver module */
 ModuleRun **thread_guard(void);                        /* the running thread's net (0 = none) */
+void module_alive(void);                               /* (in a module's bridge) it is still working */
+u64 module_quiet(ModuleRun *run);                      /* ms since its last sign of life, 0 = not in the module */
+int module_hangs(ModuleRun *run, struct Thread *worker, u64 limit);   /* quiet that long: worker stopped, 1 */
 int process_start(const char *path);
 int process_start_with(const char *path, const char *arg);
 int process_start_args(const char *path, int argc, const char *const *argv, const void *setup);   /* setup: StartSetup (process.c) or 0 */
@@ -679,7 +682,10 @@ void smp_lock_stats(u64 *held_us, u64 *wait_us, void **where);   /* smp.c: longe
    waits for the hardware (usb.c, ahci.c, nvme.c, fat.c's saving) */
 typedef struct { volatile int held; } DevLock;
 int devlock_try(DevLock *l);                    /* 1 = got it */
-int devlock_take(DevLock *l);                   /* waits (max 30 s, never on the crash screen); 0 = not got */
+int devlock_take(DevLock *l);                   /* waits (max 30 s, never on the crash screen); 0 = not got.
+                                                   With the kernel lock it gives that away while it waits: pointers
+                                                   looked up before may be stale after it (smp.c says what to do) */
+void kernel_lock_keep(int on);                  /* 1 ... 0: devlock_take keeps the kernel lock (if held), fails if busy */
 void devlock_give(DevLock *l);
 int irq_enabled(void);                          /* 1 = interrupts on: this core does not hold the kernel lock */
 void guard_pet(void);                       /* long legit work: "not frozen" */

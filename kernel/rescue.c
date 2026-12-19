@@ -240,6 +240,7 @@ static void r_cat(const char *path) {
     if (!*path) { r_printf("Which file? e.g. cat /system/log.txt"); return; }
     if (!n) { r_printf("Not found: %s", path); return; }
     if (n->is_dir) { r_printf("%s is a folder (files %s lists it)", path, path); return; }
+    if (n->lazy) { r_printf("%s is still only on the stick (%lu bytes): not read here", path, n->size); return; }
     for (u64 k = 0; k < n->size && k < 4096; k++)
         if (n->data[k] == 0) { r_printf("  %s is not text (%lu bytes)", path, n->size); return; }
     while (i < n->size && lines < 400) {

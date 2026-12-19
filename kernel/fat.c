@@ -664,24 +664,30 @@ static int in_tmp(Node *n) {
     while (n && n->parent && n->parent->parent) n = n->parent;
     return n && n->parent && !strcmp(n->name, "tmp");
 }
+static int fat_round;                   /* a round of saving runs right now (flush_changed) */
 void fat_changed(Node *n) {
     if (!fat_on || in_tmp(n)) return;
-    n->dirty = 1;
-    changes = 1;
+    n->dirty = fat_round ? 3 : 1;          /* changed while a round saves: in the next round (else a file a program writes */
+    changes = 1;                            /* all the time would keep one round going for ever) */
     last_change = time_ms();
 }
+
+static int fat_take(void);
+static void fat_give(void);
 
 /* Something was deleted: remember it until the next save. Deleting a folder on the
    stick takes all inside it along, so what is inside need not be remembered too. When
    the list is full (a reset deletes hundreds of files), it gets twice the room --
    nothing may be forgotten: a forgotten users.key brought the old account back after
-   a reset. (It used to save at once instead; but the saving worker may be busy now,
-   and waiting for it here, in the middle of deleting, would not be safe.) */
-void fat_deleted(Node *n) {
+   a reset. Without memory for more room, it is deleted on the stick right now, if
+   the stick is free this moment (waiting for the saving worker here, in the middle of
+   deleting, would not be safe: see devlock_take). 0 = remembered or done; -1 = neither:
+   the caller should not delete it (files.c), else it comes back at the next start. */
+int fat_deleted(Node *n) {
     char p[256];
     u64 f;
-    int len;
-    if (!fat_on || in_tmp(n)) return;
+    int len, r = 0;
+    if (!fat_on || in_tmp(n)) return 0;
     node_path(n, p, sizeof(p));
     len = (int)strlen(p);
     f = irq_save();
@@ -703,10 +709,20 @@ void fat_deleted(Node *n) {
     }
     if (gone_count < gone_cap) {
         memcpy(gone[gone_count++], p, sizeof(p));
-        changes = 1;
         last_change = time_ms();
-    } else klog("Stick: could not remember that %s was deleted", p);
+    } else if (fat_take()) {                               /* no room: on the stick at once */
+        kernel_lock_keep(1);                               /* (the caller holds the Node: see devlock_take) */
+        if (delete_path(p) < 0 || win_flush() < 0) r = -1;
+        kernel_lock_keep(0);
+        fat_give();
+    } else r = -1;
+    changes = 1;                                           /* (a save also empties the list: room again) */
+    if (r < 0) {
+        klog("Stick: no memory to remember that %s was deleted, and the stick is busy", p);
+        toast(tr("Not enough memory to delete this on the stick now. Try again in a moment."));
+    }
     irq_restore(f);
+    return r;
 }
 
 /* Who wants to see how far saving is (the "Reset This PC" bar): done of total steps.
@@ -720,7 +736,8 @@ static int count_dirty(Node *n) {
     return c;
 }
 
-/* (with the lock) the next changed file or folder, depth first: a folder before what is in it */
+/* (with the lock) the next changed file or folder, depth first: a folder before what is in it.
+   dirty: 1 = changed, 2 = could not be saved in this round, 3 = changed again during this round */
 static Node *next_dirty(Node *n) {
     for (Node *k = n->child; k; k = k->next) {
         if (k->dirty == 1) return k;
@@ -728,10 +745,10 @@ static Node *next_dirty(Node *n) {
     }
     return 0;
 }
-/* (with the lock) what could not be saved this time (2) is "changed" again for the next try */
+/* (with the lock) what could not be saved this time (2) or changed during it (3) is "changed" for the next round */
 static void dirty_again(Node *n) {
     for (Node *k = n->child; k; k = k->next) {
-        if (k->dirty == 2) k->dirty = 1;
+        if (k->dirty == 2 || k->dirty == 3) k->dirty = 1;
         if (k->is_dir) dirty_again(k);
     }
 }
@@ -744,7 +761,7 @@ static int snapshot(const char *path, u8 *copy, u64 size) {
     for (u64 at = 0; at < size; at += 256 * 1024) {
         u64 n = size - at < 256 * 1024 ? size - at : 256 * 1024, f = irq_save();
         Node *k = node_find(path);
-        int ok = k && !k->is_dir && k->size == size;
+        int ok = k && !k->is_dir && !k->lazy && k->size == size;   /* (still on the stick: no content here to copy) */
         if (ok) memcpy(copy + at, k->data + at, n);
         irq_restore(f);
         if (!ok) return 0;
@@ -759,6 +776,11 @@ static int snapshot(const char *path, u8 *copy, u64 size) {
    (fat_save_soon) writes without it. */
 static int flush_changed(void) {
     int r = 0;
+    {
+        u64 f = irq_save();
+        fat_round = 1;
+        irq_restore(f);
+    }
     for (;;) {
         char path[256];
         u8 *copy = 0;
@@ -803,6 +825,7 @@ static int flush_changed(void) {
     }
     {
         u64 f = irq_save();
+        fat_round = 0;
         dirty_again(node_root());
         irq_restore(f);
     }
@@ -841,9 +864,10 @@ int fat_flush(void) {
     if (flush_changed() < 0) r = -1;
     if (win_flush() < 0) r = -1;
     fsinfo_save();
+    if (r < 0) changes = 1;                             /* (before the lock goes: whoever waits for it must see that not all is saved) */
     fat_give();
     klog("Stick: saved (%lu ms%s)", time_ms() - t0, irq_enabled() ? ", in the background" : "");
-    if (r < 0) { changes = 1; klog("Stick: saving failed, will try again"); }
+    if (r < 0) klog("Stick: saving failed, will try again");
     return r;
 }
 
@@ -912,7 +936,9 @@ void fat_service(void) {
     fat_save_soon();
 }
 
-/* From a worker: the kernel loop goes on saving meanwhile, so wait for our turn (at most 10 s) */
+/* A whole file from the stick, waiting (at most 10 s) while the saving worker has it.
+   Called with the kernel lock, the waiting gives it away (worker_sleep): pointers into
+   the file tree looked up before may be stale afterwards (see devlock_take in smp.c). */
 u8 *fat_read_file(const char *path, u64 *size) {
     u8 *data;
     for (int i = 0; !fat_on || !fat_take(); i++) {
@@ -925,13 +951,17 @@ u8 *fat_read_file(const char *path, u64 *size) {
 }
 
 /* The same, for a system call: it may not sleep here. *busy = 1: the stick is in use right now (the
-   caller runs the call again a moment later) */
+   caller runs the call again a moment later). Never gives the kernel lock away: the caller's
+   pointers into the file tree stay good (kernel_lock_keep; with the stick's lock taken first,
+   the device is free anyway). */
 u8 *fat_read_file_now(const char *path, u64 *size, int *busy) {
     u8 *data;
     *busy = 0;
     if (!fat_on) return 0;
     if (!fat_take()) { *busy = 1; return 0; }
+    kernel_lock_keep(1);
     data = read_file(path, size);
+    kernel_lock_keep(0);
     fat_give();
     return data;
 }
@@ -1069,8 +1099,23 @@ out:
     return r;
 }
 
-/* every file of the tree n (path so far in path) to the open volume */
-static int copy_tree(Node *n, char *path, int len, int (*skip)(const char *path), int *done) {
+/* A file still on the stick (lazy, files.c): read from the home volume, written to the open one.
+   Its place on the stick is its place in the tree: renaming or changing it reads it first. */
+static int copy_lazy(const char *path, Volume *home) {
+    u64 size = 0;
+    Volume target = vol_use(*home);
+    u8 *data = read_file(path, &size);
+    int r;
+    *home = vol_use(target);
+    r = data ? write_file(path, data, size) : -1;
+    if (data) pages_free((u64)data, file_pages(size));
+    return r;
+}
+
+/* every file of the tree n (path so far in path) to the open volume; home = the stick, for the
+   files still on it. The tree as it is now: what was deleted, renamed or changed since the start
+   is copied as it is now (the list of the start's files is old by then). */
+static int copy_tree(Node *n, char *path, int len, int (*skip)(const char *path), int *done, Volume *home) {
     for (Node *k = n->child; k; k = k->next) {
         int l = len + format(path + len, 256 - len, "/%s", k->name);
         if (l >= 250 || skip(path)) { path[len] = 0; continue; }
@@ -1078,10 +1123,8 @@ static int copy_tree(Node *n, char *path, int len, int (*skip)(const char *path)
             char p2[260];
             const char *last;
             format(p2, sizeof(p2), "%s/x", path);
-            if (!dir_for(p2, 1, &last) || copy_tree(k, path, l, skip, done) < 0) return -1;
-        } else if (k->lazy) {
-            (*done)--;                                   /* still on the stick: copy_later copies it */
-        } else if (write_file(path, k->data, k->size) < 0) {
+            if (!dir_for(p2, 1, &last) || copy_tree(k, path, l, skip, done, home) < 0) return -1;
+        } else if (k->lazy ? copy_lazy(path, home) < 0 : write_file(path, k->data, k->size) < 0) {
             klog("Install: could not copy %s", path);
             return -1;
         }
@@ -1091,26 +1134,9 @@ static int copy_tree(Node *n, char *path, int len, int (*skip)(const char *path)
     return 0;
 }
 
-/* ... and the files that stayed on the stick at the start (StickFile.later): read there, written here */
-static int copy_later(Volume *home, int (*skip)(const char *path), int *done) {
-    for (int i = 0; i < start_info->file_count; i++) {
-        const StickFile *s = &start_info->files[i];
-        u64 size = 0;
-        if (!s->later || skip(s->path)) continue;
-        Volume target = vol_use(*home);
-        u8 *data = read_file(s->path, &size);
-        *home = vol_use(target);
-        int r = data ? write_file(s->path, data, size) : -1;
-        if (data) pages_free((u64)data, file_pages(size));
-        if (r < 0) { klog("Install: could not copy %s", s->path); return -1; }
-        (*done)++;
-    }
-    return 0;
-}
-
 /* Colibri itself onto the fresh part [first ...] of drive d; skip = personal files that stay behind */
 int fat_install_copy(int d, u64 first, int (*skip)(const char *path)) {
-    int r = -1, files = 0;
+    int r = -1, files = 0, copied;
     const char *last;
     static char path[256];
     if (!fat_take_wait()) return -1;
@@ -1125,7 +1151,10 @@ int fat_install_copy(int d, u64 first, int (*skip)(const char *path)) {
     vol.base = dir_for("COLIBRI/x", 1, &last);                       /* then \COLIBRI and everything in it */
     if (!vol.base) goto back;
     path[0] = 0;
-    if (copy_tree(node_root(), path, 0, skip, &files) < 0 || copy_later(&keep, skip, &files) < 0) goto back;
+    kernel_lock_keep(1);                                             /* (walking the tree: the lock stays, see smp.c) */
+    copied = copy_tree(node_root(), path, 0, skip, &files, &keep);
+    kernel_lock_keep(0);
+    if (copied < 0) goto back;
     if (win_flush() < 0) goto back;
     vol.free_changed = 1;
     fsinfo_save();

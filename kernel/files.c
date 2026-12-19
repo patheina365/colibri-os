@@ -28,7 +28,7 @@ volatile u64 apps_changed_at;
 
 /* A file changed: written back to the stick a moment later (see fat.c) */
 void files_changed(Node *n) {
-    if (n->lazy && n->size) node_ready(n);             /* (saving writes the content: it has to be here) */
+    if (n->lazy && n->size && !node_ready(n)) return;  /* (saving writes the content: it has to be here; not read: nothing to save) */
     fat_changed(n);
     if (n->parent && node_in_apps(n)) { apps_changed = 1; apps_changed_at = time_ms(); }
 }
@@ -158,9 +158,16 @@ static void node_all_changed(Node *k) {
     for (Node *c = k->child; c; c = c->next) node_all_changed(c);
 }
 
+/* Everything in it that is still only on the stick, read now (under its old name). 1 = all there */
+static int node_ready_all(Node *k) {
+    if (!k->is_dir) return node_ready(k);
+    for (Node *c = k->child; c; c = c->next) if (!node_ready_all(c)) return 0;
+    return 1;
+}
+
 /* rename / move (mv). A file there already is replaced; a folder there is not. */
 int node_rename(Node *k, const char *to) {
-    if (!node_ready(k)) return -C_EIO;                 /* (on the stick under its old name: read it before it moves) */
+    if (!node_ready_all(k)) return -C_EIO;             /* (on the stick under its old name -- a folder's files too: read before it moves) */
     char dir[256];
     int i, last = -1, n;
     Node *p, *there = node_find(to);
@@ -176,7 +183,7 @@ int node_rename(Node *k, const char *to) {
     if (!n || n > 255) return -C_EINVAL;
     for (Node *q = p; q; q = q->parent) if (q == k) return -C_EINVAL;     /* not into itself */
     if (there && node_delete(there) < 0) return -C_EBUSY;
-    fat_deleted(k);                                    /* away from the old place on the stick (a folder with all in it) */
+    if (fat_deleted(k) < 0) return -C_ENOMEM;          /* away from the old place on the stick (a folder with all in it); no room to note it: nothing moves */
     {
         Node **pp;
         for (pp = &k->parent->child; *pp && *pp != k; pp = &(*pp)->next) ;
@@ -208,7 +215,9 @@ FileMem *node_share(Node *k) {
     return k->fm;
 }
 void fm_unref(FileMem *fm) {
-    if (fm && --fm->refs == 0 && fm->owned) pages_free((u64)fm->data, fm->pages);
+    if (!fm || --fm->refs) return;
+    if (fm->owned) pages_free((u64)fm->data, fm->pages);
+    kfree(fm);
 }
 /* The file lets go of its pages (it grows into new ones, or goes): programs that map them keep them */
 static void node_drop_data(Node *k) {
@@ -220,12 +229,13 @@ int node_delete(Node *k) {
     Node **p;
     if (!k->parent) return -C_EINVAL;
     if (k->is_dir && k->child) return -C_EINVAL;
-    fat_deleted(k);
+    if (fat_deleted(k) < 0) return -C_ENOMEM;          /* (could not even be noted for the stick: it stays, nothing is lost) */
     if (node_in_apps(k)) { apps_changed = 1; apps_changed_at = time_ms(); }
     for (p = &k->parent->child; *p && *p != k; p = &(*p)->next) ;
     if (*p) *p = k->next;
     node_drop_data(k);
     k->data = 0; k->size = 0; k->capacity = 0;     /* a file still open reads nothing instead of freed memory */
+    k->lazy = 0;                                   /* (a read from the stick that ends now leaves it alone: node_ready) */
     return 0;
 }
 
@@ -262,28 +272,37 @@ int node_write(Node *k, u64 pos, const u8 *src, u64 n) {
 
 void node_truncate(Node *k, u64 size) {
     if (k->lazy && !size) { k->lazy = 0; k->data = 0; k->capacity = 0; }    /* emptied before it was read: nothing to read */
+    else if (!node_ready(k)) return;                   /* (shortened: read first, or the reading would bring the old size back) */
     if (size < k->size) { k->size = size; files_changed(k); }
 }
 
 /* A file that stayed on the stick at the start, because more was there than fit into memory
    then (boot.c): read it now, the first time somebody opens or starts it. 1 = its content is there */
-int files_retry;
+/* (Called from system calls, which hold the kernel lock, from the kernel loop, and from drivers' workers,
+   which do not hold it: the file's fields are only looked at and changed under the lock, and reading the
+   stick in between may give the lock away -- devlock_take, smp.c. A Node is never freed (only unlinked;
+   node_delete clears lazy), so k stays valid; after the read it is filled in only if it is still lazy.) */
 int node_ready(Node *k) {
     char path[600];
     u8 *d;
-    u64 size = 0, t0 = time_ms();
-    int busy = 0;
-    if (!k || k->is_dir || !k->lazy) return 1;
+    u64 size = 0, t0 = time_ms(), fl;
+    int busy = 0, program = running_program();
+    if (!k || k->is_dir) return 1;
+    fl = irq_save();
+    if (!k->lazy) { irq_restore(fl); return 1; }
     fat_node_path(k, path, sizeof(path));
-    d = running_program() ? fat_read_file_now(path, &size, &busy) : fat_read_file(path, &size);   /* (a system call may not sleep in the middle) */
-    if (busy) { files_retry = 1; return 0; }
+    irq_restore(fl);
+    d = program ? fat_read_file_now(path, &size, &busy) : fat_read_file(path, &size);   /* (a system call may not sleep in the middle) */
+    if (busy) { syscall_again(); return 0; }
     if (!d) { klog("%s could not be read from the stick", path); return 0; }
-    if (!k->lazy) { pages_free((u64)d, size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1); return 1; }   /* (somebody else was quicker) */
     if (size & 0xFFF) memset(d + size, 0, PAGE_SIZE - (size & 0xFFF));          /* nothing old behind the end */
+    fl = irq_save();
+    if (!k->lazy) { irq_restore(fl); pages_free((u64)d, size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1); return 1; }   /* (somebody else was quicker) */
     k->data = d;
     k->size = size;
     k->capacity = (size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1) * PAGE_SIZE;
     k->lazy = 0;
+    irq_restore(fl);
     klog("%s read from the stick (%lu KB, %lu ms)", path, size >> 10, time_ms() - t0);
     return 1;
 }

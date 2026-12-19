@@ -576,3 +576,9 @@ Large
 = Groß
 DOCK
 = DOCK
+
+The two passwords are not the same.
+= Die beiden Passwörter sind nicht gleich.
+
+Every user has their own Documents, Desktop and Downloads (in /users). On the lock screen everyone picks their name. An administrator may use sudo: install apps, change the system and the users.
+= Jeder Benutzer hat seine eigenen Dokumente, seinen Schreibtisch und seine Downloads (in /users). Auf dem Sperrbildschirm wählt jeder seinen Namen. Ein Administrator darf sudo benutzen: Apps installieren, das System und die Benutzer ändern.

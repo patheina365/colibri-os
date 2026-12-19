@@ -82,9 +82,8 @@ static int nav_row_sym(int y, int i, int symbol, CColor colour, const char *labe
    to < 0: a row that only tells (no "›", no click). */
 #define NAV_TILE 26
 static int nav_row_sym(int y, int i, int symbol, CColor colour, const char *label, const char *value, int to, const char *title) {
-    int hover = to >= 0 && c_ui_hover(&ui, CX, y, CW, C_ROW_H) && !panel_draw, fh = c_font_height(C_FONT_NORMAL);
+    int hover = to >= 0 && !panel_draw && c_group_row_lit(&win, &ui, CX, y, CW, C_ROW_H, 0), fh = c_font_height(C_FONT_NORMAL);
     int tx = symbol ? CX + 16 + NAV_TILE + 12 : CX + 16;
-    if (hover) c_round_rect(&win, CX + 4, y + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
     if (i > 0) c_fill(&win, tx, y, CX + CW - 16 - tx, 1, c_theme.line);
     if (symbol) c_draw_symbol(&win, CX + 16, y + (C_ROW_H - NAV_TILE) / 2, NAV_TILE, symbol, colour);
     c_text(&win, tx, y + (C_ROW_H - fh) / 2, c_tr(label), C_FONT_NORMAL, c_theme.text);
@@ -731,10 +730,9 @@ static int users_list_page(int y) {
     sy = c_group(&win, CX, y, CW, "PEOPLE ON THIS PC", 0);
     c_round_rect(&win, CX, sy, CW, n * U_ROW, 12, c_theme.surface);
     for (int i = 0; i < n; i++) {
-        int ry = sy + i * U_ROW, on = (u[i].rights & C_RIGHT_LOGIN) != 0, hover = c_ui_hover(&ui, CX, ry, CW, U_ROW) && !panel_draw;
+        int ry = sy + i * U_ROW, on = (u[i].rights & C_RIGHT_LOGIN) != 0, hover = !panel_draw && c_group_row_lit(&win, &ui, CX, ry, CW, U_ROW, 0);
         const char *role = (u[i].rights & C_RIGHT_SUDO) ? "Administrator" : "Standard";
         char v[80];
-        if (hover) c_round_rect(&win, CX + 4, ry + 4, CW - 8, U_ROW - 8, 8, c_theme.surface2);
         if (i > 0) c_fill(&win, CX + 66, ry, CW - 66 - 16, 1, c_theme.line);
         u_avatar(&win, CX + 14, ry + (U_ROW - 38) / 2, 38, u[i].name, on ? u_palette[u_colour(u[i].name)] : C_RGB(142, 146, 160));
         c_text(&win, CX + 66, ry + U_ROW / 2 - fh - 1, u[i].name, C_FONT_BOLD, c_theme.text);
@@ -828,8 +826,7 @@ static int users_one_page(int y) {
     /* what can be done with the account: rows that open the window of its own */
     sy = c_group(&win, CX, y, CW, "ACCOUNT", me.current ? 1 : 2);
     for (int i = 0; i < (me.current ? 1 : 2); i++) {
-        int ry = sy + i * C_ROW_H, hover = c_ui_hover(&ui, CX, ry, CW, C_ROW_H) && !panel_draw;
-        if (hover) c_round_rect(&win, CX + 4, ry + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
+        int ry = sy + i * C_ROW_H, hover = !panel_draw && c_group_row_lit(&win, &ui, CX, ry, CW, C_ROW_H, 0);
         if (i) c_fill(&win, CX + 16, ry, CW - 32, 1, c_theme.line);
         c_text(&win, CX + 16, ry + (C_ROW_H - fh) / 2, c_tr(i ? "Delete User..." : "Change Password..."), C_FONT_NORMAL, i ? C_COLOR_BAD : c_theme.text);
         if (hover && ui.clicked) {
@@ -1336,8 +1333,7 @@ static int apps_section(int y) {
     if (sub >= 100 && sub - 100 < app_count) return app_page(y, &apps[sub - 100]);
     y = c_group(&win, CX, y, CW, "INSTALLED", app_count ? app_count : 1);
     for (int i = 0; i < app_count; i++) {
-        int ry = y + i * C_ROW_H, hover = c_ui_hover(&ui, CX, ry, CW, C_ROW_H) && !panel_draw;
-        if (hover) c_round_rect(&win, CX + 4, ry + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
+        int ry = y + i * C_ROW_H, hover = !panel_draw && c_group_row_lit(&win, &ui, CX, ry, CW, C_ROW_H, 0);
         if (i > 0) c_fill(&win, CX + 56, ry, CW - 72, 1, c_theme.line);
         if (apps[i].icon) c_image(&win, CX + 16, ry + 8, 28, 28, apps[i].icon);
         else c_draw_app_letter_icon(&win, CX + 16, ry + 8, 28, apps[i].name);
@@ -1464,8 +1460,7 @@ static int security(int y) {
     c_group_row(&win, CX, sy, CW, 0, "Changing the system", c_tr("needs your password (sudo)"));
     c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "Other users' files", c_tr("closed to you"));
     c_group_row(&win, CX, sy + 2 * C_ROW_H, CW, 2, "Passwords and keys", c_tr("no program can open them"));
-    hover = c_ui_hover(&ui, CX, sy + 3 * C_ROW_H, CW, C_ROW_H) && !panel_draw;          /* (to the page Users) */
-    if (hover) c_round_rect(&win, CX + 4, sy + 3 * C_ROW_H + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
+    hover = !panel_draw && c_group_row_lit(&win, &ui, CX, sy + 3 * C_ROW_H, CW, C_ROW_H, 0);   /* (to the page Users) */
     c_group_row(&win, CX, sy + 3 * C_ROW_H, CW, 3, "Users and passwords", "\xE2\x80\xBA");
     if (hover && ui.clicked) { section = S_USERS; sub = 0; scroll = 0; u_say(0, 0); }
     y = sy + 4 * C_ROW_H + 12;
@@ -1790,9 +1785,8 @@ static int region_language(int y) {
     int sy, now = c_language(), fh = c_font_height(C_FONT_NORMAL);
     sy = c_group(&win, CX, y, CW, "LANGUAGE", C_LANG_COUNT);
     for (int i = 0; i < C_LANG_COUNT; i++) {
-        int ry = sy + i * C_ROW_H, hover = c_ui_hover(&ui, CX, ry, CW, C_ROW_H);
+        int ry = sy + i * C_ROW_H, hover = c_group_row_lit(&win, &ui, CX, ry, CW, C_ROW_H, 0);
         if (i > 0) c_fill(&win, CX + 16, ry, CW - 32, 1, c_theme.line);
-        if (hover && i != now) c_round_rect(&win, CX + 4, ry + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
         c_text(&win, CX + 16, ry + (C_ROW_H - fh) / 2, c_language_name(i), i == now ? C_FONT_BOLD : C_FONT_NORMAL, c_theme.text);
         if (i == now) c_text_right(&win, CX + CW - 16, ry + (C_ROW_H - fh) / 2, "\xE2\x9C\x93", C_FONT_BOLD, c_theme.accent);
         if (hover && ui.clicked && i != now) c_language_set(i);
@@ -1828,9 +1822,8 @@ static int region_zone(int y) {
         sy = c_group(&win, CX, y, CW, 0, shown ? shown : 1);
         if (!shown) c_group_row(&win, CX, sy, CW, 0, "No city of that name", 0);
         for (int r = 0; r < shown; r++) {
-            int ry = sy + r * C_ROW_H, i = hits[r], off = c_city_offset(i, (long long)j), hover = c_ui_hover(&ui, CX, ry, CW, C_ROW_H);
+            int ry = sy + r * C_ROW_H, i = hits[r], off = c_city_offset(i, (long long)j), hover = c_group_row_lit(&win, &ui, CX, ry, CW, C_ROW_H, 0);
             if (r > 0) c_fill(&win, CX + 16, ry, CW - 32, 1, c_theme.line);
-            if (hover) c_round_rect(&win, CX + 4, ry + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
             snprintf(t, sizeof(t), "%s, %s", c_tr(c_city(i)->city), c_tr(c_city(i)->country));
             c_text(&win, CX + 16, ry + (C_ROW_H - fh) / 2, t, i == zone ? C_FONT_BOLD : C_FONT_NORMAL, c_theme.text);
             snprintf(t, sizeof(t), "UTC%c%d:%02d", off < 0 ? '-' : '+', (off < 0 ? -off : off) / 60, (off < 0 ? -off : off) % 60);
@@ -1875,9 +1868,8 @@ static int keyboard_page(int y) {
     }
     sy = c_group(&win, CX, y, CW, "LAYOUT", C_KEYS_COUNT);
     for (int i = 0; i < C_KEYS_COUNT; i++) {
-        int ry = sy + i * C_ROW_H, hover = c_ui_hover(&ui, CX, ry, CW, C_ROW_H);
+        int ry = sy + i * C_ROW_H, hover = c_group_row_lit(&win, &ui, CX, ry, CW, C_ROW_H, 0);
         if (i > 0) c_fill(&win, CX + 16, ry, CW - 32, 1, c_theme.line);
-        if (hover && i != now) c_round_rect(&win, CX + 4, ry + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
         c_text(&win, CX + 16, ry + (C_ROW_H - fh) / 2, c_tr(c_keyboard_name(i)), i == now ? C_FONT_BOLD : C_FONT_NORMAL, c_theme.text);
         if (i == now) c_text_right(&win, CX + CW - 16, ry + (C_ROW_H - fh) / 2, "\xE2\x9C\x93", C_FONT_BOLD, c_theme.accent);
         if (hover && ui.clicked && i != now) c_setting_set(SET_KEYBOARD, i);

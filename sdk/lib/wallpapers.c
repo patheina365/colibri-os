@@ -12,39 +12,51 @@
 #include <dirent.h>
 #include "colibri.h"
 
-#define MAX_WALLS 8
+#define MAX_WALLS 64
 #define GAP 12
 static struct { int nr; char name[32]; uint32_t *px; } walls[MAX_WALLS];
 static int count = -1, made_w, made_h, made_scale;
 
-/* the preview, w x h points: scaled down (each real pixel = the average of
-   the pixels it covers) and with round corners */
+/* the preview, w x h points: scaled down (c_downscale: each real pixel the average of the pixels it
+   covers), then the round corners cut out with a soft edge */
 static uint32_t *preview(const uint32_t *src, int sw, int sh, int w, int h, int S) {
     int pw = w * S, ph = h * S, r = 8 * S;
     uint32_t *out = malloc((size_t)pw * ph * 4);
     if (!out) return 0;
+    c_downscale(src, sw, sh, sw, out, pw, ph);
     for (int y = 0; y < ph; y++)
         for (int x = 0; x < pw; x++) {
-            int x0 = x * sw / pw, x1 = (x + 1) * sw / pw, y0 = y * sh / ph, y1 = (y + 1) * sh / ph;
-            unsigned sr = 0, sg = 0, sb = 0, n = 0, a = 255;
-            if (x1 <= x0) x1 = x0 + 1;
-            if (y1 <= y0) y1 = y0 + 1;
-            for (int yy = y0; yy < y1; yy++)
-                for (int xx = x0; xx < x1; xx++) {
-                    uint32_t c = src[yy * sw + xx];
-                    sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255; n++;
-                }
-            {   /* round corners, soft edge */
-                int cx = x < r ? r - x : x >= pw - r ? x - (pw - r - 1) : 0;
-                int cy = y < r ? r - y : y >= ph - r ? y - (ph - r - 1) : 0;
-                if (cx && cy) {
-                    int d2 = cx * cx + cy * cy, in = (r - 1) * (r - 1), outr = r * r;
-                    a = d2 <= in ? 255 : d2 >= outr ? 0 : (unsigned)(255 * (outr - d2) / (outr - in));
-                }
+            int cx = x < r ? r - x : x >= pw - r ? x - (pw - r - 1) : 0;
+            int cy = y < r ? r - y : y >= ph - r ? y - (ph - r - 1) : 0;
+            if (cx && cy) {
+                int d2 = cx * cx + cy * cy, in = (r - 1) * (r - 1), outr = r * r;
+                unsigned a = d2 <= in ? 255 : d2 >= outr ? 0 : (unsigned)(255 * (outr - d2) / (outr - in));
+                out[y * pw + x] = (out[y * pw + x] & 0xFFFFFF) | a << 24;
             }
-            out[y * pw + x] = a << 24 | (sr / n) << 16 | (sg / n) << 8 | (sb / n);
         }
     return out;
+}
+
+/* "<nr>-<name>.png", the preview of a wallpaper: its number, and its name for people (may be 0). -1 = not one */
+static int wallpaper_file(const char *file, char *name, int max) {
+    int nr = 0, i = 0, len = (int)strlen(file);
+    while (file[i] >= '0' && file[i] <= '9' && i < 9) nr = nr * 10 + file[i++] - '0';
+    if (!i || file[i] != '-' || len < i + 6 || strcasecmp(file + len - 4, ".png")) return -1;
+    if (name && max > 0) {
+        snprintf(name, (size_t)max, "%.*s", len - 5 - i, file + i + 1);
+        if (name[0] >= 'a' && name[0] <= 'z') name[0] -= 32;
+    }
+    return nr;
+}
+
+/* how many previews there are now (counted, not loaded) */
+static int files(void) {
+    DIR *d = opendir("/system/wallpapers");
+    struct dirent *e;
+    int n = 0;
+    while (d && (e = readdir(d))) n += wallpaper_file(e->d_name, 0, 0) >= 0;
+    if (d) closedir(d);
+    return n;
 }
 
 static int by_number(const void *a, const void *b) {
@@ -59,16 +71,13 @@ static void load(int w, int h, int S) {
     made_w = w; made_h = h; made_scale = S;
     if (!(d = opendir("/system/wallpapers"))) return;
     while ((e = readdir(d)) && count < MAX_WALLS) {
-        int nr = 0, i = 0, len = (int)strlen(e->d_name), sw, sh;
+        int nr = wallpaper_file(e->d_name, walls[count].name, sizeof(walls[0].name)), sw, sh;
         char p[300];
         uint32_t *img;
-        while (e->d_name[i] >= '0' && e->d_name[i] <= '9') nr = nr * 10 + e->d_name[i++] - '0';
-        if (!i || e->d_name[i] != '-' || len < 5 || strcasecmp(e->d_name + len - 4, ".png")) continue;
+        if (nr < 0) continue;
         snprintf(p, sizeof(p), "/system/wallpapers/%s", e->d_name);
         if (!(img = c_image_load(p, &sw, &sh))) continue;
         walls[count].nr = nr;
-        snprintf(walls[count].name, sizeof(walls[0].name), "%.*s", len - 5 - i, e->d_name + i + 1);
-        if (walls[count].name[0] >= 'a' && walls[count].name[0] <= 'z') walls[count].name[0] -= 32;
         walls[count].px = preview(img, sw, sh, w, h, S);
         free(img);
         if (walls[count].px) count++;
@@ -82,10 +91,22 @@ int c_wallpaper_picker(CWindow *win, CUi *ui, int x, int y, int w, int per_row, 
     if (per_row < 1) per_row = 1;
     pw = (w - (per_row - 1) * GAP) / per_row;
     ph = pw * 10 / 16;
-    if (count < 0 || pw != made_w || ph != made_h || (win ? win->scale : c_scale()) != made_scale) load(pw, ph, win ? win->scale : c_scale());
+    {   /* a picture added or removed meanwhile (Files, "Use as Wallpaper"): look once a second */
+        static uint64_t looked;
+        static int seen = -1;                           /* (counted, not loaded: a broken picture does not reload it every second) */
+        if (count >= 0 && c_millis() - looked > 1000) {
+            int pngs = files();                                 /* (the same rule as load) */
+            looked = c_millis();
+            if (pngs != seen) { if (seen >= 0) made_w = -1; seen = pngs; }   /* (load again: it frees the old previews first) */
+        }
+    }
+    if (!win) {                                                 /* only: how tall -- counted, not loaded (a caller may try several sizes) */
+        int n = count >= 0 && made_w >= 0 ? count : files();
+        return n ? (n + per_row - 1) / per_row * (ph + 10 + fh + 14) - 14 : 0;
+    }
+    if (count < 0 || pw != made_w || ph != made_h || win->scale != made_scale) load(pw, ph, win->scale);
     if (count == 0) return 0;
     rows = (count + per_row - 1) / per_row;
-    if (!win) return rows * (ph + 10 + fh + 14) - 14;           /* only: how tall */
     for (int i = 0; i < count; i++) if (walls[i].nr == now) at = i;
     if (keys && (ui->key == K_LEFT || ui->key == K_RIGHT)) {        /* the arrows choose the one beside it */
         int to = at < 0 ? 0 : at + (ui->key == K_RIGHT ? 1 : -1);

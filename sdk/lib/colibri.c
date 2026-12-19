@@ -105,29 +105,35 @@ int c_drag_start(int kind, const char *text, CWindow *pic) {
 }
 int c_drag_get(int *kind, char *out, int max) { return (int)c_syscall(SYS_DRAG_GET, (long)kind, (long)out, max, 0, 0); }
 int c_drag_accept(int taken) { return (int)c_syscall(SYS_DRAG_ACCEPT, taken, 0, 0, 0, 0); }
-int c_drop_file(const CEvent *e, char *path, int max) {
+/* the files let go here (a line each, taken over: they stay where they are), 0 = it was no drop of files */
+static char *dropped_files(const CEvent *e) {
     static char got[C_DRAG_TEXT];
     int kind = 0;
-    struct stat st;
-    if (e->type != EV_DROP || max < 2) return 0;
+    if (e->type != EV_DROP) return 0;
     if (c_drag_get(&kind, got, sizeof(got)) < 0 || kind != C_DRAG_FILES) { c_drag_accept(0); return 0; }
     c_drag_accept(0);
+    return got;
+}
+int c_drop_file(const CEvent *e, char *path, int max) {
+    char *got;
+    struct stat st;
+    if (max < 2 || !(got = dropped_files(e))) return 0;
     got[strcspn(got, "\n")] = 0;
     if (stat(got, &st) < 0 || S_ISDIR(st.st_mode)) return 0;
     snprintf(path, (size_t)max, "%s", got);
     return 1;
 }
 int c_drop_names(const CEvent *e, char *out, int max) {
-    static char got[C_DRAG_TEXT];
-    int kind = 0, n = 0;
-    if (e->type != EV_DROP || max < 4) return 0;
-    if (c_drag_get(&kind, got, sizeof(got)) < 0 || kind != C_DRAG_FILES) { c_drag_accept(0); return 0; }
-    c_drag_accept(0);
+    char *got;
+    int n = 0;
+    if (max < 4 || !(got = dropped_files(e))) return 0;
     for (char *line = got, *next; line && *line; line = next) {
-        int quote = strcspn(line, " \t'\"$`\\&;|<>()*?") < strcspn(line, "\n");
+        int quote = strcspn(line, " \t'\"$`\\&;|<>()*?") < strcspn(line, "\n"), need;
         next = strchr(line, '\n');
         if (next) *next++ = 0;
-        if (n + (int)strlen(line) + 4 >= max) break;
+        need = (int)strlen(line) + 4;                    /* (two quotes, the space, the 0 ...) */
+        if (quote) for (const char *c = line; *c; c++) need += strchr("\"$`\\", *c) != 0;    /* (... and a \ before each of these) */
+        if (n + need > max) break;
         if (quote) out[n++] = '"';
         for (char *c = line; *c; c++) {
             if (quote && strchr("\"$`\\", *c)) out[n++] = '\\';
@@ -1026,21 +1032,28 @@ int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text
 /* "Back" in a toolbar: a round button with an arrow head, at x. 1 = clicked */
 int c_toolbar_back(CWindow *win, CUi *ui, int x) {
     int s = 30, y = (C_TOOLBAR_H - s) / 2, hover = c_ui_hover(ui, x, y, s, s), pressed = hover && ui->down && pressed_inside(ui, x, y, s, s);
-    if (hover || pressed) c_smooth_rect(win, x, y, s, s, s / 2.0f, 0, c_theme.dark ? C_RGBA(255, 255, 255, pressed ? 40 : 22) : C_RGBA(0, 0, 0, pressed ? 26 : 14), 0);
+    if (hover || pressed) {
+        CColor c = c_theme.dark ? C_RGBA(255, 255, 255, pressed ? 40 : 22) : C_RGBA(0, 0, 0, pressed ? 26 : 14);
+        c_smooth_rect(win, x, y, s, s, s / 2.0f, c, c, 0);
+    }
     c_chevron(win, x + 3, y + 3, 24, -1, c_theme.text);
     return ui->clicked && hover && pressed_inside(ui, x, y, s, s);
 }
 
 int c_switch(CWindow *win, CUi *ui, int x, int y, int *value) {
-    /* The knob slides over and the colour follows (each switch is known by its value's address) */
-    static struct { int *v; int on; float from; uint64_t since; } seen[48];
+    /* The knob slides over and the colour follows. Each switch is known by its window and place, not by its
+       value's address: a list often draws every row's switch from the same local variable */
+    static struct { const CWindow *w; int x, y, on; float from; uint64_t since, used; } seen[48];
+    static uint64_t frame;
     int w = 48, h = 28, click = ui->clicked && c_ui_hover(ui, x, y, w, h) && pressed_inside(ui, x, y, w, h);
     int kx, k, free_k = -1;
     float pos, t;
     CColor off = c_theme.dark ? C_RGB(70, 74, 86) : C_RGB(220, 222, 228);
     if (click) *value = !*value;
-    for (k = 0; k < 48 && seen[k].v != value; k++) if (!seen[k].v && free_k < 0) free_k = k;
-    if (k == 48) { k = free_k >= 0 ? free_k : (int)(((uintptr_t)value >> 3) % 48); seen[k].v = value; seen[k].on = *value != 0; seen[k].since = 0; }
+    for (k = 0; k < 48 && !(seen[k].w == win && seen[k].x == x && seen[k].y == y); k++)
+        if (free_k < 0 || seen[k].used < seen[free_k].used) free_k = k;          /* (else the one unused longest) */
+    if (k == 48) { k = free_k; seen[k].w = win; seen[k].x = x; seen[k].y = y; seen[k].on = *value != 0; seen[k].since = 0; }
+    seen[k].used = ++frame;
     if ((*value != 0) != seen[k].on) {              /* it changed (a click, or the app): slide from where it is */
         t = seen[k].since ? (float)(c_millis() - seen[k].since) / 180.0f : 1;
         seen[k].from = t >= 1 ? (float)seen[k].on : seen[k].from + ((float)seen[k].on - seen[k].from) * c_ease(t);   /* where it is now */
@@ -1380,7 +1393,7 @@ int c_copy_tree(const char *from, const char *to) {
         while ((n = read(q, buf, sizeof(buf))) > 0)
             if (write(z, buf, (size_t)n) != n) { n = -1; break; }
         close(q);
-        close(z);
+        if (close(z) != 0) n = -1;                          /* (a full stick may say so only now: then it is no copy) */
         return n < 0 ? -1 : 0;
     }
 }
@@ -1424,7 +1437,7 @@ static int move_one(const char *path, const char *folder) {
     struct stat st;
     if (!*name) return -C_EINVAL;
     if (is_wallpapers(folder)) return in_wallpapers(path) ? 0 : wallpaper_put(path, 1);
-    if (!strncmp(folder, path, n) && (folder[n] == '/' || !folder[n])) {      /* into itself */
+    if (!strncasecmp(folder, path, n) && (folder[n] == '/' || !folder[n])) {  /* into itself (A and a: the same name) */
         c_notify("A folder cannot go into itself");
         return -C_EINVAL;
     }
@@ -1445,7 +1458,7 @@ static int copy_one(const char *path, const char *folder, char *made, int max) {
     char to[600];
     if (!*name || path[0] != '/') return -C_EINVAL;
     if (is_wallpapers(folder)) return in_wallpapers(path) ? 0 : wallpaper_put(path, 0);
-    if (!strncmp(folder, path, n) && (folder[n] == '/' || !folder[n])) {      /* into itself */
+    if (!strncasecmp(folder, path, n) && (folder[n] == '/' || !folder[n])) {  /* into itself (A and a: the same name) */
         c_notify("A folder cannot go into itself");
         return -C_EINVAL;
     }
@@ -1682,42 +1695,6 @@ static unsigned char *qoi_pack(const uint32_t *px, int w, int h, size_t *n) {
     *n = k + 8;
     return o;
 }
-static void be32_put(unsigned char *p, uint32_t v) { p[0] = (unsigned char)(v >> 24); p[1] = (unsigned char)(v >> 16); p[2] = (unsigned char)(v >> 8); p[3] = (unsigned char)v; }
-/* a PNG without compression (the deflate blocks only store): small pictures only */
-static unsigned char *png_pack(const uint32_t *px, int w, int h, size_t *n) {
-    size_t raw = (size_t)(w * 3 + 1) * h, blocks = (raw + 65534) / 65535, z = 2 + raw + blocks * 5 + 4, all = 8 + 25 + 12 + z + 12;
-    unsigned char *o = malloc(all), *d, *zp;
-    uint32_t a = 1, b = 0;
-    size_t at = 0;
-    if (!o) return 0;
-    memcpy(o, "\x89PNG\r\n\x1a\n", 8);
-    be32_put(o + 8, 13); memcpy(o + 12, "IHDR", 4);
-    be32_put(o + 16, (uint32_t)w); be32_put(o + 20, (uint32_t)h);
-    o[24] = 8; o[25] = 2; o[26] = o[27] = o[28] = 0;
-    be32_put(o + 29, c_crc32(o + 12, 17));
-    be32_put(o + 33, (uint32_t)z); memcpy(o + 37, "IDAT", 4);
-    zp = d = o + 41;
-    *d++ = 0x78; *d++ = 0x01;
-    for (int y = 0; y < h; y++)
-        for (int x = -1; x < w; x++)
-            for (int c = 0; c < (x < 0 ? 1 : 3); c++) {
-                unsigned char v = x < 0 ? 0 : (unsigned char)(px[(size_t)y * w + x] >> (16 - 8 * c));
-                if (at % 65535 == 0) {
-                    size_t left = raw - at, len = left < 65535 ? left : 65535;
-                    *d++ = left <= 65535;
-                    *d++ = (unsigned char)len; *d++ = (unsigned char)(len >> 8);
-                    *d++ = (unsigned char)~len; *d++ = (unsigned char)(~len >> 8);
-                }
-                *d++ = v;
-                at++;
-                a = (a + v) % 65521; b = (b + a) % 65521;
-            }
-    be32_put(d, b << 16 | a); d += 4;
-    be32_put(d, c_crc32(zp - 4, (size_t)(d - zp) + 4)); d += 4;
-    be32_put(d, 0); memcpy(d + 4, "IEND", 4); be32_put(d + 8, c_crc32(d + 4, 4)); d += 12;
-    *n = (size_t)(d - o);
-    return o;
-}
 /* px (w x h) made smaller so it is at most mw x mh, the shape kept (each pixel: the average it covers) */
 static uint32_t *shrink(const uint32_t *px, int w, int h, int mw, int mh, int *ow, int *oh) {
     int nw = w, nh = h;
@@ -1749,8 +1726,8 @@ int c_is_picture(const char *path) {
 static int wallpaper_put(const char *picture, int move) {
     int w, h, bw, bh, sw, sh, nr = 4, k = 0, ok = 0;
     uint32_t *px, *big = 0, *small = 0;
-    unsigned char *q = 0, *p = 0;
-    size_t qn = 0, pn = 0;
+    unsigned char *q = 0;
+    size_t qn = 0;
     char name[40], path[96];
     DIR *d;
     struct dirent *e;
@@ -1775,17 +1752,19 @@ static int wallpaper_put(const char *picture, int move) {
         return -1;
     }
     if ((big = shrink(px, w, h, 3840, 2400, &bw, &bh)) && (small = shrink(px, w, h, 320, 200, &sw, &sh)) &&
-        (q = qoi_pack(big, bw, bh, &qn)) && (p = png_pack(small, sw, sh, &pn))) {
+        (q = qoi_pack(big, bw, bh, &qn))) {
         ok = fwrite(q, 1, qn, f) == qn;
         if (fclose(f) != 0) ok = 0;
         f = 0;
         snprintf(path, sizeof(path), "/system/wallpapers/%d-%s.png", nr, name);
-        if (ok && (f = fopen(path, "w"))) { ok = fwrite(p, 1, pn, f) == pn; if (fclose(f) != 0) ok = 0; f = 0; }
-        else ok = 0;
+        ok = ok && c_image_save(path, small, sw, sh) == 0;      /* the small preview the pickers show */
     }
     if (f) fclose(f);
-    if (!ok) { snprintf(path, sizeof(path), "/system/wallpapers/%d-%s.qoi", nr, name); unlink(path); }
-    free(px); free(big); free(small); free(q); free(p);
+    if (!ok) {                                                  /* nothing half written stays (the picker counts the .png) */
+        snprintf(path, sizeof(path), "/system/wallpapers/%d-%s.qoi", nr, name); unlink(path);
+        snprintf(path, sizeof(path), "/system/wallpapers/%d-%s.png", nr, name); unlink(path);
+    }
+    free(px); free(big); free(small); free(q);
     if (!ok) { c_notify("Could not put it into the wallpapers"); return -1; }
     if (move) unlink(picture);
     c_setting_set(SET_WALLPAPER, nr);
@@ -1926,6 +1905,11 @@ int c_group(CWindow *win, int x, int y, int w, const char *heading, int rows) {
     return y;
 }
 
+int c_group_row_lit(CWindow *win, CUi *ui, int x, int y, int w, int h, int chosen) {
+    int hover = c_ui_hover(ui, x, y, w, h);
+    if (chosen || hover) c_round_rect(win, x + 4, y + 4, w - 8, h - 8, 8, chosen ? c_theme.accent : c_theme.surface2);   /* (inside the card's corners) */
+    return hover;
+}
 void c_group_row(CWindow *win, int x, int y, int w, int index, const char *label, const char *value) {
     int ty = y + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2;
     if (index > 0) c_fill(win, x + 16, y, w - 32, 1, c_theme.line);

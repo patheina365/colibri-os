@@ -343,6 +343,7 @@ int x = C_SIDEBAR_W + 24, w = win.w - C_SIDEBAR_W - 48;
 int gy = c_group(&win, x, y, w, "MY GROUP", 2);                     /* a card with 2 rows */
 c_group_row(&win, x, gy, w, 0, "Version", "1.0");
 c_group_row(&win, x, gy + C_ROW_H, w, 1, "Dark", 0);               /* 0 = room for a switch */
+if (c_group_row_lit(&win, &ui, x, gy, w, C_ROW_H, 0) && ui.clicked) ...   /* a row one can click: lit under the pointer */
 ```
 
 **Symbols.** The system has its own set, drawn with smooth edges and sharp at

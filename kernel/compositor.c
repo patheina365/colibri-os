@@ -1703,6 +1703,17 @@ static void lock_power_dirty(void) {
     lock_power_rect(&x, &y);
     mark_over(x + LOCK_BTN - 180, y - 120, 190, 120 + LOCK_BTN + 4);
 }
+/* Someone else picked (a click or the arrow keys): the circles grow and shrink, the password starts empty */
+static void lock_pick(int person) {
+    lock_prev_sel = lock_sel;
+    lock_sel = person;
+    lock_sel_since = time_ms() ? time_ms() : 1;
+    anim_running = 1;
+    memset(lock_pw, 0, sizeof(lock_pw));
+    lock_len = 0;
+    lock_msg_until = 0;
+    mark_dirty(0, 0, screen_w, screen_h);
+}
 static void lock_menu_toggle(void) {
     lock_menu_open = !lock_menu_open;
     lock_menu_since = time_ms() ? time_ms() : 1;
@@ -1717,14 +1728,7 @@ static void lock_click(void) {
         int ay = lock_avatar_y();
         for (int k = 0; k < lock_people_n; k++)
             if (mx >= lock_person_x(k) - 50 && mx < lock_person_x(k) + 50 && my >= ay - 4 && my < ay + 112 && lock_people[k] != lock_sel) {
-                lock_prev_sel = lock_sel;
-                lock_sel = lock_people[k];
-                lock_sel_since = time_ms() ? time_ms() : 1;
-                anim_running = 1;
-                memset(lock_pw, 0, sizeof(lock_pw));
-                lock_len = 0;
-                lock_msg_until = 0;
-                mark_dirty(0, 0, screen_w, screen_h);
+                lock_pick(lock_people[k]);
                 return;
             }
     }
@@ -1844,14 +1848,7 @@ static void lock_key(InputEvent *e) {
         int at = 0;
         for (int j = 0; j < lock_people_n; j++) if (lock_people[j] == lock_sel) at = j;
         at = (at + (k == K_RIGHT ? 1 : lock_people_n - 1)) % lock_people_n;
-        lock_prev_sel = lock_sel;
-        lock_sel = lock_people[at];
-        lock_sel_since = time_ms() ? time_ms() : 1;
-        anim_running = 1;
-        memset(lock_pw, 0, sizeof(lock_pw));
-        lock_len = 0;
-        lock_msg_until = 0;
-        mark_dirty(0, 0, screen_w, screen_h);
+        lock_pick(lock_people[at]);
         return;
     }
     if (k == K_ENTER) {

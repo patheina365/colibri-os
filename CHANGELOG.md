@@ -14,6 +14,23 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.0.1 — 19.12.2026
+
+Kleine Version: die Sauberkeits-Prüfung von 0.9.0.0 und der Nvidia-Hänger.
+
+- **Nvidia:** Der Hänger in Stufe 3a (Bildschirme lesen) auf der RTX 5060 ist behoben: Eine Unterbrechung der Karte
+  behielt die GPU-Sperre, bis ihr zweiter Teil lief – und der wartete auf das Ende des Schritts, der die Sperre
+  brauchte. Gilt für jede Karte dieses Treibers. Am echten PC noch nicht getestet.
+- **Datenverlust behoben:** Ein Ordner umbenennen, dessen Dateien noch auf dem Stick lagen, verlor sie. Eine Löschung,
+  die nicht vorgemerkt werden kann, geschieht jetzt gar nicht statt still verloren zu gehen.
+- `cp a.txt A.TXT` löschte die Datei (das Dateisystem kennt keinen Unterschied zwischen groß und klein).
+- Eine Datei, die ein Programm ständig schreibt, hält das Speichern nicht mehr für immer auf.
+- **Ein Wächter für alle Treiber:** Hängt WLAN, wird es angehalten, der Rest läuft weiter (wie schon bei Nvidia).
+- Installation auf die SSD kopiert den aktuellen Stand (gelöschte oder geänderte Dateien brachen sie ab).
+- Schalter in langen Listen glitten nicht mehr endlos, ein ruhender Daumen halbiert nicht mehr die Zeigergeschwindigkeit.
+- Aufgeräumt: klickbare Zeilen, Bilder-Verkleinern, PNG-Speichern, Ablegen von Dateien und mehr gibt es je nur noch
+  einmal im SDK statt in vielen Kopien. Die Hintergrund-Auswahl zeigt bis zu 64 Bilder und merkt neue von selbst.
+
 ## 0.9.0.0 — 19.12.2026
 
 Große Version: Der Speicher ist neu gebaut, nichts stürzt mehr wegen vollem Speicher ab, und viele Wünsche
