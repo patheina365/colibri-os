@@ -15,6 +15,8 @@ extern int screen_w, screen_h;  /* in points; on Retina screens 1 point = 2 x 2 
 extern int gfx_scale;           /* 1 or 2 (Retina). Window buffers have w*scale x h*scale pixels */
 
 void gfx_init(int width, int height, int pitch, u64 fb, int bgr);
+void gfx_screen_move(u64 fb, int pitch, int bgr);        /* same size, new place (pitch in pixels) */
+int gfx_phys_w(void), gfx_phys_h(void);                  /* the picture in real pixels */
 void gfx_fill(int x, int y, int w, int h, Color c);
 void gfx_round_rect(int x, int y, int w, int h, int r, Color c);
 void gfx_round_outline(int x, int y, int w, int h, int r, Color c);

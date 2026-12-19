@@ -19,7 +19,7 @@
 #define COLIBRI_NV_BRIDGE_H
 
 #define SYSV __attribute__((sysv_abi))
-#define NVMOD_VERSION 7
+#define NVMOD_VERSION 8
 
 typedef unsigned char nvb_u8;
 typedef unsigned int nvb_u32;
@@ -79,6 +79,11 @@ typedef struct {
     int (SYSV *screens)(void);
     /* Tests of Colibri's safety nets, no card needed: 0 = hang (with the screen closed), 1 = crash */
     int (SYSV *test)(nvb_u32 what);
+    /* stage 3b: the picture through the card. A picture of want_w x want_h (the size Colibri draws now) in the
+       card's memory, shown on the first connected screen in its fastest mode of that size. Fills *out:
+       where the picture lies (physical = virtual), its pitch in bytes, the refresh in 1/100 Hz. The caller
+       has closed the screen (nothing writes the old picture meanwhile). 0 = shown; else the old one stays. */
+    int (SYSV *show)(nvb_u32 want_w, nvb_u32 want_h, nvb_u64 *addr, nvb_u32 *pitch, nvb_u32 *hz100);
 } NvModule;
 
 typedef const NvModule *(SYSV *NvModEntry)(const NvColibri *colibri);

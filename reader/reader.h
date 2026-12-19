@@ -29,18 +29,7 @@ const char *c_archive_kind(const CArchive *a);                               /* 
 void c_archive_close(CArchive *a);
 const char *c_archive_single(const CArchive *a);                             /* a single gzip file: the name of what is in it, else 0 */
 
-/* --- JSON (reader/json.c) --------------------------------------------------------------------------
-   The whole text becomes a tree; asking for what is not there gives an empty node, never 0:
-   c_json_num(c_json_at(c_json_get(root, "scale"), 1), 1) */
-enum { C_JSON_NONE, C_JSON_NULL, C_JSON_FALSE, C_JSON_TRUE, C_JSON_NUMBER, C_JSON_TEXT, C_JSON_LIST, C_JSON_OBJECT };
-typedef struct CJson { int type, n; double num; const char *text; struct CJson *items; const char **keys; struct CJsonDoc *doc; } CJson;
-CJson *c_json_parse(const char *text, size_t n, char *why, int max);         /* 0 = broken (why says where) */
-void c_json_free(CJson *root);
-const CJson *c_json_get(const CJson *object, const char *key);
-const CJson *c_json_at(const CJson *list, int i);
-int c_json_count(const CJson *list_or_object);
-double c_json_num(const CJson *o, double otherwise);
-const char *c_json_text(const CJson *o);                                     /* "" when it is no text */
+/* JSON: the SDK's (sdk/lib/json.c, colibri.h) */
 
 /* --- XML, piece by piece (reader/xml.c) -----------------------------------------------------------
    CXml x; c_xml_start(&x, text, n); while ((k = c_xml_next(&x)) != C_XML_END) ... For a tag: x.name

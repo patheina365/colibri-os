@@ -1,5 +1,5 @@
-/* Colibri's file reader -- JSON (glTF models, settings of programs, answers of web services) and reading numbers
-   out of text that has no 0 at its end.
+/* Colibri SDK -- JSON: glTF models (the file reader), settings of programs, answers of web services
+   (Mojang, Modrinth, Fabric ...). It came from the file reader (reader/json.c); every program can use it.
 
    The whole text becomes a tree in one piece of memory: c_json_free frees it all. Asking for something
    that is not there gives an empty node (C_JSON_NONE), never 0, so questions can be chained:
@@ -8,7 +8,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "colibri.h"
-#include "reader.h"
 
 #define DEEPEST 256                     /* lists in lists ...: more is surely broken (or meant to break us) */
 
@@ -190,3 +189,37 @@ int c_json_count(const CJson *a) { return a && (a->type == C_JSON_LIST || a->typ
 double c_json_num(const CJson *o, double otherwise) { return o && (o->type == C_JSON_NUMBER || o->type == C_JSON_TRUE || o->type == C_JSON_FALSE) ? o->num : otherwise; }
 const char *c_json_text(const CJson *o) { return o && o->type == C_JSON_TEXT ? o->text : ""; }
 
+const char *c_json_key(const CJson *o, int i) { return o && o->type == C_JSON_OBJECT && i >= 0 && i < o->n ? o->keys[i] : ""; }
+
+/* "downloads.client.url", "libraries.3.name": names and positions, split by dots */
+const CJson *c_json_path(const CJson *o, const char *path) {
+    char part[128];
+    while (path && *path) {
+        int n = 0;
+        while (*path && *path != '.' && n < (int)sizeof(part) - 1) part[n++] = *path++;
+        part[n] = 0;
+        if (*path == '.') path++;
+        if (o->type == C_JSON_LIST) {
+            char *end;
+            long i = strtol(part, &end, 10);
+            o = n && !*end ? c_json_at(o, (int)i) : &none;
+        } else o = c_json_get(o, part);
+    }
+    return o ? o : &none;
+}
+
+/* --- Writing: put it together in a CBuf; a text goes in with quotes and escapes ------------------- */
+void c_json_add_text(CBuf *out, const char *s) {
+    static const char hex[] = "0123456789abcdef";
+    c_buf_addc(out, '"');
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') { c_buf_addc(out, '\\'); c_buf_addc(out, (char)c); }
+        else if (c == '\n') c_buf_adds(out, "\\n");
+        else if (c == '\r') c_buf_adds(out, "\\r");
+        else if (c == '\t') c_buf_adds(out, "\\t");
+        else if (c < 0x20) { char e[6] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15]}; c_buf_add(out, e, 6); }
+        else c_buf_addc(out, (char)c);
+    }
+    c_buf_addc(out, '"');
+}

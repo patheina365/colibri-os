@@ -49,7 +49,7 @@ typedef struct { Node *node; u64 pos; int flags; int used; Node *list; Pipe *pip
 enum { FDEV_NONE, FDEV_NULL, FDEV_ZERO, FDEV_RANDOM };
 #define O_NONBLOCK_ 0x800                   /* Linux O_NONBLOCK: a read/write that would wait returns -C_EAGAIN */
 
-#define MAX_FILES 128                   /* open files per program (0-2: in, out, errors) */
+#define MAX_FILES 1024                  /* open files per program (0-2: in, out, errors); Linux gives 1024 too -- Firefox, Java expect more than 128 */
 typedef struct Process {
     int pid, state, kernel;             /* kernel = 1: runs in the kernel (ring 0) */
     char name[32];

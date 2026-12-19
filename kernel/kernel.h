@@ -706,7 +706,8 @@ int devlock_try(DevLock *l);                    /* 1 = got it */
 int devlock_take(DevLock *l);                   /* waits (max 30 s, never on the crash screen); 0 = not got.
                                                    With the kernel lock it gives that away while it waits: pointers
                                                    looked up before may be stale after it (smp.c says what to do) */
-void kernel_lock_keep(int on);                  /* 1 ... 0: devlock_take keeps the kernel lock (if held), fails if busy */
+void kernel_lock_keep(int on);
+void vault_release(void);                       /* guard.c: the card's memory is its driver's now */                  /* 1 ... 0: devlock_take keeps the kernel lock (if held), fails if busy */
 void devlock_give(DevLock *l);
 int irq_enabled(void);                          /* 1 = interrupts on: this core does not hold the kernel lock */
 void guard_pet(void);                       /* long legit work: "not frozen" */

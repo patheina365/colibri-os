@@ -800,6 +800,25 @@ c_fetch_free(f);
   encrypted with `c_tls_new(socket, host)`, `c_tls_handshake`, `c_tls_send`, `c_tls_recv`.
 - `c_ping(ip, 1000)`: the round trip in ms; negative = no answer.
 
+### Reading JSON, checking downloads
+
+Web services answer in JSON. `c_json_parse` reads it into a tree; asking for
+something that is not there gives an empty node, so questions can be chained:
+
+```c
+char why[120];
+CJson *root = c_json_parse(text, len, why, sizeof(why));        /* 0 = broken, why says where */
+printf("%s\n", c_json_text(c_json_path(root, "latest.release")));   /* "" when not there */
+const CJson *list = c_json_get(root, "versions");
+for (int i = 0; i < c_json_count(list); i++)
+    printf("%s\n", c_json_text(c_json_get(c_json_at(list, i), "id")));
+c_json_free(root);
+```
+
+Writing JSON: put it together in a `CBuf`; `c_json_add_text(&buf, text)` adds a text with
+quotes and escapes. Checksums: `c_sha1`, `c_sha256`, `c_sha512`, `c_hex`, and
+`c_hash_matches(data, len, "a9993e...")` checks a download against the checksum the server named.
+
 ### Wi-Fi
 
 ```c

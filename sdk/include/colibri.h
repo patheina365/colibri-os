@@ -746,6 +746,37 @@ void c_fetch_identity(const char *user_agent, const char *accept, const char *ac
 void c_fetch_cookies_for(const char *url, char *out, int max);
 void c_fetch_cookie_set(const char *url, const char *line);
 
+/* --- JSON (sdk/lib/json.c): glTF models, settings, answers of web services ---------------
+   The whole text becomes a tree; asking for what is not there gives an empty node (C_JSON_NONE),
+   never 0, so questions can be chained:
+       char why[120];
+       CJson *root = c_json_parse(text, len, why, sizeof(why));       0 = broken (why says where)
+       const char *url = c_json_text(c_json_path(root, "downloads.client.url"));   "" when not there
+       const CJson *list = c_json_get(root, "versions");
+       for (int i = 0; i < c_json_count(list); i++) printf("%s\n", c_json_text(c_json_get(c_json_at(list, i), "id")));
+       c_json_free(root);                                              everything at once
+   true and false read as the numbers 1 and 0 with c_json_num. Writing: put it together in a CBuf,
+   texts with c_json_add_text (quotes and escapes). */
+enum { C_JSON_NONE, C_JSON_NULL, C_JSON_FALSE, C_JSON_TRUE, C_JSON_NUMBER, C_JSON_TEXT, C_JSON_LIST, C_JSON_OBJECT };
+typedef struct CJson { int type, n; double num; const char *text; struct CJson *items; const char **keys; struct CJsonDoc *doc; } CJson;
+CJson *c_json_parse(const char *text, size_t n, char *why, int max);
+void c_json_free(CJson *root);
+const CJson *c_json_get(const CJson *object, const char *key);
+const CJson *c_json_at(const CJson *list, int i);                /* also the i-th member of an object */
+const CJson *c_json_path(const CJson *o, const char *path);      /* "a.b.3.c": names and positions */
+int c_json_count(const CJson *list_or_object);
+const char *c_json_key(const CJson *object, int i);              /* the i-th member's name ("" = none) */
+double c_json_num(const CJson *o, double otherwise);
+const char *c_json_text(const CJson *o);                         /* "" when it is no text */
+void c_json_add_text(CBuf *out, const char *s);                  /* writing: "s" with quotes and escapes */
+
+/* --- Checksums (sdk/lib/hash.c) ----------------------------------------------------- */
+void c_sha1(const void *data, size_t len, unsigned char out[20]);
+void c_sha256(const void *data, size_t len, unsigned char out[32]);
+void c_sha512(const void *data, size_t len, unsigned char out[64]);
+void c_hex(const void *bytes, size_t n, char *out);    /* out: 2 * n + 1 bytes, small letters */
+int c_hash_matches(const void *data, size_t len, const char *hex);   /* 1 = the same (SHA-1/-256/-512 by length) */
+
 /* --- TLS on a connection of your own (c_tcp_connect), as c_fetch uses it ------ */
 typedef struct CTls CTls;
 CTls *c_tls_new(int sock, const char *host);   /* host: the name the certificate must be made out to */

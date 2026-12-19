@@ -384,3 +384,151 @@ out:
     kms_pump();
     return ok ? 0 : -1;
 }
+
+/* --- Stage 3b: the picture through the card -------------------------------------------
+   What Linux's nvidia-drm does for a desktop, in one go: a picture in the card's memory (pitch
+   linear, 32 bits a pixel), a surface on it, the display engine taken over from the firmware, and
+   one head that shows the surface on the first connected screen -- in the fastest mode of the size
+   Colibri draws now (2560 x 1440: 144 Hz instead of the firmware's 60). Any card, any monitor.
+   If any step fails, everything made so far goes again and the firmware's picture stays. */
+static struct NvKmsKapiMemory *show_mem;
+static struct NvKmsKapiSurface *show_surf;
+
+static NvU32 mode_hz100(const struct NvKmsKapiDisplayMode *m) {
+    return m->timings.hTotal && m->timings.vTotal
+        ? (NvU32)((NvU64)m->timings.pixelClockHz * 100 / ((NvU64)m->timings.hTotal * m->timings.vTotal)) : 0;
+}
+
+/* The first connected screen: its handle, the head that can drive it, its fastest mode of w x h */
+static int show_pick(NvU32 w, NvU32 h, NvKmsKapiDisplay *disp, NvU32 *head, struct NvKmsKapiDisplayMode *mode) {
+    struct NvKmsKapiDynamicDisplayParams *dyn = colibri_alloc(sizeof *dyn);
+    NvKmsKapiDisplay disps[16];
+    NvU32 i, n = 16;
+    int found = 0;
+    if (!dyn || !kapi.getDisplays(device, &n, disps)) { colibri_free(dyn); return 0; }
+    for (i = 0; i < n && !found; i++) {
+        struct NvKmsKapiStaticDisplayInfo si;
+        struct NvKmsKapiDisplayMode m;
+        NvBool valid, preferred;
+        NvU32 best = 0, k;
+        int more, j;
+        nvkms_memset(dyn, 0, sizeof *dyn);
+        dyn->handle = disps[i];
+        if (!kapi.getDynamicDisplayInfo(device, dyn) || !dyn->connected) continue;
+        nvkms_memset(&si, 0, sizeof si);
+        if (!kapi.getStaticDisplayInfo(device, disps[i], &si) || !si.headMask) continue;
+        for (j = 0; j < 512; j++) {
+            more = kapi.getDisplayMode(device, disps[i], (NvU32)j, &m, &valid, &preferred);
+            if (more <= 0) break;
+            if (!valid || m.timings.hVisible != w || m.timings.vVisible != h || mode_hz100(&m) <= best) continue;
+            best = mode_hz100(&m);
+            *mode = m;
+        }
+        if (!best) { kms_say("  display %u: no mode of %u x %u", i, w, h); continue; }
+        for (k = 0; k < 32 && !(si.headMask & (1u << k)); k++) {}
+        *disp = disps[i];
+        *head = k;
+        found = 1;
+    }
+    colibri_free(dyn);
+    kms_pump();
+    return found;
+}
+
+static void show_undo(int owned) {
+    if (show_surf) kapi.destroySurface(device, show_surf);
+    if (show_mem) kapi.freeMemory(device, show_mem);
+    show_surf = 0;
+    show_mem = 0;
+    if (owned) kapi.releaseOwnership(device);
+    kms_pump();
+}
+
+int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz100) {
+    struct NvKmsKapiAllocateMemoryParams mp;
+    struct NvKmsKapiCreateSurfaceParams sp;
+    struct NvKmsKapiRequestedModeSetConfig *cfg;
+    struct NvKmsKapiModeSetReplyConfig *reply;
+    struct NvKmsKapiHeadRequestedConfig *hc;
+    struct NvKmsKapiLayerRequestedConfig *lc;
+    struct NvKmsKapiDisplayMode mode;
+    NvKmsKapiDisplay disp = 0;
+    NvU32 head = 0, pitch = (w * 4 + 255) & ~255u;
+    NvU8 compress = 0;
+    void *cpu = 0;
+    int owned = 0, ok = 0;
+
+    kms_say("Stage 3b: the picture through the card ...");
+    if (!kms_start()) return -1;
+    if (show_surf) { kms_say("The picture already goes through the card."); return -1; }
+    if (!show_pick(w, h, &disp, &head, &mode)) { kms_say("No connected screen can show %u x %u -- the picture stays as it is.", w, h); return -1; }
+    kms_say("  screen found: head %u, %u x %u at %u.%02u Hz", head, w, h, mode_hz100(&mode) / 100, mode_hz100(&mode) % 100);
+
+    nvkms_memset(&mp, 0, sizeof mp);
+    mp.layout = NvKmsSurfaceMemoryLayoutPitch;
+    mp.type = NVKMS_KAPI_ALLOCATION_TYPE_SCANOUT;
+    mp.size = (NvU64)pitch * h;
+    mp.useVideoMemory = NV_TRUE;
+    mp.compressible = &compress;
+    if (!(show_mem = kapi.allocateMemory(device, &mp))) { kms_say("  no room for the picture in the card's memory"); goto out; }
+    if (!kapi.mapMemory(device, show_mem, NVKMS_KAPI_MAPPING_TYPE_KERNEL, &cpu) || !cpu) {
+        kms_say("  the picture's memory cannot be reached from the processor"); goto out;
+    }
+    nvkms_memset(cpu, 0, (size_t)pitch * h);                  /* black until Colibri draws into it */
+
+    nvkms_memset(&sp, 0, sizeof sp);
+    sp.planes[0].memory = show_mem;
+    sp.planes[0].offset = 0;
+    sp.planes[0].pitch = pitch;
+    sp.width = w;
+    sp.height = h;
+    sp.format = NvKmsSurfaceMemoryFormatX8R8G8B8;
+    if (!(show_surf = kapi.createSurface(device, &sp))) { kms_say("  NVKMS did not take the picture as a surface"); goto out; }
+
+    if (!kapi.grabOwnership(device)) { kms_say("  the display engine could not be taken over from the firmware"); goto out; }
+    owned = 1;
+    kms_pump();
+
+    cfg = colibri_alloc(sizeof *cfg);
+    reply = colibri_alloc(sizeof *reply);
+    if (!cfg || !reply) { colibri_free(cfg); colibri_free(reply); kms_say("  no memory"); goto out; }
+    cfg->headsMask = 1u << head;
+    hc = &cfg->headRequestedConfig[head];
+    hc->modeSetConfig.bActive = NV_TRUE;
+    hc->modeSetConfig.numDisplays = 1;
+    hc->modeSetConfig.displays[0] = disp;
+    hc->modeSetConfig.mode = mode;
+    hc->flags.activeChanged = NV_TRUE;
+    hc->flags.displaysChanged = NV_TRUE;
+    hc->flags.modeChanged = NV_TRUE;
+    lc = &hc->layerRequestedConfig[NVKMS_KAPI_LAYER_PRIMARY_IDX];
+    lc->config.surface = show_surf;
+    lc->config.compParams.compMode = NVKMS_COMPOSITION_BLENDING_MODE_OPAQUE;
+    lc->config.compParams.surfaceAlpha = 0xFF;
+    lc->config.minPresentInterval = 1;
+    lc->config.srcWidth = (NvU16)w;
+    lc->config.srcHeight = (NvU16)h;
+    lc->config.dstWidth = (NvU16)w;
+    lc->config.dstHeight = (NvU16)h;
+    lc->flags.surfaceChanged = NV_TRUE;
+    lc->flags.srcXYChanged = NV_TRUE;
+    lc->flags.srcWHChanged = NV_TRUE;
+    lc->flags.dstXYChanged = NV_TRUE;
+    lc->flags.dstWHChanged = NV_TRUE;
+    ok = kapi.applyModeSetConfig(device, cfg, reply, NV_TRUE) ? 1 : 0;
+    colibri_free(cfg);
+    colibri_free(reply);
+    kms_pump();
+    if (!ok) { kms_say("  the screen did not take the new mode"); goto out; }
+
+    *addr = (NvU64)(NvUPtr)cpu;
+    *pitch_out = pitch;
+    *hz100 = mode_hz100(&mode);
+    kms_say("Stage 3b done: the picture goes through the card, %u x %u at %u.%02u Hz.", w, h, *hz100 / 100, *hz100 % 100);
+    return 0;
+out:
+    if (cpu) kapi.unmapMemory(device, show_mem, NVKMS_KAPI_MAPPING_TYPE_KERNEL, cpu);
+    show_undo(owned);
+    kms_say("Stage 3b stopped -- the firmware's picture stays.");
+    return -1;
+}

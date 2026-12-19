@@ -899,7 +899,17 @@ static int SYSV test(NvU32 what) {
     return 0;
 }
 
-static const NvModule module = { NVMOD_VERSION, probe, start, screens, test };
+int colibri_kms_show(NvU32 want_w, NvU32 want_h, NvU64 *addr, NvU32 *pitch, NvU32 *hz100);
+static int SYSV show(nvb_u32 want_w, nvb_u32 want_h, nvb_u64 *addr, nvb_u32 *pitch, nvb_u32 *hz100) {
+    NvU64 a = 0;
+    NvU32 p = 0, hz = 0;
+    int r = colibri_kms_show(want_w, want_h, &a, &p, &hz);
+    colibri_between();
+    *addr = a; *pitch = p; *hz100 = hz;
+    return r;
+}
+
+static const NvModule module = { NVMOD_VERSION, probe, start, screens, test, show };
 
 const NvModule *SYSV nvmod_entry(const NvColibri *colibri) {
     C = colibri;

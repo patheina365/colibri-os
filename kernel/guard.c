@@ -635,6 +635,13 @@ static void vault_setup(void) {
     } else klog("Vault: ready in the graphics memory beyond the screen (empty)");
 }
 
+/* The graphics card's own driver runs (Nvidia, stage 2): its memory is the driver's now, the vault
+   would write into what it keeps there. Crash reports go only to the stick from then on. */
+void vault_release(void) {
+    if (vault) klog("Vault: the graphics card's driver owns its memory now -- no vault");
+    vault = 0;
+}
+
 static void vault_store(void) {
     VaultHead h;
     u32 len = (u32)rep_n;

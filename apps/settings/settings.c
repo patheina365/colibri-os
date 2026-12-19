@@ -1107,6 +1107,8 @@ static int connection_test(int y) {
 static const char *const net_states[] = { "No network card", "Not connected", "Getting an address ...", "Connected" };
 
 /* Wi-Fi: the switch, where it is, what it joins by itself; then the networks nearby */
+static int wifi_turn;                                /* 1 on, 2 off: asked by the switch, done at wifi_turn_at */
+static uint64_t wifi_turn_at;
 static int wifi_page(const CWifiStatus *w, int y) {
     char t[160];
     int on = w->card == 2 && !w->off, value = on, rows = !w->card ? 1 : 3, sy;
@@ -1115,7 +1117,13 @@ static int wifi_page(const CWifiStatus *w, int y) {
     else {
         c_group_row(&win, CX, sy, CW, 0, "Wi-Fi", w->card == 3 ? c_tr("The card did not start") : 0);
         if (w->card != 3 && c_switch(&win, &ui, CX + CW - 16 - 52, sy + (C_ROW_H - 30) / 2, &value)) {
-            if (value) c_wifi(1, t, sizeof(t)); else c_wifi_off();
+            wifi_turn = value ? 1 : 2;               /* after the knob has slid: switching on waits for the card */
+            wifi_turn_at = c_millis() + 220;
+            c_animate(240);
+        }
+        if (wifi_turn && c_millis() >= wifi_turn_at) {
+            if (wifi_turn == 1) c_wifi(1, t, sizeof(t)); else c_wifi_off();
+            wifi_turn = 0;
         }
         if (on && w->state == 4) snprintf(t, sizeof(t), c_tr("%s  ·  signal %d %%"), w->ssid, w->signal);
         else snprintf(t, sizeof(t), "%s", c_tr(!on ? "Off" : w->state == 3 ? "Joining ..." : w->state == 2 ? "Looking for networks ..." : "Not connected"));

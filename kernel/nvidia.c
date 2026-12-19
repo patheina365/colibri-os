@@ -206,6 +206,9 @@ static int nv_has_gpu, nv_ret;
 static void nv_call_probe(void) { nv_ret = nv_mod->probe(nv_has_gpu ? &nv_gpu : 0); }
 static void nv_call_start(void) { nv_ret = nv_mod->start(); }
 static void nv_call_screens(void) { nv_ret = nv_mod->screens(); }
+static u64 nv_show_addr;
+static u32 nv_show_pitch, nv_show_hz;
+static void nv_call_show(void) { nv_ret = nv_mod->show((u32)gfx_phys_w(), (u32)gfx_phys_h(), &nv_show_addr, &nv_show_pitch, &nv_show_hz); }
 static void nv_call_hang(void) { nv_ret = nv_mod->test(0); }
 static void nv_call_crash(void) { nv_ret = nv_mod->test(1); }
 static int nv_call(void (*fn)(void)) {
@@ -249,7 +252,7 @@ static void nv_find_card(void) {
 }
 
 /* The stages build on each other: 1 recognise the card, 2 start its control
-   processor, 3a list the screens on it (only reads) */
+   processor, 3a list the screens on it (only reads), 3b show the picture through it */
 static void nv_do(int job) {
     const char *err;
     if (!nv_mod && (err = nv_load()) != 0) { nv_say("Nvidia driver: %s.", err); return; }
@@ -268,8 +271,20 @@ static void nv_do(int job) {
         irq_restore(f);
         nv_say("PCI command %04x -> %04x (memory + may read main memory)", before, after);
         if (nv_call(nv_call_start) != 0) return;
+        vault_release();                                    /* the card's memory is the driver's now */
     }
     if (job == C_GPU_NVIDIA_SCREENS) nv_call(nv_call_screens);      /* (without a card: only starts NVKMS, as a test) */
+    if (job == C_GPU_NVIDIA_SHOW && nv_has_gpu) {
+        u64 f;
+        nvc_close_screen(1);                                /* nobody writes the old picture while the engine changes over */
+        if (nv_call(nv_call_show) == 0 && nv_show_addr) {
+            f = irq_save();
+            gfx_screen_move(nv_show_addr, (int)(nv_show_pitch / 4), 0);
+            irq_restore(f);
+            toast(tr("The picture now comes from the graphics card's own driver."));
+        }
+        nvc_close_screen(0);
+    }
 }
 
 static void nv_work(void) {
@@ -329,6 +344,7 @@ int gpu_syscall(int what, char *user_out, int max, int sudo) {
     case C_GPU_REPORT: text = nv_text; n = nv_len; break;
     case C_GPU_STATE: return nv_state;
     case C_GPU_NVIDIA: case C_GPU_NVIDIA_START: case C_GPU_NVIDIA_SCREENS: case C_GPU_NVIDIA_HANG: case C_GPU_NVIDIA_CRASH:
+    case C_GPU_NVIDIA_SHOW:
         if (!sudo) return -C_EPERM;
         if (nv_state == C_GPU_WORKING) return -C_EBUSY;
         if (nv_state == C_GPU_OFF) return 0;                /* its report says why, and what to do */

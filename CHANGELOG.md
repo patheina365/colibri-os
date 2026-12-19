@@ -14,6 +14,19 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.1.2 — 20.12.2026
+
+Kleine Version: das Bild über die Grafikkarte (zum Ausprobieren) und Kleinigkeiten.
+
+- **Nvidia Stufe 3b (neu, zum Testen):** `sudo gpu nvidia show` zeigt das Bild über den eigenen Treiber der Karte,
+  in der schnellsten Bildrate der aktuellen Auflösung (bei 2560 × 1440 bis 144 Hz). Klappt ein Schritt nicht,
+  bleibt das alte Bild. Auf echter Hardware noch nicht getestet.
+- **Schalter gleiten einmal sauber,** auch wenn sie einen Systemzustand zeigen (WLAN, Dienste): Der Klick bleibt
+  sichtbar, bis das System nachkommt.
+- **1024 offene Dateien pro Programm** wie bei Linux (Firefox, Java und Chromium brauchen mehr als 128).
+- Der Notfall-Speicher für Absturzberichte im Grafikspeicher wird nicht mehr benutzt, sobald der Nvidia-Treiber
+  die Karte übernimmt.
+
 ## 0.9.1.1 — 19.12.2026
 
 Kleine Version: Schluss mit dem kurzen Einfrieren.

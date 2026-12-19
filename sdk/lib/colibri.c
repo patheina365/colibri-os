@@ -1026,22 +1026,29 @@ int c_toolbar_back(CWindow *win, CUi *ui, int x) {
 
 int c_switch(CWindow *win, CUi *ui, int x, int y, int *value) {
     /* The knob slides over and the colour follows. Each switch is known by its window and place, not by its
-       value's address: a list often draws every row's switch from the same local variable */
-    static struct { const CWindow *w; int x, y, on; float from; uint64_t since, used; } seen[48];
+       value's address: a list often draws every row's switch from the same local variable.
+       A switch that shows the system's state (WiFi on, a service running) gets that state again every frame,
+       and the system takes a moment to follow a click: the click's side is shown until the value follows
+       (or 5 s pass), so the knob slides once instead of jumping back and forth */
+    static struct { const CWindow *w; int x, y, on, wish; float from; uint64_t since, used, wish_until; } seen[48];
     static uint64_t frame;
     int w = 48, h = 28, click = ui->clicked && c_ui_hover(ui, x, y, w, h) && pressed_inside(ui, x, y, w, h);
     int kx, k, free_k = -1;
     float pos, t;
     CColor off = c_theme.dark ? C_RGB(70, 74, 86) : C_RGB(220, 222, 228);
+    int shown;
     if (click) *value = !*value;
     for (k = 0; k < 48 && !(seen[k].w == win && seen[k].x == x && seen[k].y == y); k++)
         if (free_k < 0 || seen[k].used < seen[free_k].used) free_k = k;          /* (else the one unused longest) */
-    if (k == 48) { k = free_k; seen[k].w = win; seen[k].x = x; seen[k].y = y; seen[k].on = *value != 0; seen[k].since = 0; }
+    if (k == 48) { k = free_k; seen[k].w = win; seen[k].x = x; seen[k].y = y; seen[k].on = *value != 0; seen[k].since = 0; seen[k].wish = -1; }
     seen[k].used = ++frame;
-    if ((*value != 0) != seen[k].on) {              /* it changed (a click, or the app): slide from where it is */
+    if (click) { seen[k].wish = *value != 0; seen[k].wish_until = c_millis() + 5000; }
+    if (seen[k].wish >= 0 && ((*value != 0) == seen[k].wish || c_millis() > seen[k].wish_until)) seen[k].wish = -1;
+    shown = seen[k].wish >= 0 ? seen[k].wish : *value != 0;
+    if (shown != seen[k].on) {                      /* it changed (a click, or the app): slide from where it is */
         t = seen[k].since ? (float)(c_millis() - seen[k].since) / 180.0f : 1;
         seen[k].from = t >= 1 ? (float)seen[k].on : seen[k].from + ((float)seen[k].on - seen[k].from) * c_ease(t);   /* where it is now */
-        seen[k].on = *value != 0;
+        seen[k].on = shown;
         seen[k].since = c_millis();
         c_animate(200);
     }

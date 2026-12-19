@@ -418,7 +418,8 @@ enum { C_GPU_LIST,              /* -> length of the text: the cards in this PC *
        C_GPU_NVIDIA_HANG,       /* sudo: test the driver's watchdog */
        C_GPU_NVIDIA_CRASH,      /* sudo: test the driver's safety net */
        C_GPU_REPORT,            /* -> length of the text: the driver's report, it only ever grows until the next start */
-       C_GPU_STATE };           /* -> C_GPU_IDLE, _WORKING or _OFF */
+       C_GPU_STATE,             /* -> C_GPU_IDLE, _WORKING or _OFF */
+       C_GPU_NVIDIA_SHOW };     /* sudo: ... and show the picture through the card (stage 3b) */           /* -> C_GPU_IDLE, _WORKING or _OFF */
 enum { C_GPU_IDLE, C_GPU_WORKING, C_GPU_OFF };      /* off: it hung or crashed, only a restart of the PC helps */
 
 /* the line below a bar while a drive is being written (the kernel's work_screen and the setup) */

@@ -42,18 +42,18 @@ static void gpu_step(void) {
 static void b_gpu(void) {
     static const struct { const char *name; int what; } jobs[] = {
         {"", C_GPU_NVIDIA}, {"start", C_GPU_NVIDIA_START}, {"screens", C_GPU_NVIDIA_SCREENS},
-        {"hangtest", C_GPU_NVIDIA_HANG}, {"crashtest", C_GPU_NVIDIA_CRASH}};
+        {"hangtest", C_GPU_NVIDIA_HANG}, {"crashtest", C_GPU_NVIDIA_CRASH}, {"show", C_GPU_NVIDIA_SHOW}};
     static char text[2048];
     int nvidia = argc_ > 1 && !strcmp(argv_[1], "nvidia"), what = nvidia ? -1 : C_GPU_LIST, n;
-    for (int i = 0; nvidia && i < 5; i++) if (!strcmp(argc_ > 2 ? argv_[2] : "", jobs[i].name)) what = jobs[i].what;
-    if (what < 0) { out(COL_ERROR, "gpu nvidia: start or screens?"); return; }
+    for (int i = 0; nvidia && i < (int)(sizeof(jobs) / sizeof(jobs[0])); i++) if (!strcmp(argc_ > 2 ? argv_[2] : "", jobs[i].name)) what = jobs[i].what;
+    if (what < 0) { out(COL_ERROR, "gpu nvidia: start, screens or show?"); return; }
     n = c_gpu(what, text, sizeof(text));
     if (n == -C_EPERM) { out(COL_ERROR, "gpu: the Nvidia driver test needs the password -- sudo gpu nvidia"); return; }
     if (n == -C_EBUSY) out(COL_YELLOW, "The driver is still at work. This is what it says:");
     else if (n < 0) { out(COL_ERROR, "gpu: failed (%d)", n); return; }
     if (!nvidia) {
         out_lines(text);
-        out(COL_DIM, "sudo gpu nvidia: recognise the card  --  ... start: also start it  --  ... screens: list its screens");
+        out(COL_DIM, "sudo gpu nvidia: recognise the card  --  ... start: also start it  --  ... screens: list its screens  --  ... show: the picture through the card");
         return;
     }
     if (what != C_GPU_NVIDIA) out(COL_DIM, "This can take a minute. The picture may stand still for a few seconds; you can go on working here.");

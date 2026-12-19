@@ -97,3 +97,11 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   core; while the Nvidia driver started the card, the WiFi stood still before.
 - **HTTPS for every app:** the Browser's HTTP(S) client and TLS (BearSSL) moved into the SDK (`c_fetch_*`);
   `curl` speaks https; one root certificate file, `/system/certs/roots.pem`, for Colibri apps and Linux programs.
+
+## 0.9.1.2
+
+- **Nvidia stage 3b (new, for testing):** `sudo gpu nvidia show` shows the picture through the card's own
+  driver, in the fastest refresh rate of the current resolution. If a step fails, the old picture stays.
+- **Switches slide once** even when they show a system state (WiFi, services).
+- **1024 open files per program**, like Linux.
+- The crash vault in graphics memory is no longer used once the Nvidia driver owns the card.

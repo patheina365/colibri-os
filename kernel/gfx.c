@@ -58,6 +58,18 @@ static int gfx_clip_rect(int *x, int *y, int *w, int *h) {
     return *w > 0 && *h > 0;
 }
 
+int gfx_phys_w(void) { return phys_w; }
+int gfx_phys_h(void) { return phys_h; }
+
+/* The picture moves (the Nvidia driver shows it through the card now, stage 3b): same size, new place.
+   (With the lock.) Everything is copied there again at the next present */
+void gfx_screen_move(u64 fb_addr, int pitch, int bgr) {
+    gfx_fb = (volatile u32 *)fb_addr;
+    gfx_fb_pitch = pitch;
+    gfx_fb_bgr = bgr;
+    gfx_invalidate_all();
+}
+
 void gfx_init(int width, int height, int pitch, u64 fb_addr, int bgr) {
     phys_w = width;
     phys_h = height;

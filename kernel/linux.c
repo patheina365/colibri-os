@@ -244,7 +244,7 @@ static i64 lx_rlimit(int res, u64 old) {
     if (!old) return 0;
     if (!user_ok(old, 16)) return -C_EFAULT;
     if (res == 3) soft = hard = LD_STACK;                   /* RLIMIT_STACK */
-    else if (res == 7) soft = hard = MAX_FILES;             /* RLIMIT_NOFILE: a program has 128 */
+    else if (res == 7) soft = hard = MAX_FILES;             /* RLIMIT_NOFILE: a program has MAX_FILES */
     else if (res == 6) soft = hard = MAX_THREADS;           /* RLIMIT_NPROC */
     ((u64 *)old)[0] = soft;
     ((u64 *)old)[1] = hard;
