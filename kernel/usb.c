@@ -161,7 +161,18 @@ typedef struct UsbDev {
 static UsbDev devs[MAX_DEV];
 static int usb_ready, boot_done;
 static u64 trust_until;                               /* devices showing up before this are trusted */
-static volatile int usb_busy;                         /* setting up a device: the timer must not poll meanwhile */
+/* Who works with the USB chips right now. Only one at a time may touch them
+   (rings, event lists, the devices' buffers); the others leave them alone.
+   The holder usually has the kernel lock too -- except a worker saving to the
+   stick (usb_free): its slow waits for the stick run WITHOUT the kernel lock, so
+   the screen and the other cores go on meanwhile. It takes the lock only for
+   the moments it reads the chip's messages (poll_wait), since those can be
+   keys and mouse moves for the rest of Colibri. */
+static DevLock usb_lock;
+static int usb_free;                                  /* the holder runs without the kernel lock */
+static int usb_try(void) { return devlock_try(&usb_lock); }
+static int usb_take_wait(void) { return devlock_take(&usb_lock); }
+static void usb_give(void) { usb_free = 0; devlock_give(&usb_lock); }
 static volatile int service_needed, events_seen;
 
 static UsbDev *dev_by_slot(Xhci *x, int slot) {
@@ -476,8 +487,12 @@ static void poll_hc(Xhci *x) {
 /* 1 = something happened (keys, mouse, plugged in) */
 int usb_poll(void) {
     u64 f;
-    int any = 0;
-    if (!usb_ready || usb_busy) return 0;
+    int any = 0, mine;
+    if (!usb_ready) return 0;
+    mine = usb_try();
+    /* someone else works with the chips: they read the messages themselves. On the
+       crash screen the holder stands still for good: read the keys anyway. */
+    if (!mine && !panic_active) return 0;
     f = irq_save();
     for (int i = 0; i < hc_count; i++) { poll_hc(&hcs[i]); any |= events_seen; }
     /* Touchpads (Surface Type Cover): after a TAP they say "pressed" but
@@ -505,7 +520,18 @@ int usb_poll(void) {
         any = 1;
     }
     irq_restore(f);
+    if (mine) usb_give();
     return any || service_needed;
+}
+
+/* While waiting for the chip: read its messages. Without the kernel lock (usb_free)
+   take it only for that moment, then leave the others a breath to get it. */
+static void poll_wait(Xhci *x) {
+    if (!usb_free) { poll_hc(x); return; }
+    u64 f = irq_save();
+    poll_hc(x);
+    irq_restore(f);
+    for (int i = 0; i < 64; i++) __asm__ volatile("pause");
 }
 
 /* --- Commands and control transfers (waiting for the answer) ---------------------- */
@@ -517,7 +543,7 @@ static int command(Xhci *x, u64 p, u32 s, u32 c, int *slot_out) {
     barrier();
     x->db[0] = 0;
     while (!x->cmd_done || x->cmd_trb != (u64)t) {
-        poll_hc(x);
+        poll_wait(x);
         if (time_ms() > end) { klog("USB: command %d gets no answer", (c >> 10) & 63); return -1; }
     }
     if (slot_out) *slot_out = (int)x->cmd_slot;
@@ -527,7 +553,7 @@ static int command(Xhci *x, u64 p, u32 s, u32 c, int *slot_out) {
 static int wait_ep(UsbDev *d, int dci, u64 ms) {
     u64 end = time_ms() + ms;
     while (!d->done[dci]) {
-        poll_hc(d->x);
+        poll_wait(d->x);
         if (time_ms() > end) return -1;
     }
     return d->code[dci] == 1 || d->code[dci] == 13 ? 0 : -(int)d->code[dci];
@@ -1044,8 +1070,8 @@ static void root_port_check(Xhci *x, int port) {
 void usb_service(void) {
     u64 f;
     if (!usb_ready || !service_needed) return;
+    if (!usb_try()) return;                           /* busy (saving to the stick): next round */
     f = irq_save();
-    usb_busy = 1;
     service_needed = 0;
     for (int i = 0; i < hc_count; i++) {
         Xhci *x = &hcs[i];
@@ -1055,8 +1081,8 @@ void usb_service(void) {
     }
     for (int k = 0; k < MAX_DEV; k++)
         if (devs[k].used && devs[k].kind == DEV_HUB && devs[k].hub_changed) { devs[k].hub_changed = 0; hub_scan(k); }
-    usb_busy = 0;
     irq_restore(f);
+    usb_give();
 }
 
 /* --- Taking over a controller -------------------------------------------------------- */
@@ -1149,7 +1175,7 @@ void usb_add_controller(const HwPci *p) {
 /* After the device manager handed over the controllers: wait for the devices */
 int usb_init(void) {
     if (!hc_count) { klog("USB: no xHCI controller"); return 0; }
-    usb_busy = 1;
+    usb_try();                                        /* (nobody else is there yet) */
     usb_ready = 1;
     /* After the reset the devices need a moment to show up again (real PCs:
        100 ms .. 1 s, more behind a hub). Wait until nothing new has turned up
@@ -1173,7 +1199,7 @@ int usb_init(void) {
     }
     trust_until = time_ms() + 15000;                  /* still "there at start" */
     boot_done = 1;
-    usb_busy = 0;
+    usb_give();
     return 1;
 }
 
@@ -1248,10 +1274,8 @@ static int scsi_retry(UsbDev *d, const u8 *cb, int cblen, void *data, u32 len, i
 static int disk_find(int nth);
 int usb_disk_find(int nth) {
     u64 f = irq_save();
-    int r;
-    usb_busy = 1;
-    r = disk_find(nth);
-    usb_busy = 0;
+    int r = -1;
+    if (usb_take_wait()) { r = disk_find(nth); usb_give(); }
     irq_restore(f);
     return r;
 }
@@ -1311,13 +1335,17 @@ static int disk_rw(int id, u64 lba, u32 count, void *buf, int write) {
     return 0;
 }
 
+/* Reading and writing blocks. Called with the kernel lock (a system call, the kernel
+   loop): as always, all of it with the lock. Called without it (interrupts on: a
+   driver's worker, e.g. the one saving to the stick, fat.c): the waits for the
+   stick happen without the lock (usb_free) -- the slow part no longer stops the
+   screen and the other cores. */
 static int disk_locked(int id, u64 lba, u32 count, void *buf, int write) {
-    u64 f = irq_save();
-    int r;
-    usb_busy = 1;
+    int r = -1, free = irq_enabled();
+    if (!usb_take_wait()) return -1;
+    usb_free = free;
     r = disk_rw(id, lba, count, buf, write);
-    usb_busy = 0;
-    irq_restore(f);
+    usb_give();
     return r;
 }
 int usb_disk_read(int id, u64 lba, u32 count, void *buf) { return disk_locked(id, lba, count, buf, 0); }

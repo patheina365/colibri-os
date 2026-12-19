@@ -28,6 +28,7 @@ volatile u64 apps_changed_at;
 
 /* A file changed: written back to the stick a moment later (see fat.c) */
 void files_changed(Node *n) {
+    if (n->lazy && n->size) node_ready(n);             /* (saving writes the content: it has to be here) */
     fat_changed(n);
     if (n->parent && node_in_apps(n)) { apps_changed = 1; apps_changed_at = time_ms(); }
 }
@@ -142,6 +143,7 @@ Node *node_create(const char *path, int is_dir) {
     k = node_find_child(p, path, n);
     if (k) return k;
     k = kmalloc(sizeof(Node));
+    if (!k) return 0;                                  /* memory full: "no room", not a crash */
     files_changed(k);
     memcpy(k->name, path, n);
     k->name[n] = 0;
@@ -158,6 +160,7 @@ static void node_all_changed(Node *k) {
 
 /* rename / move (mv). A file there already is replaced; a folder there is not. */
 int node_rename(Node *k, const char *to) {
+    if (!node_ready(k)) return -C_EIO;                 /* (on the stick under its old name: read it before it moves) */
     char dir[256];
     int i, last = -1, n;
     Node *p, *there = node_find(to);
@@ -187,6 +190,32 @@ int node_rename(Node *k, const char *to) {
     return 0;
 }
 
+/* --- Pages shared with programs (mmap) --------------------------------------------- */
+FileMem *node_share(Node *k) {
+    if (!k || k->is_dir || !node_ready(k) || !k->size || ((u64)k->data & 0xFFF)) return 0;   /* (only whole pages can be shown) */
+    if (!k->fm) {
+        FileMem *fm = kmalloc(sizeof(FileMem));
+        if (!fm) return 0;
+        fm->data = k->data;
+        fm->pages = k->capacity ? k->capacity / PAGE_SIZE : (k->size + PAGE_SIZE - 1) / PAGE_SIZE;
+        fm->owned = k->capacity != 0;
+        fm->refs = 1;                                   /* the file's own */
+        k->fm = fm;
+    }
+    k->fm->size = k->size;
+    if (k->size & 0xFFF) memset(k->data + k->size, 0, PAGE_SIZE - (k->size & 0xFFF));   /* programs see zeros behind the end */
+    k->fm->refs++;
+    return k->fm;
+}
+void fm_unref(FileMem *fm) {
+    if (fm && --fm->refs == 0 && fm->owned) pages_free((u64)fm->data, fm->pages);
+}
+/* The file lets go of its pages (it grows into new ones, or goes): programs that map them keep them */
+static void node_drop_data(Node *k) {
+    if (k->fm) { fm_unref(k->fm); k->fm = 0; }
+    else if (k->capacity) pages_free((u64)k->data, k->capacity / PAGE_SIZE);
+}
+
 int node_delete(Node *k) {
     Node **p;
     if (!k->parent) return -C_EINVAL;
@@ -195,7 +224,7 @@ int node_delete(Node *k) {
     if (node_in_apps(k)) { apps_changed = 1; apps_changed_at = time_ms(); }
     for (p = &k->parent->child; *p && *p != k; p = &(*p)->next) ;
     if (*p) *p = k->next;
-    if (k->capacity) pages_free((u64)k->data, k->capacity / PAGE_SIZE);
+    node_drop_data(k);
     k->data = 0; k->size = 0; k->capacity = 0;     /* a file still open reads nothing instead of freed memory */
     return 0;
 }
@@ -211,10 +240,10 @@ static int node_reserve(Node *k, u64 n) {
     cap = k->capacity ? k->capacity : 4096;
     while (cap < n) cap *= 2;
     pages = (cap + PAGE_SIZE - 1) / PAGE_SIZE;
-    d = (u8 *)pages_alloc(pages);
+    d = (u8 *)(running_program() ? pages_alloc_user(pages) : pages_alloc(pages));   /* a program's file leaves the reserve alone */
     if (!d) return 0;
     if (k->size) memcpy(d, k->data, k->size);
-    if (k->capacity) pages_free((u64)k->data, k->capacity / PAGE_SIZE);
+    node_drop_data(k);
     k->data = d;
     k->capacity = pages * PAGE_SIZE;
     return 1;
@@ -222,6 +251,7 @@ static int node_reserve(Node *k, u64 n) {
 
 int node_write(Node *k, u64 pos, const u8 *src, u64 n) {
     if (pos + n > 256ull * 1024 * 1024) return -C_ENOMEM;
+    if (!node_ready(k)) return -C_EIO;
     if (!node_reserve(k, pos + n)) return -C_ENOMEM;
     if (pos > k->size) memset(k->data + k->size, 0, pos - k->size);
     memcpy(k->data + pos, src, n);
@@ -231,11 +261,36 @@ int node_write(Node *k, u64 pos, const u8 *src, u64 n) {
 }
 
 void node_truncate(Node *k, u64 size) {
+    if (k->lazy && !size) { k->lazy = 0; k->data = 0; k->capacity = 0; }    /* emptied before it was read: nothing to read */
     if (size < k->size) { k->size = size; files_changed(k); }
 }
 
+/* A file that stayed on the stick at the start, because more was there than fit into memory
+   then (boot.c): read it now, the first time somebody opens or starts it. 1 = its content is there */
+int files_retry;
+int node_ready(Node *k) {
+    char path[600];
+    u8 *d;
+    u64 size = 0, t0 = time_ms();
+    int busy = 0;
+    if (!k || k->is_dir || !k->lazy) return 1;
+    fat_node_path(k, path, sizeof(path));
+    d = running_program() ? fat_read_file_now(path, &size, &busy) : fat_read_file(path, &size);   /* (a system call may not sleep in the middle) */
+    if (busy) { files_retry = 1; return 0; }
+    if (!d) { klog("%s could not be read from the stick", path); return 0; }
+    if (!k->lazy) { pages_free((u64)d, size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1); return 1; }   /* (somebody else was quicker) */
+    if (size & 0xFFF) memset(d + size, 0, PAGE_SIZE - (size & 0xFFF));          /* nothing old behind the end */
+    k->data = d;
+    k->size = size;
+    k->capacity = (size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1) * PAGE_SIZE;
+    k->lazy = 0;
+    klog("%s read from the stick (%lu KB, %lu ms)", path, size >> 10, time_ms() - t0);
+    return 1;
+}
+
 void files_init(BootInfo *info) {
-    int i;
+    int i, lazy = 0;
+    u64 lazy_bytes = 0;
     fs_root = kmalloc(sizeof(Node));
     fs_root->is_dir = 1;
     node_create("/apps", 1);
@@ -248,14 +303,21 @@ void files_init(BootInfo *info) {
     for (i = 0; i < info->file_count; i++) {
         StickFile *s = &info->files[i];
         Node *k;
-        if (s->later) continue;         /* not in memory (module.c reads it when needed) */
         k = node_create(s->path, s->is_dir);
         if (!k) { klog("File %s does not fit", s->path); continue; }
-        if (!s->is_dir) {
-            k->data = s->data;          /* stays where the firmware put it */
+        if (s->later) {                 /* still on the stick: there, with its size; read when it is opened (node_ready) */
             k->size = s->size;
-            k->capacity = 0;            /* 0 = not owned by the memory manager */
+            k->lazy = 1;
+            k->dirty = 0;
+            lazy++;
+            lazy_bytes += s->size;
+            continue;
+        }
+        if (!s->is_dir) {
+            k->data = s->data;          /* stays where the firmware put it (whole pages: boot.c) ... */
+            k->size = s->size;
+            k->capacity = s->size && !((u64)s->data & 0xFFF) ? (s->size + PAGE_SIZE - 1) & ~(u64)0xFFF : 0;   /* ... and is its own: given back when it goes */
         }
     }
-    klog("Files from the stick: %d", info->file_count);
+    klog("Files from the stick: %d (%d of them, %lu MB, stay there until they are opened)", info->file_count, lazy, lazy_bytes >> 20);
 }

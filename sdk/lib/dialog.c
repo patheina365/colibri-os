@@ -32,6 +32,7 @@ int c_dialog_open(void) { return dialog_open; }
 int c_dialog_event(CWindow *w, CEvent *e, int timeout_ms) {
     while (c_event(e, timeout_ms)) {
         if (e->window == w->id) return 1;
+        if (e->type == EV_MOUSE_DOWN) c_window_action(w->id, WA_ACTIVATE);   /* a click on the app's other window: this one comes back to the front */
         if (e->type == EV_KEY || e->type == EV_MOUSE_DOWN || e->type == EV_MOUSE_UP ||
             e->type == EV_MOUSE_MOVE || e->type == EV_WHEEL || e->type == EV_MENU) continue;   /* the dialog is in charge */
         if (kept_n < KEEP_MAX) kept[kept_n++] = *e;

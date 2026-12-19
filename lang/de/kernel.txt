@@ -200,3 +200,29 @@ Repaired: %d system files were missing or broken and are back
 = Repariert: %d Systemdateien fehlten oder waren kaputt und sind wieder da
 Checked: all system apps are fine.
 = Geprüft: Alle System-Apps sind in Ordnung.
+you ended it
+= du hast es beendet
+the memory was full
+= der Arbeitsspeicher war voll
+The memory is full
+= Der Arbeitsspeicher ist voll
+End programs
+= Programme sofort beenden
+%d %% of the memory in use (%lu of %lu MB).
+= %d %% des Arbeitsspeichers belegt (%lu von %lu MB).
+Programs that need more are waiting. End one, and the others go on.
+= Programme, die mehr brauchen, warten. Beende eins, dann laufen die anderen weiter.
+A program that hangs or uses too much: end it here.
+= Ein Programm hängt oder braucht zu viel? Hier beendest du es.
+waits for memory
+= wartet auf Speicher
+End
+= Beenden
+No programs are open.
+= Es sind keine Programme offen.
+Ctrl+Shift+Esc opens this window any time.
+= Strg+Umschalt+Esc öffnet dieses Fenster jederzeit.
+Close
+= Schließen
+The memory is almost full (%d %%). Close programs you do not need -- Ctrl+Shift+Esc shows them all.
+= Der Arbeitsspeicher ist fast voll (%d %%). Schließ Programme, die du nicht brauchst – Strg+Umschalt+Esc zeigt alle.

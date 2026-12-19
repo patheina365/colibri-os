@@ -212,6 +212,13 @@ int c_ask_sudo(CWindow *win, CUi *ui, const char *title, const char *text);
 /* Before closing or opening another one: "Save the changes?" (what: "to this presentation", may be 0).
    1 = Save, 2 = Don't Save, 3 = Cancel, 0 = nothing yet. Draw it last, every frame */
 int c_ask_save(CWindow *win, CUi *ui, const char *what);
+
+/* A window of your own that waits until the person is done (like Open and Save): open it, then
+   c_dialog_begin(); loop with c_dialog_event (only the events of that window; your other windows
+   get no clicks or keys, their other events wait for later); close it, then c_dialog_end(). */
+void c_dialog_begin(void);
+void c_dialog_end(void);
+int c_dialog_event(CWindow *w, CEvent *e, int timeout_ms);  /* like c_event; 0 = nothing came */
 /* The window's title for a document: its file's name ("untitled" when there is none yet), a dot
    when changed. Call it every frame: it only tells the system when the title changes */
 void c_window_document(CWindow *win, const char *path, const char *untitled, int modified);
@@ -239,6 +246,7 @@ int c_sysinfo(CSysInfo *info);
 int c_processes(CProcess *list, int max);
 int c_kill(int pid);
 uint64_t c_millis(void);        /* since boot */
+void c_animate(int ms);         /* something moves for so long: c_event comes back every picture meanwhile, so you draw again */
 
 /* --- Languages: every text a person reads in the language they chose ------------
    Write texts in English and pass them through c_tr:
@@ -695,6 +703,13 @@ int c_window_glass_top(CWindow *win, int pixels);         /* panel: no glass in 
 int c_drag_start(int kind, const char *text, CWindow *picture);   /* picture: from c_canvas, at most C_DRAG_PICTURE square; or 0 */
 int c_drag_get(int *kind, char *out, int max);   /* in EV_DRAG_OVER / EV_DROP: what it is -> its length (< 0: nothing for you) */
 int c_drag_accept(int taken);                    /* the answer to EV_DROP */
+/* For windows that only want the NAMES of dropped files, like a terminal: on EV_DROP the paths, each one in
+   "quotes" if it has spaces, a space after each -> the length (0: it was no file). It answers the drop itself
+   (the files stay where they are). */
+int c_drop_names(const CEvent *e, char *out, int max);
+/* For apps that open a document dropped on them: on EV_DROP the first file's path -> 1 (0: it was none).
+   It answers the drop itself: the file stays where it is, it is only opened. */
+int c_drop_file(const CEvent *e, char *path, int max);
 
 /* The mouse pointer: hide it (0) while your window is the top window or you
    cover the whole screen with a panel (a film, a game, a show). It comes back
@@ -786,6 +801,12 @@ int c_update_look(CUpdate *u);
 int c_update_run(CUpdate *u);
 /* The wallpaper (/system/wallpaper.raw) filling w x h real pixels. 1 = loaded */
 int c_load_wallpaper(uint32_t *out, int w, int h);
+int c_is_picture(const char *path);         /* can it be shown as a picture? (looks at the inside, not the name; the last answer is kept) */
+/* The wallpapers to choose from (/system/wallpapers) as small pictures with their names, per_row in a row,
+   w points wide in all, at x, y (Settings and the first setup use it). The chosen one (SET_WALLPAPER) has a
+   ring; a click chooses another, everyone sees it at once. keys = 1: the arrows left/right choose too.
+   Returns the height it took (0 = there are none); win = 0: draws nothing, only says how tall. */
+int c_wallpaper_picker(CWindow *win, CUi *ui, int x, int y, int w, int per_row, int keys);
 
 /* --- Layout: the same building blocks in every app ------------------------------
    Every window is built the same way:
@@ -818,14 +839,19 @@ enum { C_ICON_TILE = 1,     /* white on a tile of the colour (= c_draw_symbol) *
        C_ICON_DUO,          /* lines in the colour, surfaces in a lighter shade of it */
        C_ICON_PLAIN };      /* only the drawing, in the colour (= c_draw_glyph) */
 void c_draw_icon(CWindow *win, int x, int y, int size, int symbol, int style, CColor color);
+/* A rectangle with round corners and smooth edges, from top to bottom colour; edge: thin line around (0 = none) */
+void c_smooth_rect(CWindow *win, int x, int y, int w, int h, float radius, CColor top, CColor bottom, CColor edge);
+void c_chevron(CWindow *win, int x, int y, int size, int dir, CColor color);     /* an arrow head: dir -1 left, 1 right */
 
 typedef struct { const char *label; int symbol; CColor color; } CSidebarItem;
 /* Sidebar on the left (full height). Returns the index of a clicked item, else -1.
    An item without symbol and colour, {"NETWORK", 0, 0}, is a heading over the items after it (not
-   clickable); with headings the rows are a little closer, so that more fit (Settings). */
+   clickable); with headings the rows are a little closer, so that more fit, and each symbol sits on a
+   tile of its colour (Settings). Taller than the window: it scrolls with the wheel over it. */
 int c_sidebar(CWindow *win, CUi *ui, const char *heading, const CSidebarItem *items, int count, int selected);
 /* Toolbar from x to the right edge: title on the left. Returns the y where content starts. */
 int c_toolbar(CWindow *win, int x, const char *title);
+int c_toolbar_back(CWindow *win, CUi *ui, int x);       /* "back": a round arrow button in the toolbar at x (30 wide). 1 = clicked */
 /* Toolbar buttons, placed from the right edge to the left: *right starts at win->w */
 int c_toolbar_button(CWindow *win, CUi *ui, int *right, int width, const char *label, int primary);
 /* A group of rows on a card, like in Settings. c_group draws the heading and the card
@@ -941,6 +967,18 @@ int c_remove_all(const char *path);     /* a file, or a folder with everything i
 /* Move a file or folder into a folder (keeps its name): 1 = moved, 0 = it is there already,
    < 0 = not (a folder into itself, the name is taken there ...: it says why with c_notify) */
 int c_move_into(const char *path, const char *folder);
+/* Copying files and folders (with everything inside) */
+int c_copy_tree(const char *from, const char *to);  /* to must not be there yet; 0 = ok */
+/* a copy of path in folder, under a free name ("a 2.txt" when a.txt is there) -> 1; the new path into made (may be 0) */
+int c_copy_into(const char *path, const char *folder, char *made, int max);
+int c_copy_files(const char *paths);               /* to the clipboard (one path per line): Copy in Files and on the desktop */
+int c_paste_files(const char *folder);             /* copies what c_copy_files put there into folder -> how many */
+/* Moving or copying into a folder of the system (or out of one) needs the sudo password: c_move_into and
+   c_copy_into then keep the job and return -C_EPERM. Draw c_file_job_ask every frame (last): it asks for
+   the password and does the job -> 1 done (read the folder again), 3 cancelled, 0 nothing / still asking.
+   A picture moved or copied into /system/wallpapers is packed the way the wallpapers are (and shown). */
+int c_file_job_ask(CWindow *win, CUi *ui);
+int c_file_job_waiting(void);                       /* the card is up: keys belong to it */
 int c_is_app_dir(const char *path);        /* folder that contains a program (Name.app) */
 int c_is_app_file(const char *name);       /* ends in ".app": a program */
 const char *c_path_name(const char *path);              /* "/documents/a.page" -> "a.page" */

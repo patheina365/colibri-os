@@ -213,3 +213,43 @@ void c_draw_icon(CWindow *win, int x, int y, int s, int sym, int style, CColor c
 }
 void c_draw_symbol(CWindow *win, int x, int y, int s, int sym, CColor color) { draw(win, x, y, s, sym, color, C_ICON_TILE); }
 void c_draw_glyph(CWindow *win, int x, int y, int s, int sym, CColor color) { draw(win, x, y, s, sym, color, C_ICON_PLAIN); }
+
+/* A rectangle with round corners and smooth edges, lighter at the top (buttons, cards). Points, like
+   c_round_rect; edge: a thin line around it (0 = none) */
+void c_smooth_rect(CWindow *win, int x, int y, int w, int h, float r, CColor top, CColor bottom, CColor edge) {
+    int S = win->scale ? win->scale : 1;
+    CMatrix m = {(float)S, 0, 0, (float)S, (float)(x * S), (float)(y * S)};
+    CPath p = {0};
+    CPaint g;
+    Fade f = {top, bottom, y * S, h * S};
+    CStroke st = {1.0f / S, 0, 1, 4, {0}, 0, 0};
+    if (r > h / 2.0f) r = h / 2.0f;
+    c_paint_start(&g, win);
+    rrect(&p, 0, 0, (float)w, (float)h, r);
+    if (top == bottom) c_paint_fill(&g, &p, m, 0, top);
+    else c_paint_fill_with(&g, &p, m, 0, bottom, fade, &f);
+    if (edge) {
+        CPath q = {0};
+        rrect(&q, 0.5f / S, 0.5f / S, w - 1.0f / S, h - 1.0f / S, r - 0.5f / S);
+        c_paint_stroke(&g, &q, m, &st, edge);
+        c_path_free(&q);
+    }
+    c_paint_end(&g);
+    c_path_free(&p);
+}
+
+/* A chevron (an arrow head), s points big: dir -1 = left ("back"), 1 = right */
+void c_chevron(CWindow *win, int x, int y, int s, int dir, CColor color) {
+    int S = win->scale ? win->scale : 1;
+    float u = s * S / 24.0f;
+    CMatrix m = {u, 0, 0, u, (float)(x * S), (float)(y * S)};
+    CPath p = {0};
+    CStroke st = {2.4f, 1, 1, 4, {0}, 0, 0};
+    CPaint g;
+    if (dir < 0) { c_path_move(&p, 15, 5); c_path_line(&p, 8, 12); c_path_line(&p, 15, 19); }
+    else { c_path_move(&p, 9, 5); c_path_line(&p, 16, 12); c_path_line(&p, 9, 19); }
+    c_paint_start(&g, win);
+    c_paint_stroke(&g, &p, m, &st, color);
+    c_paint_end(&g);
+    c_path_free(&p);
+}

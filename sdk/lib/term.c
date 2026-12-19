@@ -622,6 +622,17 @@ int c_term_event(CTerm *t, const CEvent *e, int x, int y) {
         if (col != t->ex || line != t->ey) { t->ex = col; t->ey = line; t->sel = 1; }
         return 1;
     case EV_MOUSE_UP: if (!t->down) return 0; t->down = 0; return 1;
+    case EV_DRAG_OVER: return 1;
+    case EV_DROP: {                                       /* a file let go here: its path is typed (like on the Mac) */
+        char names[C_DRAG_TEXT * 2];
+        int n = c_drop_names(e, names, sizeof(names));
+        if (n <= 0) return 1;
+        t->up = 0;
+        if (t->paste_marks) to_send(t, "\033[200~", 6);
+        to_send(t, names, n);
+        if (t->paste_marks) to_send(t, "\033[201~", 6);
+        return 1;
+    }
     case EV_FOCUS: t->down = 0; return 0;
     }
     return 0;

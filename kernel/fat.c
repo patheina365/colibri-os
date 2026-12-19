@@ -643,9 +643,10 @@ static int find_volume(void) {
 }
 
 /* --- What has to be saved --------------------------------------------------------------- */
-#define MAX_GONE 64
-static char gone[MAX_GONE][256];             /* (a path, as long as a Linux path may be here) */
-static int gone_count;
+#define GONE_FIRST 64
+static char gone_first[GONE_FIRST][256];     /* (a path, as long as a Linux path may be here) */
+static char (*gone)[256] = gone_first;       /* grows when full (gone_cap) */
+static int gone_count, gone_cap = GONE_FIRST;
 static volatile int changes;
 static u64 last_change;
 int fat_on;
@@ -656,6 +657,7 @@ static int node_path(Node *n, char *out, int max) {
     len = node_path(n->parent, out, max);
     return len + format(out + len, max - len, "/%s", n->name);
 }
+int fat_node_path(Node *n, char *out, int max) { return node_path(n, out, max); }
 
 /* /tmp lives in memory only: never saved, empty at every start (Linux programs put their scratch there) */
 static int in_tmp(Node *n) {
@@ -671,9 +673,10 @@ void fat_changed(Node *n) {
 
 /* Something was deleted: remember it until the next save. Deleting a folder on the
    stick takes all inside it along, so what is inside need not be remembered too. When
-   the list is full (a reset deletes hundreds of files), it is saved at once -- nothing
-   may be forgotten: a forgotten users.key brought the old account back after a reset. */
-int fat_flush(void);
+   the list is full (a reset deletes hundreds of files), it gets twice the room --
+   nothing may be forgotten: a forgotten users.key brought the old account back after
+   a reset. (It used to save at once instead; but the saving worker may be busy now,
+   and waiting for it here, in the middle of deleting, would not be safe.) */
 void fat_deleted(Node *n) {
     char p[256];
     u64 f;
@@ -688,12 +691,17 @@ void fat_deleted(Node *n) {
             gone_count--;
             i--;
         }
-    if (gone_count >= MAX_GONE) {
-        irq_restore(f);
-        fat_flush();
-        f = irq_save();
+    if (gone_count >= gone_cap) {
+        int cap = gone_cap * 2;
+        char (*more)[256] = (char (*)[256])pages_alloc((u64)cap * 256 / PAGE_SIZE);
+        if (more) {
+            memcpy(more, gone, (u64)gone_count * 256);
+            if (gone != gone_first) pages_free((u64)gone, (u64)gone_cap * 256 / PAGE_SIZE);
+            gone = more;
+            gone_cap = cap;
+        }
     }
-    if (gone_count < MAX_GONE) {
+    if (gone_count < gone_cap) {
         memcpy(gone[gone_count++], p, sizeof(p));
         changes = 1;
         last_change = time_ms();
@@ -701,67 +709,127 @@ void fat_deleted(Node *n) {
     irq_restore(f);
 }
 
-/* Who wants to see how far saving is (the "Reset This PC" bar): done of total steps */
+/* Who wants to see how far saving is (the "Reset This PC" bar): done of total steps.
+   Only for saving with the kernel lock (the reset saves that way, at once). */
 static void (*fat_progress)(int done, int total);
 static int fp_done, fp_total;
-static void fp_step(void) { if (fat_progress) fat_progress(++fp_done, fp_total); }
+static void fp_step(void) { if (fat_progress && !irq_enabled()) fat_progress(++fp_done, fp_total); }
 static int count_dirty(Node *n) {
     int c = 0;
     for (Node *k = n->child; k; k = k->next) c += (k->dirty != 0) + (k->is_dir ? count_dirty(k) : 0);
     return c;
 }
 
-static int flush_node(Node *n) {
-    int r = 0;
+/* (with the lock) the next changed file or folder, depth first: a folder before what is in it */
+static Node *next_dirty(Node *n) {
     for (Node *k = n->child; k; k = k->next) {
-        if (k->dirty) {
-            char path[256];
-            guard_pet();
-            fp_step();
-            u8 *copy = 0;
-            u64 size, pages = 0, f = irq_save();      /* a snapshot: programs may go on changing it */
-            k->dirty = 0;
-            node_path(k, path, sizeof(path));
-            size = k->size;
-            if (!k->is_dir && size) {
-                pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-                copy = (u8 *)pages_alloc(pages);
-                if (copy) memcpy(copy, k->data, size);
-            }
-            irq_restore(f);
-            if (k->is_dir) {
-                char p2[260];
-                const char *last;
-                format(p2, sizeof(p2), "%s/x", path);
-                if (!dir_for(p2, 1, &last)) { r = -1; k->dirty = 1; }
-            } else if (size && !copy) { r = -1; k->dirty = 1; }
-            else if (write_file(path, copy, size) < 0) { r = -1; k->dirty = 1; klog("Stick: could not save %s", path); }
-            if (copy) pages_free((u64)copy, pages);
+        if (k->dirty == 1) return k;
+        if (k->is_dir) { Node *d = next_dirty(k); if (d) return d; }
+    }
+    return 0;
+}
+/* (with the lock) what could not be saved this time (2) is "changed" again for the next try */
+static void dirty_again(Node *n) {
+    for (Node *k = n->child; k; k = k->next) {
+        if (k->dirty == 2) k->dirty = 1;
+        if (k->is_dir) dirty_again(k);
+    }
+}
+
+/* A copy of the file's contents, in pieces of 256 KB with the kernel lock: a big file
+   at once would hold it for long (a 4 MB copy took 0.1 s in the emulator). A
+   program that writes meanwhile marks the file changed again, so a copy taken
+   halfway through a change is replaced next time. 0 = deleted or resized meanwhile. */
+static int snapshot(const char *path, u8 *copy, u64 size) {
+    for (u64 at = 0; at < size; at += 256 * 1024) {
+        u64 n = size - at < 256 * 1024 ? size - at : 256 * 1024, f = irq_save();
+        Node *k = node_find(path);
+        int ok = k && !k->is_dir && k->size == size;
+        if (ok) memcpy(copy + at, k->data + at, n);
+        irq_restore(f);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+/* Write every changed file and folder. Each one is picked and copied with the
+   kernel lock -- programs may change or delete it meanwhile, so no pointer into
+   the file tree is kept once the lock is given back. The writing itself (the
+   slow part) has the lock only when the caller had it; the saving worker
+   (fat_save_soon) writes without it. */
+static int flush_changed(void) {
+    int r = 0;
+    for (;;) {
+        char path[256];
+        u8 *copy = 0;
+        u64 size, pages = 0, f;
+        int is_dir, ok = 1;
+        Node *k;
+        if (!irq_enabled()) guard_pet();                     /* (long legit work in the kernel loop) */
+        f = irq_save();
+        k = next_dirty(node_root());
+        if (!k) { irq_restore(f); break; }
+        fp_step();
+        k->dirty = 0;                                   /* changed again from now on: saved next time */
+        node_path(k, path, sizeof(path));
+        is_dir = k->is_dir;
+        size = k->size;
+        if (!is_dir && size) {
+            pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+            copy = (u8 *)pages_alloc(pages);
         }
-        if (k->is_dir && flush_node(k) < 0) r = -1;
+        irq_restore(f);
+        if (copy && !snapshot(path, copy, size)) {      /* deleted or changed in size meanwhile: next time */
+            pages_free((u64)copy, pages);
+            f = irq_save();
+            if ((k = node_find(path)) != 0 && k->dirty == 1) k->dirty = 2;   /* (not again in this round) */
+            irq_restore(f);
+            continue;
+        }
+        if (is_dir) {
+            char p2[260];
+            const char *last;
+            format(p2, sizeof(p2), "%s/x", path);
+            ok = dir_for(p2, 1, &last) != 0;
+        } else if (size && !copy) ok = 0;
+        else if (write_file(path, copy, size) < 0) { ok = 0; klog("Stick: could not save %s", path); }
+        if (copy) pages_free((u64)copy, pages);
+        if (!ok) {
+            r = -1;
+            f = irq_save();
+            if ((k = node_find(path)) != 0 && !k->dirty) k->dirty = 2;   /* (still there, not changed again meanwhile) */
+            irq_restore(f);
+        }
+    }
+    {
+        u64 f = irq_save();
+        dirty_again(node_root());
+        irq_restore(f);
     }
     return r;
 }
 
 /* write everything that changed; 0 = all saved */
-static int fat_taken;                  /* someone works on the drives right now: saving waits */
-static int fat_take(void) {
-    u64 f = irq_save();
-    int ok = !fat_taken;
-    fat_taken = 1;
-    irq_restore(f);
-    return ok;
-}
-static void fat_give(void) { fat_taken = 0; }
+static DevLock fat_lock;                /* someone works on the stick's files right now: the others wait */
+static int fat_take(void) { return devlock_try(&fat_lock); }
+static int fat_take_wait(void) { return devlock_take(&fat_lock); }   /* (may wait for the saving worker) */
+static void fat_give(void) { devlock_give(&fat_lock); }
+
+/* Everything that changed onto the stick; 0 = all saved. Waits if the saving worker
+   is busy right now, so whoever calls this knows: when it returns, it is on the stick. */
 int fat_flush(void) {
     int r = 0;
-    u64 t0 = time_ms();
-    if (!fat_on || !changes || !fat_take()) return 0;
+    u64 t0 = time_ms(), f;
+    if (!fat_on) return 0;
+    if (!fat_take_wait()) { klog("Stick: busy -- not saved now"); return -1; }
+    f = irq_save();
+    if (!changes) { irq_restore(f); fat_give(); return 0; }
     changes = 0;
-    if (fat_progress) { fp_done = 0; fp_total = gone_count + count_dirty(node_root()); }
+    if (fat_progress && !irq_enabled()) { fp_done = 0; fp_total = gone_count + count_dirty(node_root()); }
+    irq_restore(f);
     for (;;) {
         char path[256];
-        u64 f = irq_save();
+        f = irq_save();
         if (!gone_count) { irq_restore(f); break; }
         memcpy(path, gone[0], sizeof(path));
         memmove(gone[0], gone[1], (u64)(gone_count - 1) * sizeof(gone[0]));
@@ -770,13 +838,38 @@ int fat_flush(void) {
         fp_step();
         if (delete_path(path) < 0) r = -1;
     }
-    if (flush_node(node_root()) < 0) r = -1;
+    if (flush_changed() < 0) r = -1;
     if (win_flush() < 0) r = -1;
     fsinfo_save();
     fat_give();
-    klog("Stick: saved (%lu ms)", time_ms() - t0);
+    klog("Stick: saved (%lu ms%s)", time_ms() - t0, irq_enabled() ? ", in the background" : "");
     if (r < 0) { changes = 1; klog("Stick: saving failed, will try again"); }
     return r;
+}
+
+/* --- The saving worker -----------------------------------------------------------
+   Saving takes time: on a real stick half a second and more (every block waits for
+   the stick). The kernel loop used to save itself, holding the kernel lock all
+   along: the screen stood still and every other core too. Now a worker of its own
+   saves (like the drivers' workers), without the lock: see flush_changed and
+   usb.c's disk_locked. Who needs it saved at once (shutdown, accounts, reset)
+   still calls fat_flush, which waits for the worker first. */
+static struct Thread *fat_worker;
+static volatile int fat_save_asked;
+static void fat_work(void) {
+    for (;;) {
+        u64 f = irq_save();
+        while (!fat_save_asked) worker_sleep(0);
+        fat_save_asked = 0;
+        irq_restore(f);
+        fat_flush();
+    }
+}
+/* (with the lock) save in the background, as soon as the worker gets to it */
+static void fat_save_soon(void) {
+    if (!fat_worker && !(fat_worker = worker_start("Stick saving", fat_work))) { fat_flush(); return; }
+    fat_save_asked = 1;
+    worker_wake(fat_worker);
 }
 
 /* The log as LOG_FILE on the stick: when something goes wrong on a real PC,
@@ -816,7 +909,7 @@ void fat_service(void) {
     if (!fat_on || !changes) return;
     if (time_ms() - last_change < 1000 || time_ms() - last_try < 3000) return;
     last_try = time_ms();
-    fat_flush();
+    fat_save_soon();
 }
 
 /* From a worker: the kernel loop goes on saving meanwhile, so wait for our turn (at most 10 s) */
@@ -826,6 +919,18 @@ u8 *fat_read_file(const char *path, u64 *size) {
         if (!fat_on || i >= 500) return 0;
         worker_sleep(20);
     }
+    data = read_file(path, size);
+    fat_give();
+    return data;
+}
+
+/* The same, for a system call: it may not sleep here. *busy = 1: the stick is in use right now (the
+   caller runs the call again a moment later) */
+u8 *fat_read_file_now(const char *path, u64 *size, int *busy) {
+    u8 *data;
+    *busy = 0;
+    if (!fat_on) return 0;
+    if (!fat_take()) { *busy = 1; return 0; }
     data = read_file(path, size);
     fat_give();
     return data;
@@ -928,7 +1033,7 @@ int fat_format(int d, u64 first, u64 blocks) {
     u32 ncl = (u32)((blocks - reserved - (u64)n_fats * fsz) / sp);
     if (ncl < 65525) { klog("Install: the part is too small for FAT32"); return -1; }
 
-    if (!fat_take()) return -1;
+    if (!fat_take_wait()) return -1;                       /* (the saving worker may be busy) */
     Volume keep = vol_use((Volume){.disk = d, .part = first, .bps = bs});
     int r = -1;
     klog("Install: FAT32 on drive %d at block %lu, %lu blocks, %u-byte clusters", d, first, blocks, cb);
@@ -974,6 +1079,8 @@ static int copy_tree(Node *n, char *path, int len, int (*skip)(const char *path)
             const char *last;
             format(p2, sizeof(p2), "%s/x", path);
             if (!dir_for(p2, 1, &last) || copy_tree(k, path, l, skip, done) < 0) return -1;
+        } else if (k->lazy) {
+            (*done)--;                                   /* still on the stick: copy_later copies it */
         } else if (write_file(path, k->data, k->size) < 0) {
             klog("Install: could not copy %s", path);
             return -1;
@@ -1006,7 +1113,7 @@ int fat_install_copy(int d, u64 first, int (*skip)(const char *path)) {
     int r = -1, files = 0;
     const char *last;
     static char path[256];
-    if (!fat_take()) return -1;
+    if (!fat_take_wait()) return -1;
     Volume keep = vol_use((Volume){.disk = d});                      /* the stick, put aside */
     if (!vol_open(first)) { klog("Install: the new part does not open"); goto back; }
     vol.base = vol.root_cluster;                                     /* first the top level: \EFI\BOOT */

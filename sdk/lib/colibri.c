@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <math.h>
+#include <sys/stat.h>
 #include "colibri.h"
 
 #include "font.h"
@@ -104,6 +105,40 @@ int c_drag_start(int kind, const char *text, CWindow *pic) {
 }
 int c_drag_get(int *kind, char *out, int max) { return (int)c_syscall(SYS_DRAG_GET, (long)kind, (long)out, max, 0, 0); }
 int c_drag_accept(int taken) { return (int)c_syscall(SYS_DRAG_ACCEPT, taken, 0, 0, 0, 0); }
+int c_drop_file(const CEvent *e, char *path, int max) {
+    static char got[C_DRAG_TEXT];
+    int kind = 0;
+    struct stat st;
+    if (e->type != EV_DROP || max < 2) return 0;
+    if (c_drag_get(&kind, got, sizeof(got)) < 0 || kind != C_DRAG_FILES) { c_drag_accept(0); return 0; }
+    c_drag_accept(0);
+    got[strcspn(got, "\n")] = 0;
+    if (stat(got, &st) < 0 || S_ISDIR(st.st_mode)) return 0;
+    snprintf(path, (size_t)max, "%s", got);
+    return 1;
+}
+int c_drop_names(const CEvent *e, char *out, int max) {
+    static char got[C_DRAG_TEXT];
+    int kind = 0, n = 0;
+    if (e->type != EV_DROP || max < 4) return 0;
+    if (c_drag_get(&kind, got, sizeof(got)) < 0 || kind != C_DRAG_FILES) { c_drag_accept(0); return 0; }
+    c_drag_accept(0);
+    for (char *line = got, *next; line && *line; line = next) {
+        int quote = strcspn(line, " \t'\"$`\\&;|<>()*?") < strcspn(line, "\n");
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        if (n + (int)strlen(line) + 4 >= max) break;
+        if (quote) out[n++] = '"';
+        for (char *c = line; *c; c++) {
+            if (quote && strchr("\"$`\\", *c)) out[n++] = '\\';
+            out[n++] = *c;
+        }
+        if (quote) out[n++] = '"';
+        out[n++] = ' ';
+    }
+    out[n] = 0;
+    return n;
+}
 int c_cursor_show(int visible) { return (int)c_syscall(SYS_CURSOR, visible, 0, 0, 0, 0); }
 int c_random_bytes(void *buf, size_t n) {
     for (size_t k = 0; k < n; k += 4096) {          /* (the kernel gives at most 4096 at a time) */
@@ -334,7 +369,7 @@ int c_window_open(CWindow *win, int w, int h, const char *title, int flags) {
                                                               the desktop always covers the whole screen */
         CSysInfo s;
         if (c_sysinfo(&s) == 0 && s.screen_w > 0 && s.screen_h > 0) {
-            int most_w = s.screen_w - 24, most_h = s.screen_h - 32 - 40 - 80;   /* bar, title, dock */
+            int most_w = s.screen_w - 24, most_h = s.screen_h - 32 - 40 - 74 - 28;   /* bar, title, dock and a little air */
             if (most_h < 40) most_h = s.screen_h - 32 - 40;
             if (w > most_w) w = most_w;
             if (h > most_h) h = most_h;
@@ -492,8 +527,14 @@ void c_present_changes(CWindow *win) {
 }
 
 int c_dialog_kept_event(CEvent *e);
+/* Something of the SDK moves (a switch sliding over): until then c_event comes back after one picture's
+   time, so the app draws again even when nothing happens */
+static uint64_t anim_until;
+void c_animate(int ms) { uint64_t t = c_millis() + (uint64_t)ms; if (t > anim_until) anim_until = t; }
+
 int c_event(CEvent *e, int timeout_ms) {
     int r;
+    if (anim_until && c_millis() < anim_until && (timeout_ms < 0 || timeout_ms > 16)) timeout_ms = 16;
     if (c_dialog_kept_event(e)) r = 1;          /* events that waited while an Open/Save window was open */
     else r = (int)c_syscall(SYS_EVENT, (long)e, timeout_ms, 0, 0, 0);
     if (r == 1 && e->type == EV_REDRAW) {
@@ -955,29 +996,63 @@ static CColor brighten(CColor c, int by) {
 /* Buttons and fields get a little depth: a soft line below, a light edge on
    top, a thin border -- like on the Mac. */
 int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text, int style) {
+    /* Smooth edges, a little lighter at the top, a soft shadow under it; pressed: it sinks in */
     int hover = c_ui_hover(ui, x, y, w, h), pressed = hover && ui->down && pressed_inside(ui, x, y, w, h);
-    int r = h / 2 < 8 ? h / 2 : 8;
-    CColor bg = style ? c_theme.accent : (!c_theme.dark && !transparent ? C_RGB(255, 255, 255) : c_theme.surface2);
-    CColor fg = style ? c_theme.accent_text : c_theme.text;
+    float r = h * 0.34f;
+    CColor base, top, edge, fg = style ? c_theme.accent_text : c_theme.text;
     int tw;
     text = c_tr(text);
     tw = c_text_width(text, C_FONT_BOLD);
-    if (pressed) bg = brighten(bg, c_theme.dark ? 25 : -22);
-    else if (hover) bg = brighten(bg, c_theme.dark ? 12 : -8);
-    c_round_rect(win, x, y + 1, w, h, r, C_RGBA(0, 0, 0, c_theme.dark ? 70 : 30));        /* soft line below */
-    c_round_rect(win, x, y, w, h, r, bg);
-    if (!style) c_round_outline(win, x, y, w, h, r, c_theme.dark ? C_RGBA(255, 255, 255, 22) : C_RGBA(0, 0, 0, 30));
-    if (!pressed) c_fill(win, x + r, y + 1, w - 2 * r, 1, C_RGBA(255, 255, 255, style ? 70 : (c_theme.dark ? 20 : 0)));
-    c_text(win, x + (w - tw) / 2, y + (h - c_font_height(C_FONT_BOLD)) / 2, text, C_FONT_BOLD, fg);
+    if (style) {
+        base = c_theme.accent;
+        top = c_mix(base, C_RGB(255, 255, 255), 40);
+        edge = C_RGBA(0, 0, 0, 0);
+    } else if (c_theme.dark) {
+        base = C_RGB(66, 68, 80); top = C_RGB(80, 82, 95); edge = C_RGBA(255, 255, 255, 26);
+    } else {
+        base = C_RGB(247, 248, 251); top = C_RGB(255, 255, 255); edge = C_RGBA(0, 0, 0, 34);
+    }
+    if (pressed) { base = brighten(base, c_theme.dark ? 18 : -18); top = base; }
+    else if (hover) { base = brighten(base, c_theme.dark ? 10 : -6); top = brighten(top, c_theme.dark ? 10 : -4); }
+    if (!pressed) {                                                         /* the shadow */
+        CColor sh = C_RGBA(0, 0, 0, c_theme.dark ? 90 : (style ? 46 : 26));
+        c_smooth_rect(win, x, y + 1, w, h, r, sh, sh, 0);
+    }
+    c_smooth_rect(win, x, y, w, h, r, top, base, edge & 0xFF000000u ? edge : 0);
+    c_text(win, x + (w - tw) / 2, y + (h - c_font_height(C_FONT_BOLD)) / 2 + pressed, text, C_FONT_BOLD, fg);
     return ui->clicked && hover && pressed_inside(ui, x, y, w, h);
 }
 
+/* "Back" in a toolbar: a round button with an arrow head, at x. 1 = clicked */
+int c_toolbar_back(CWindow *win, CUi *ui, int x) {
+    int s = 30, y = (C_TOOLBAR_H - s) / 2, hover = c_ui_hover(ui, x, y, s, s), pressed = hover && ui->down && pressed_inside(ui, x, y, s, s);
+    if (hover || pressed) c_smooth_rect(win, x, y, s, s, s / 2.0f, 0, c_theme.dark ? C_RGBA(255, 255, 255, pressed ? 40 : 22) : C_RGBA(0, 0, 0, pressed ? 26 : 14), 0);
+    c_chevron(win, x + 3, y + 3, 24, -1, c_theme.text);
+    return ui->clicked && hover && pressed_inside(ui, x, y, s, s);
+}
+
 int c_switch(CWindow *win, CUi *ui, int x, int y, int *value) {
+    /* The knob slides over and the colour follows (each switch is known by its value's address) */
+    static struct { int *v; int on; float from; uint64_t since; } seen[48];
     int w = 48, h = 28, click = ui->clicked && c_ui_hover(ui, x, y, w, h) && pressed_inside(ui, x, y, w, h);
-    int kx;
+    int kx, k, free_k = -1;
+    float pos, t;
+    CColor off = c_theme.dark ? C_RGB(70, 74, 86) : C_RGB(220, 222, 228);
     if (click) *value = !*value;
-    kx = *value ? x + w - h / 2 : x + h / 2;
-    c_round_rect(win, x, y, w, h, h / 2, *value ? C_RGB(52, 199, 89) : (c_theme.dark ? C_RGB(70, 74, 86) : C_RGB(220, 222, 228)));
+    for (k = 0; k < 48 && seen[k].v != value; k++) if (!seen[k].v && free_k < 0) free_k = k;
+    if (k == 48) { k = free_k >= 0 ? free_k : (int)(((uintptr_t)value >> 3) % 48); seen[k].v = value; seen[k].on = *value != 0; seen[k].since = 0; }
+    if ((*value != 0) != seen[k].on) {              /* it changed (a click, or the app): slide from where it is */
+        t = seen[k].since ? (float)(c_millis() - seen[k].since) / 180.0f : 1;
+        seen[k].from = t >= 1 ? (float)seen[k].on : seen[k].from + ((float)seen[k].on - seen[k].from) * c_ease(t);   /* where it is now */
+        seen[k].on = *value != 0;
+        seen[k].since = c_millis();
+        c_animate(200);
+    }
+    t = seen[k].since ? (float)(c_millis() - seen[k].since) / 180.0f : 1;
+    if (t >= 1) { pos = seen[k].on; seen[k].since = 0; seen[k].from = (float)seen[k].on; }
+    else pos = seen[k].from + ((float)seen[k].on - seen[k].from) * c_ease(t);
+    kx = x + h / 2 + (int)((w - h) * pos + 0.5f);
+    c_round_rect(win, x, y, w, h, h / 2, c_mix(off, C_RGB(52, 199, 89), (uint32_t)(pos * 255)));
     c_circle(win, kx, y + h / 2 + 2, h / 2 - 2, C_RGBA(0, 0, 0, 22));                     /* knob shadow */
     c_circle(win, kx, y + h / 2 + 1, h / 2 - 2, C_RGBA(0, 0, 0, 28));
     c_circle(win, kx, y + h / 2, h / 2 - 2, C_RGB(255, 255, 255));
@@ -1118,6 +1193,7 @@ int c_password_field(CWindow *win, CUi *ui, int id, int x, int y, int w, char *t
 #include <sys/stat.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <errno.h>
 
 void c_draw_folder_icon(CWindow *win, int x, int y, int s) {
     CColor back = C_RGB(76, 156, 230), front = C_RGB(110, 182, 245);
@@ -1277,13 +1353,77 @@ int c_remove_all(const char *path) {
 }
 
 /* move a file or folder into another folder (drag and drop) */
-int c_move_into(const char *path, const char *folder) {
-    const char *name = strrchr(path, '/');
+int c_copy_tree(const char *from, const char *to) {
+    struct stat st;
+    if (stat(from, &st) < 0) return -1;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d;
+        struct dirent *e;
+        int r = 0;
+        if (mkdir(to, 0755) < 0 || !(d = opendir(from))) return -1;
+        while ((e = readdir(d))) {
+            char a[600], b[600];
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            snprintf(a, sizeof(a), "%s/%s", from, e->d_name);
+            snprintf(b, sizeof(b), "%s/%s", to, e->d_name);
+            if (c_copy_tree(a, b) < 0) r = -1;
+        }
+        closedir(d);
+        return r;
+    }
+    {
+        static char buf[65536];
+        int q = open(from, O_RDONLY), z;
+        ssize_t n;
+        if (q < 0) return -1;
+        if ((z = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) { close(q); return -1; }
+        while ((n = read(q, buf, sizeof(buf))) > 0)
+            if (write(z, buf, (size_t)n) != n) { n = -1; break; }
+        close(q);
+        close(z);
+        return n < 0 ? -1 : 0;
+    }
+}
+
+static int wallpaper_put(const char *picture, int move);
+
+/* --- Into (or out of) a system folder: the sudo password first -------------------------
+   c_move_into and c_copy_into try; when the system says no for a system folder, they keep the
+   job and return -C_EPERM without a word. The app draws c_file_job_ask every frame: the
+   password card (c_ask_sudo), and with the right password the job is done. */
+static struct { int copy, shown; char folder[300]; char *paths; size_t n; } job;   /* paths: one per line */
+static int refused(const char *path, const char *folder) {
+    return (errno == EPERM || errno == EACCES) && (c_is_system_path(folder) || c_is_system_path(path)) && c_sudo(0, 0) != 0;
+}
+static int job_keep(int copy, const char *path, const char *folder) {
+    size_t l = strlen(path);
+    char *p;
+    if (job.paths && (job.copy != copy || strcmp(job.folder, folder))) { free(job.paths); job.paths = 0; job.n = 0; }   /* a new one */
+    if (!(p = realloc(job.paths, job.n + l + 2))) return -C_ENOMEM;
+    job.paths = p;
+    memcpy(p + job.n, path, l);
+    p[job.n + l] = '\n';
+    p[job.n + l + 1] = 0;
+    job.n += l + 1;
+    job.copy = copy;
+    job.shown = 0;
+    snprintf(job.folder, sizeof(job.folder), "%s", folder);
+    return -C_EPERM;
+}
+
+static int is_wallpapers(const char *folder) {
+    size_t n = strlen("/system/wallpapers");
+    return !strncasecmp(folder, "/system/wallpapers", n) && (!folder[n] || !strcmp(folder + n, "/"));
+}
+static int in_wallpapers(const char *path) { return !strncasecmp(path, "/system/wallpapers/", 19); }   /* (one of them already) */
+
+static int move_one(const char *path, const char *folder) {
+    const char *name = c_path_name(path);
     size_t n = strlen(path);
     char to[600];
     struct stat st;
-    name = name ? name + 1 : path;
     if (!*name) return -C_EINVAL;
+    if (is_wallpapers(folder)) return in_wallpapers(path) ? 0 : wallpaper_put(path, 1);
     if (!strncmp(folder, path, n) && (folder[n] == '/' || !folder[n])) {      /* into itself */
         c_notify("A folder cannot go into itself");
         return -C_EINVAL;
@@ -1291,8 +1431,84 @@ int c_move_into(const char *path, const char *folder) {
     snprintf(to, sizeof(to), "%s/%s", strcmp(folder, "/") ? folder : "", name);
     if (!strcmp(to, path)) return 0;                                         /* it is there already */
     if (stat(to, &st) == 0) { c_notify("There is one with this name there already"); return -C_EEXIST; }
-    if (rename(path, to) < 0) { c_notify("Could not move it there"); return -1; }
+    if (rename(path, to) < 0) {
+        if (refused(path, folder)) return job_keep(0, path, folder);
+        c_notify("Could not move it there");
+        return -1;
+    }
     return 1;
+}
+
+static int copy_one(const char *path, const char *folder, char *made, int max) {
+    const char *name = c_path_name(path);
+    size_t n = strlen(path);
+    char to[600];
+    if (!*name || path[0] != '/') return -C_EINVAL;
+    if (is_wallpapers(folder)) return in_wallpapers(path) ? 0 : wallpaper_put(path, 0);
+    if (!strncmp(folder, path, n) && (folder[n] == '/' || !folder[n])) {      /* into itself */
+        c_notify("A folder cannot go into itself");
+        return -C_EINVAL;
+    }
+    snprintf(to, sizeof(to), "%s/%s", strcmp(folder, "/") ? folder : "", name);
+    c_name_free(to, sizeof(to));                                             /* the same folder: "a 2.txt" */
+    if (c_copy_tree(path, to) < 0) {
+        int why = errno;
+        c_remove_all(to);                                                    /* no half copy */
+        errno = why;
+        if (refused(path, folder)) return job_keep(1, path, folder);
+        c_notify(why == EPERM || why == EACCES ? "Not allowed to copy it there" : why == ENOSPC ? "No room left for the copy" : "Could not copy it");
+        return -1;
+    }
+    if (made) snprintf(made, (size_t)max, "%s", to);
+    return 1;
+}
+
+int c_move_into(const char *path, const char *folder) { return move_one(path, folder); }
+int c_copy_into(const char *path, const char *folder, char *made, int max) { return copy_one(path, folder, made, max); }
+
+int c_file_job_waiting(void) { return job.paths != 0; }
+
+int c_file_job_ask(CWindow *win, CUi *ui) {
+    char t[160];
+    int a;
+    if (!job.paths) return 0;
+    if (!job.shown) { job.shown = 1; c_window_action(win->id, WA_ACTIVATE); }   /* (dropped from another window: the keys come here) */
+    snprintf(t, sizeof(t), c_tr(job.copy ? "Copy into \xE2\x80\x9C%s\xE2\x80\x9D?" : "Move into \xE2\x80\x9C%s\xE2\x80\x9D?"), c_path_name(job.folder));
+    a = c_ask_sudo(win, ui, t, "This is a folder of the system: it needs the sudo password.");
+    if (a == 1) {
+        char *paths = job.paths, *line, *next;
+        job.paths = 0;
+        job.n = 0;
+        for (line = paths; line && *line; line = next) {
+            next = strchr(line, '\n');
+            if (next) *next++ = 0;
+            if (job.copy) copy_one(line, job.folder, 0, 0);
+            else move_one(line, job.folder);
+        }
+        if (job.paths) { free(job.paths); job.paths = 0; job.n = 0; c_notify("Not allowed, even with the password"); }   /* (said no again) */
+        free(paths);
+        return 1;
+    }
+    if (a == 3) { free(job.paths); job.paths = 0; job.n = 0; return 3; }
+    return 0;
+}
+
+int c_copy_files(const char *paths) { return c_copy_text(paths, strlen(paths)); }
+
+int c_paste_files(const char *folder) {
+    char *t = c_paste_text(0), *line, *next;
+    int done = 0, files = 0;
+    struct stat st;
+    for (line = t; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        if (line[0] != '/' || stat(line, &st) < 0) continue;               /* (the clipboard may hold any text) */
+        files++;
+        if (c_copy_into(line, folder, 0, 0) > 0) done++;
+    }
+    if (!files) c_notify("Nothing to paste -- copy a file first");
+    free(t);
+    return done;
 }
 
 const char *c_path_name(const char *path) {
@@ -1424,6 +1640,159 @@ int c_load_wallpaper(uint32_t *out, int w, int h) {
     return 1;
 }
 
+/* --- Pictures put into /system/wallpapers ---------------------------------------
+   The system's wallpapers lie there packed: <number>-<name>.qoi (what is unpacked as the wallpaper)
+   and <number>-<name>.png (the small picture Settings shows). A picture that is moved or copied there
+   is packed the same way, here in the program -- with the sudo password like everything there. */
+static unsigned char *qoi_pack(const uint32_t *px, int w, int h, size_t *n) {
+    unsigned char *o = malloc(14 + (size_t)w * h * 4 + 8), idx[64][4];   /* idx[..][3]: 1 = set (unset ones are see-through black) */
+    uint32_t prev = 0xFF000000u;
+    size_t k = 0, run = 0, all = (size_t)w * h;
+    if (!o) return 0;
+    memset(idx, 0, sizeof(idx));
+    memcpy(o, "qoif", 4);
+    o[4] = (unsigned char)(w >> 24); o[5] = (unsigned char)(w >> 16); o[6] = (unsigned char)(w >> 8); o[7] = (unsigned char)w;
+    o[8] = (unsigned char)(h >> 24); o[9] = (unsigned char)(h >> 16); o[10] = (unsigned char)(h >> 8); o[11] = (unsigned char)h;
+    o[12] = 3; o[13] = 0;
+    k = 14;
+    for (size_t i = 0; i < all; i++) {
+        uint32_t c = px[i] | 0xFF000000u;
+        unsigned char r = (unsigned char)(c >> 16), g = (unsigned char)(c >> 8), b = (unsigned char)c;
+        if (c == prev) {
+            if (++run == 62 || i == all - 1) { o[k++] = (unsigned char)(0xC0 | (run - 1)); run = 0; }
+            continue;
+        }
+        if (run) { o[k++] = (unsigned char)(0xC0 | (run - 1)); run = 0; }
+        {
+            int at = (r * 3 + g * 5 + b * 7 + 255 * 11) & 63;
+            int dr = r - (unsigned char)(prev >> 16), dg = g - (unsigned char)(prev >> 8), db = b - (unsigned char)prev;
+            signed char vr = (signed char)dr, vg = (signed char)dg, vb = (signed char)db;
+            if (idx[at][3] && idx[at][0] == r && idx[at][1] == g && idx[at][2] == b) o[k++] = (unsigned char)at;
+            else if (vr >= -2 && vr <= 1 && vg >= -2 && vg <= 1 && vb >= -2 && vb <= 1)
+                o[k++] = (unsigned char)(0x40 | (vr + 2) << 4 | (vg + 2) << 2 | (vb + 2));
+            else if (vg >= -32 && vg <= 31 && vr - vg >= -8 && vr - vg <= 7 && vb - vg >= -8 && vb - vg <= 7) {
+                o[k++] = (unsigned char)(0x80 | (vg + 32));
+                o[k++] = (unsigned char)((vr - vg + 8) << 4 | (vb - vg + 8));
+            } else { o[k++] = 0xFE; o[k++] = r; o[k++] = g; o[k++] = b; }
+            idx[at][0] = r; idx[at][1] = g; idx[at][2] = b; idx[at][3] = 1;
+        }
+        prev = c;
+    }
+    memcpy(o + k, "\0\0\0\0\0\0\0\1", 8);
+    *n = k + 8;
+    return o;
+}
+static void be32_put(unsigned char *p, uint32_t v) { p[0] = (unsigned char)(v >> 24); p[1] = (unsigned char)(v >> 16); p[2] = (unsigned char)(v >> 8); p[3] = (unsigned char)v; }
+/* a PNG without compression (the deflate blocks only store): small pictures only */
+static unsigned char *png_pack(const uint32_t *px, int w, int h, size_t *n) {
+    size_t raw = (size_t)(w * 3 + 1) * h, blocks = (raw + 65534) / 65535, z = 2 + raw + blocks * 5 + 4, all = 8 + 25 + 12 + z + 12;
+    unsigned char *o = malloc(all), *d, *zp;
+    uint32_t a = 1, b = 0;
+    size_t at = 0;
+    if (!o) return 0;
+    memcpy(o, "\x89PNG\r\n\x1a\n", 8);
+    be32_put(o + 8, 13); memcpy(o + 12, "IHDR", 4);
+    be32_put(o + 16, (uint32_t)w); be32_put(o + 20, (uint32_t)h);
+    o[24] = 8; o[25] = 2; o[26] = o[27] = o[28] = 0;
+    be32_put(o + 29, c_crc32(o + 12, 17));
+    be32_put(o + 33, (uint32_t)z); memcpy(o + 37, "IDAT", 4);
+    zp = d = o + 41;
+    *d++ = 0x78; *d++ = 0x01;
+    for (int y = 0; y < h; y++)
+        for (int x = -1; x < w; x++)
+            for (int c = 0; c < (x < 0 ? 1 : 3); c++) {
+                unsigned char v = x < 0 ? 0 : (unsigned char)(px[(size_t)y * w + x] >> (16 - 8 * c));
+                if (at % 65535 == 0) {
+                    size_t left = raw - at, len = left < 65535 ? left : 65535;
+                    *d++ = left <= 65535;
+                    *d++ = (unsigned char)len; *d++ = (unsigned char)(len >> 8);
+                    *d++ = (unsigned char)~len; *d++ = (unsigned char)(~len >> 8);
+                }
+                *d++ = v;
+                at++;
+                a = (a + v) % 65521; b = (b + a) % 65521;
+            }
+    be32_put(d, b << 16 | a); d += 4;
+    be32_put(d, c_crc32(zp - 4, (size_t)(d - zp) + 4)); d += 4;
+    be32_put(d, 0); memcpy(d + 4, "IEND", 4); be32_put(d + 8, c_crc32(d + 4, 4)); d += 12;
+    *n = (size_t)(d - o);
+    return o;
+}
+/* px (w x h) made smaller so it is at most mw x mh, the shape kept (each pixel: the average it covers) */
+static uint32_t *shrink(const uint32_t *px, int w, int h, int mw, int mh, int *ow, int *oh) {
+    int nw = w, nh = h;
+    uint32_t *o;
+    if ((long)w * mh > (long)h * mw) { if (w > mw) { nw = mw; nh = (int)((long)h * mw / w); } }
+    else if (h > mh) { nh = mh; nw = (int)((long)w * mh / h); }
+    if (nw < 1) nw = 1;
+    if (nh < 1) nh = 1;
+    if (!(o = malloc((size_t)nw * nh * 4))) return 0;
+    c_downscale(px, w, h, w, o, nw, nh);
+    *ow = nw; *oh = nh;
+    return o;
+}
+int c_is_picture(const char *path) {
+    static char last[512];                  /* (menus ask with every picture they draw) */
+    static int was;
+    struct stat st;
+    static long long last_size;
+    int w, h;
+    uint32_t *px;
+    if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) return 0;
+    if (!strcmp(last, path) && last_size == (long long)st.st_size) return was;
+    px = c_image_load(path, &w, &h);
+    free(px);
+    snprintf(last, sizeof(last), "%s", path);
+    last_size = (long long)st.st_size;
+    return was = px != 0;
+}
+static int wallpaper_put(const char *picture, int move) {
+    int w, h, bw, bh, sw, sh, nr = 4, k = 0, ok = 0;
+    uint32_t *px, *big = 0, *small = 0;
+    unsigned char *q = 0, *p = 0;
+    size_t qn = 0, pn = 0;
+    char name[40], path[96];
+    DIR *d;
+    struct dirent *e;
+    FILE *f;
+    if (!(px = c_image_load(picture, &w, &h))) { c_notify("Only pictures can go into the wallpapers"); return -C_EINVAL; }
+    if ((d = opendir("/system/wallpapers"))) {                  /* the next number */
+        while ((e = readdir(d))) { int v = atoi(e->d_name); if (v > nr) nr = v; }
+        closedir(d);
+    }
+    nr++;
+    for (const char *c = c_path_name(picture); *c && *c != '.' && k < (int)sizeof(name) - 1; c++)   /* letters, digits, - */
+        if (isalnum((unsigned char)*c)) name[k++] = *c;
+        else if (k && name[k - 1] != '-') name[k++] = '-';
+    while (k && name[k - 1] == '-') k--;
+    name[k] = 0;
+    if (!k) snprintf(name, sizeof(name), "picture");
+    snprintf(path, sizeof(path), "/system/wallpapers/%d-%s.qoi", nr, name);
+    if (!(f = fopen(path, "w"))) {                              /* allowed? (before the work of packing) */
+        free(px);
+        if (refused(picture, "/system/wallpapers")) return job_keep(!move, picture, "/system/wallpapers");
+        c_notify("Could not put it into the wallpapers");
+        return -1;
+    }
+    if ((big = shrink(px, w, h, 3840, 2400, &bw, &bh)) && (small = shrink(px, w, h, 320, 200, &sw, &sh)) &&
+        (q = qoi_pack(big, bw, bh, &qn)) && (p = png_pack(small, sw, sh, &pn))) {
+        ok = fwrite(q, 1, qn, f) == qn;
+        if (fclose(f) != 0) ok = 0;
+        f = 0;
+        snprintf(path, sizeof(path), "/system/wallpapers/%d-%s.png", nr, name);
+        if (ok && (f = fopen(path, "w"))) { ok = fwrite(p, 1, pn, f) == pn; if (fclose(f) != 0) ok = 0; f = 0; }
+        else ok = 0;
+    }
+    if (f) fclose(f);
+    if (!ok) { snprintf(path, sizeof(path), "/system/wallpapers/%d-%s.qoi", nr, name); unlink(path); }
+    free(px); free(big); free(small); free(q); free(p);
+    if (!ok) { c_notify("Could not put it into the wallpapers"); return -1; }
+    if (move) unlink(picture);
+    c_setting_set(SET_WALLPAPER, nr);
+    c_notify("It is one of the wallpapers now, and the wallpaper (Settings > Appearance)");
+    return 1;
+}
+
 /* --- Layout: the same building blocks in every app ------------------------ */
 CColor c_sidebar_color(void) {
     if (c_theme.glass && transparent) return c_theme.dark ? C_RGBA(0, 0, 0, 40) : C_RGBA(255, 255, 255, 70);
@@ -1491,16 +1860,24 @@ void c_draw_battery(CWindow *win, int x, int y, int w, int h, const CBattery *b,
 }
 
 int c_sidebar(CWindow *win, CUi *ui, const char *heading, const CSidebarItem *items, int count, int selected) {
-    int clicked = -1, y = 16;
+    static CWindow *scroll_win;                         /* the sidebar scrolls when it is taller than the window */
+    static int scroll;
+    int clicked = -1, y, grouped = 0, step, total = 16 + (heading ? 32 : 0) + 16;
+    for (int i = 0; i < count; i++) grouped |= !items[i].symbol && !items[i].color;
+    step = grouped ? 32 : 36;
+    for (int i = 0; i < count; i++) total += !items[i].symbol && !items[i].color ? (i ? 34 : 24) : step;
+    if (scroll_win != win) scroll_win = win, scroll = 0;
+    if (ui->wheel && ui->mx >= 0 && ui->mx < C_SIDEBAR_W) { scroll -= ui->wheel * 40; ui->wheel = 0; }
+    if (scroll > total - win->h) scroll = total - win->h;
+    if (scroll < 0) scroll = 0;
+    y = 16 - scroll;
     c_fill(win, 0, 0, C_SIDEBAR_W, win->h, c_sidebar_color());
     c_fill(win, C_SIDEBAR_W - 1, 0, 1, win->h, c_theme.line);
+    c_clip(win, 0, 0, C_SIDEBAR_W - 1, win->h);
     if (heading) {
         c_text(win, 20, y, c_tr(heading), C_FONT_BOLD, c_theme.text_dim);
         y += 32;
     }
-    int grouped = 0, step;
-    for (int i = 0; i < count; i++) grouped |= !items[i].symbol && !items[i].color;
-    step = grouped ? 32 : 36;
     for (int i = 0; i < count; i++, y += step) {
         int hover, active = i == selected;
         if (!items[i].symbol && !items[i].color) {      /* a heading: dim, like a group's in the content */
@@ -1512,11 +1889,13 @@ int c_sidebar(CWindow *win, CUi *ui, const char *heading, const CSidebarItem *it
         hover = c_ui_hover(ui, 8, y, C_SIDEBAR_W - 16, 30);
         if (active) c_round_rect(win, 8, y, C_SIDEBAR_W - 16, 32, 8, (c_theme.accent & 0xFFFFFF) | 0x40000000u);
         else if (hover) c_round_rect(win, 8, y, C_SIDEBAR_W - 16, 32, 8, c_theme.surface);
-        if (items[i].symbol) c_draw_symbol(win, 16, y + 5, 22, items[i].symbol, items[i].color);
+        if (items[i].symbol && grouped) c_draw_icon(win, 15, y + 4, 24, items[i].symbol, C_ICON_TILE, items[i].color);   /* Settings: a coloured tile each */
+        else if (items[i].symbol) c_draw_symbol(win, 16, y + 5, 22, items[i].symbol, items[i].color);
         c_text(win, items[i].symbol ? 48 : 20, y + (32 - c_font_height(C_FONT_NORMAL)) / 2, c_tr(items[i].label),
                active ? C_FONT_BOLD : C_FONT_NORMAL, c_theme.text);
         if (hover && ui->clicked && pressed_inside(ui, 8, y, C_SIDEBAR_W - 16, 32)) clicked = i;
     }
+    c_clip(win, 0, 0, 0, 0);
     return clicked;
 }
 

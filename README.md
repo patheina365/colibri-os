@@ -72,10 +72,10 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 
 | Package | Version | What it is | Size |
 |---|---|---|---|
-| [Java](../../tree/package/java) | 21.0.13-2 | Java 21 for programs written in Java | 159.0 MB |
-| [Linux Base](../../tree/package/linux) | 2.1 | What Linux programs need to start: glibc 2.41 from Debian, the C library almost every Linux program is built for (Java, Python, graphics drivers ...), and what they need for windows: Wayland's library and the keyboard descriptions (xkb) | 7.4 MB |
-| [Python](../../tree/package/python) | 3.13.18-3 | Python 3.13 for scripts and programs written in Python: python3 and python in the Terminal, pip for packages (python3 -m pip install --user NAME) | 47.3 MB |
-| [X11](../../tree/package/x11) | 24.1.6-1 | For programs that only speak X11 (older games, Java Swing, many tools): Xwayland, the real X server of the X.Org project, runs on Colibri's Wayland and starts by itself when an X11 program opens a window | 24.8 MB |
+| [Java](../../tree/package/java) | 21.0.13-3 | Java 21 for programs written in Java | 159.0 MB |
+| [Linux Base](../../tree/package/linux) | 2.2 | What Linux programs need to start: glibc 2.41 from Debian, the C library almost every Linux program is built for (Java, Python, graphics drivers ...), and what they need for windows: Wayland's library and the keyboard descriptions (xkb) | 7.4 MB |
+| [Python](../../tree/package/python) | 3.13.18-4 | Python 3.13 for scripts and programs written in Python: python3 and python in the Terminal, pip for packages (python3 -m pip install --user NAME) | 47.3 MB |
+| [X11](../../tree/package/x11) | 24.1.6-2 | For programs that only speak X11 (older games, Java Swing, many tools): Xwayland, the real X server of the X.Org project, runs on Colibri's Wayland and starts by itself when an X11 program opens a window | 24.8 MB |
 
 ### Tests
 

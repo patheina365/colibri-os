@@ -185,31 +185,13 @@ static u64 module_time_ns(void) {
     }
     return time_ms() * 1000000ull;
 }
-/* A file from the stick: from memory, or one of those the start left out because few
-   PCs need them (boot.c: StickFile.later) -- read now and then kept */
+/* A file from the stick: from memory, or one of those the start left on the stick (Nvidia's driver
+   and firmware, boot.c) -- read now by the same way every lazy file takes (files.c, node_ready) */
 static const void *module_file(const char *path, u64 *size) {
-    static struct { const StickFile *file; u8 *data; u64 size; } kept[8];
     Node *n = node_find(path);
-    if (n && !n->is_dir) {
-        if (size) *size = n->size;
-        return n->data;
-    }
-    for (int i = 0; i < start_info->file_count; i++) {
-        const StickFile *s = &start_info->files[i];
-        if (!s->later || strcmp(s->path, path)) continue;
-        for (int k = 0; k < 8; k++) {
-            if (kept[k].file && kept[k].file != s) continue;
-            if (!kept[k].file) {
-                u64 t0 = time_ms();
-                if (!(kept[k].data = fat_read_file(path, &kept[k].size))) { klog("%s could not be read", path); return 0; }
-                kept[k].file = s;
-                klog("%s read (%lu KB, %lu ms)", path, kept[k].size >> 10, time_ms() - t0);
-            }
-            if (size) *size = kept[k].size;
-            return kept[k].data;
-        }
-    }
-    return 0;
+    if (!n || n->is_dir || !node_ready(n)) return 0;
+    if (size) *size = n->size;
+    return n->data;
 }
 
 /* What every bridge offers its module (drivers/nvidia, wifi, acpi), in the module's calling

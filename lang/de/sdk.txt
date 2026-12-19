@@ -255,6 +255,28 @@ There is one with this name there already
 = Dort gibt es schon etwas mit diesem Namen
 Could not move it there
 = Konnte es nicht dorthin bewegen
+Not allowed to copy it there
+= Dorthin darf es nicht kopiert werden
+No room left for the copy
+= Kein Platz mehr für die Kopie
+Could not copy it
+= Konnte es nicht kopieren
+Nothing to paste -- copy a file first
+= Nichts zum Einfügen – kopiere zuerst eine Datei
+Only pictures can go into the wallpapers
+= In die Hintergrundbilder kommen nur Bilder
+Could not put it into the wallpapers
+= Konnte es nicht zu den Hintergrundbildern legen
+It is one of the wallpapers now, and the wallpaper (Settings > Appearance)
+= Es ist jetzt eines der Hintergrundbilder – und der Hintergrund (Einstellungen > Darstellung)
+Copy into “%s”?
+= In „%s“ kopieren?
+Move into “%s”?
+= Nach „%s“ bewegen?
+This is a folder of the system: it needs the sudo password.
+= Das ist ein Ordner des Systems: Dafür braucht es das sudo-Passwort.
+Not allowed, even with the password
+= Auch mit dem Passwort nicht erlaubt
 
 # --- The battery (c_battery_text) -----------------------------------------------------------
 %s left
@@ -661,3 +683,11 @@ Argentina
 = Argentinien
 Iceland
 = Island
+
+# The wallpapers' names (sdk/lib/wallpapers.c)
+Night
+= Nacht
+Morning
+= Morgen
+Waves
+= Wellen

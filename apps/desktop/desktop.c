@@ -402,6 +402,21 @@ static void open_item(int i) {
     if (c_open_path(p) < 0) c_notify(items[i].shortcut ? "This app is not on the PC any more" : "There is no app for this kind of file yet");
 }
 
+/* Copy, paste, duplicate: the shared copying in the SDK (c_copy_files ...), as in Files */
+static void copy_item(int i) {
+    char p[300];
+    snprintf(p, sizeof(p), DESKTOP_DIR "/%s", items[i].name);
+    c_copy_files(p);
+}
+static void duplicate_item(int i) {
+    char p[300], made[600];
+    snprintf(p, sizeof(p), DESKTOP_DIR "/%s", items[i].name);
+    if (c_copy_into(p, DESKTOP_DIR, made, sizeof(made)) <= 0) return;
+    scan();                                                 /* (it gets the next free place) */
+    selected = find_item(c_path_name(made));
+}
+static void paste_items(void) { if (c_paste_files(DESKTOP_DIR) > 0) scan(); }
+
 static int draw_menu(void) {                         /* 1 = something was chosen */
     int k;
     if (!menu.open) return 0;
@@ -411,20 +426,26 @@ static int draw_menu(void) {                         /* 1 = something was chosen
         char p[300], app[64];
         snprintf(p, sizeof(p), DESKTOP_DIR "/%s", items[menu_on].name);
         int file = stat(p, &st) == 0 && S_ISREG(st.st_mode) && !c_is_app_file(p) && !c_shortcut_app(p, app, sizeof(app));
-        const char *it[] = {"Open", file ? "Open With ..." : "!Open With ...", "Rename", "-", "Delete"};
-        switch ((k = c_menu(&win, &ui, &menu, it, 5))) {
+        int pic = file && c_is_picture(p);
+        const char *it[] = {"Open", file ? "Open With ..." : "!Open With ...", "Rename", "-", "Copy", "Duplicate",
+                            pic ? "Set as Wallpaper" : "!Set as Wallpaper", "-", "Delete"};
+        switch ((k = c_menu(&win, &ui, &menu, it, 9))) {
         case 0: open_item(menu_on); break;
         case 1: snprintf(with, sizeof(with), "%s", p); break;
         case 2: rename_start(menu_on); break;
-        case 4: deleting = menu_on; break;
+        case 4: copy_item(menu_on); break;
+        case 5: duplicate_item(menu_on); break;
+        case 6: c_copy_into(p, "/system/wallpapers", 0, 0); break;   /* (with the password) */
+        case 8: deleting = menu_on; break;
         }
     } else {
-        const char *it[] = {"New Folder", "New Text File", "-", "Open Desktop in Files", "Change Wallpaper ..."};
-        switch ((k = c_menu(&win, &ui, &menu, it, 5))) {
+        const char *it[] = {"New Folder", "New Text File", "Paste", "-", "Open Desktop in Files", "Change Wallpaper ..."};
+        switch ((k = c_menu(&win, &ui, &menu, it, 6))) {
         case 0: create(1); break;
         case 1: create(0); break;
-        case 3: c_spawn_app("files", DESKTOP_DIR); break;
-        case 4: c_spawn_app("settings", "appearance"); break;
+        case 2: paste_items(); break;
+        case 4: c_spawn_app("files", DESKTOP_DIR); break;
+        case 5: c_spawn_app("settings", "appearance"); break;
         }
     }
     return k >= 0;
@@ -471,7 +492,8 @@ static void draw(void) {
     }
     if (deleting >= 0 && draw_delete()) { c_ui_end(&ui); draw(); return; }   /* answered: the picture without it */
     if (with[0] && c_ask_open_with(&win, &ui, with)) { with[0] = 0; c_ui_end(&ui); draw(); return; }
-    if (draw_menu()) { c_ui_end(&ui); draw(); }             /* chosen: the picture with its result */
+    if (draw_menu()) { c_ui_end(&ui); draw(); return; }     /* chosen: the picture with its result */
+    if (c_file_job_waiting() && c_file_job_ask(&win, &ui)) { scan(); c_ui_end(&ui); draw(); }   /* into a system folder: the password */
 }
 
 int main(void) {
@@ -492,9 +514,9 @@ int main(void) {
         uint64_t now = c_millis();
         int timeout = now < next_scan ? (int)(next_scan - now) : 1;
         int changed = 0;
-        if (renaming >= 0 && timeout > 530) timeout = 530;  /* the cursor blinks */
+        if ((renaming >= 0 || c_file_job_waiting()) && timeout > 530) timeout = 530;  /* the cursor blinks */
         if (c_event(&e, timeout)) {
-            int modal = menu.open || deleting >= 0 || renaming >= 0 || with[0];
+            int modal = menu.open || deleting >= 0 || renaming >= 0 || with[0] || c_file_job_waiting();
             if (e.type == EV_CLOSE) return 0;
             if (e.type == EV_KEY && renaming >= 0 && rename_fresh && e.key != K_ENTER && e.key != K_ESC) {
                 rename_fresh = 0;                           /* typing replaces the old name (like on the Mac) */
@@ -546,7 +568,10 @@ int main(void) {
                 c_menu_open(&menu, &ui);
                 changed = 1;
             } else if (e.type == EV_KEY && !modal) {
-                if (e.key == K_ENTER && selected >= 0) open_item(selected);
+                if ((e.mods & MOD_CTRL) && (e.key == 'c' || e.key == 'C') && selected >= 0) copy_item(selected);
+                else if ((e.mods & MOD_CTRL) && (e.key == 'd' || e.key == 'D') && selected >= 0) duplicate_item(selected);
+                else if ((e.mods & MOD_CTRL) && (e.key == 'v' || e.key == 'V')) paste_items();
+                else if (e.key == K_ENTER && selected >= 0) open_item(selected);
                 else if (e.key == K_F2 && selected >= 0) rename_start(selected);
                 else if ((e.key == K_DELETE || e.key == K_BACKSPACE) && selected >= 0) deleting = selected;
                 ui.key = 0;
@@ -555,7 +580,7 @@ int main(void) {
                 if (c_setting(SET_WALLPAPER) != wallpaper_nr) wallpaper_load();   /* a new one chosen */
                 changed = 1;
             }
-            if (modal || menu.open || deleting >= 0 || renaming >= 0 || with[0]) changed = 1;
+            if (modal || menu.open || deleting >= 0 || renaming >= 0 || with[0] || c_file_job_waiting()) changed = 1;
         } else {
             if (renaming >= 0) changed = 1;                 /* (the cursor) */
             if (c_millis() >= next_scan && drag.state != 2 && renaming < 0) {   /* see changes from other apps */

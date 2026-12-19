@@ -32,6 +32,9 @@
 #define PTE_WRITE   2ull
 #define PTE_USER    4ull
 #define PTE_OWNED   0x200ull            /* page belongs to the program (free it at the end) */
+#define PTE_COW     0x400ull            /* ... shared with a fork: read-only until a write copies it (vm.c) */
+#define PTE_ZIP     0x800ull            /* not there: packed while memory was short; the address bits hold its number (zip.c) */
+#define PTE_ACCESSED 0x20ull            /* the processor sets it at every use (memory_squeeze looks for pages without) */
 #define PTE_NX      (1ull << 63)
 #define PTE_PWT     0x08ull             /* memory type: with the PAT of memory.c, PWT alone = write-combining */
 #define PTE_PCD     0x10ull             /* PWT + PCD = uncached (device registers) */
@@ -76,6 +79,8 @@ typedef struct Process {
     int borrowed;                       /* uses the memory of this program (its parent, vfork) until execve or
                                            its end; 0 = its own memory */
     int linux;                          /* a Linux program (it came with a loader, ld-linux) */
+    u64 mem_wait;                       /* waited for memory then (ms, 0 = never): the force-quit window shows it */
+    u64 squeeze_at;                     /* memory_squeeze goes on here next time (vm.c: its clock hand) */
 } Process;
 
 /* One worker of a program (or of the kernel) */
@@ -160,7 +165,7 @@ u64 user_map(u64 *pml4, u64 virt, u64 pages, int executable) {
         u64 *e = pt_entry(pml4, virt + i * PAGE_SIZE, 1), s;
         if (!e) return 0;
         if (*e & PTE_PRESENT) continue;
-        s = page_alloc();
+        s = page_alloc_user();
         if (!s) return 0;
         memset((void *)s, 0, PAGE_SIZE);
         *e = s | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_OWNED | (executable ? 0 : PTE_NX);
@@ -184,13 +189,33 @@ void user_unmap(u64 *pml4, u64 virt, u64 pages) {
     for (i = 0; i < pages; i++) {
         u64 *e = pt_entry(pml4, virt + i * PAGE_SIZE, 0);
         if (!e || !(*e & PTE_PRESENT)) continue;
-        if (*e & PTE_OWNED) pages_free(*e & 0x000FFFFFFFFFF000ull, 1);
+        if (*e & PTE_OWNED) page_release(*e & 0x000FFFFFFFFFF000ull);
         *e = 0;
     }
     smp_tlb_flush(pml4, virt, pages * PAGE_SIZE);      /* here and on every core that runs this program */
 }
 
 /* Release the whole program memory (PML4 entries 128..255) */
+int running_program(void) { return current && !current->kernel; }
+
+/* The programs for the force-quit window: those a person started (not the kernel's, not the
+   system's own in /system/core). -> how many */
+int process_memory_list(int *pid, char (*name)[32], u64 *bytes, int *waiting, int max) {
+    int n = 0;
+    for (int i = 0; i < MAX_PROCS && n < max; i++) {
+        Process *p = &procs[i];
+        if (p->state == PS_FREE || p->state == PS_DEAD || p->kernel || !p->vm || p->borrowed) continue;
+        if (path_starts(p->path, "/system/core")) continue;
+        pid[n] = p->pid;
+        memcpy(name[n], p->name, 32);
+        name[n][31] = 0;
+        bytes[n] = (p->pages + vm_pages(p->vm)) * PAGE_SIZE;
+        waiting[n] = p->mem_wait && ticks - p->mem_wait < 1500;
+        n++;
+    }
+    return n;
+}
+
 static void free_address_space(u64 *pml4) {
     int a, b, c, d;
     for (a = 128; a < 256; a++) {
@@ -207,7 +232,8 @@ static void free_address_space(u64 *pml4) {
                 pt = (u64 *)(pd[c] & 0x000FFFFFFFFFF000ull);
                 for (d = 0; d < 512; d++)
                     if ((pt[d] & PTE_PRESENT) && (pt[d] & PTE_OWNED))
-                        pages_free(pt[d] & 0x000FFFFFFFFFF000ull, 1);
+                        page_release(pt[d] & 0x000FFFFFFFFFF000ull);   /* (a page shared with a fork: the other keeps it) */
+                    else if (!(pt[d] & PTE_PRESENT) && (pt[d] & PTE_ZIP)) zip_forget((pt[d] & PTE_ADDR) >> 12);
                 pages_free((u64)pt, 1);
             }
             pages_free((u64)pd, 1);
@@ -968,7 +994,8 @@ void process_kill(int pid, const char *reason) {
         char t[160];
         format(t, sizeof(t), "“%s” was closed: %s", p->name, reason);
         klog("%s (user %s)", t, users_name(p->user));
-        if (!strcmp(reason, "it was deleted") || !strcmp(reason, "ended in the emergency console"))      /* (says it plainly already) */
+        if (!strcmp(reason, "it was deleted") || !strcmp(reason, "ended in the emergency console") ||    /* (says it plainly already) */
+            !strcmp(reason, "you ended it") || !strcmp(reason, "the memory was full"))
             format(t, sizeof(t), tr("“%s” was closed: %s"), p->name, tr(reason));
         else format(t, sizeof(t), tr("“%s” ran into a problem and was closed. Everything else keeps running."), p->name);
         if (!p->confined) toast(t);                         /* (its starter sees the pipes end and says it better) */
@@ -1089,7 +1116,21 @@ int user_fault(Frame *f) {
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
     if (current->kernel) return 0;
     if ((f->cs & 3) != 3 && !(f->vector == 14 && cr2 >= U_PROGRAM && cr2 < U_END)) return 0;
-    if (f->vector == 14 && vm_fault(current->vm, cr2, f->error)) return 2;   /* promised memory: the page is there now */
+    if (f->vector == 14) {
+        int r = vm_fault(current->vm, cr2, f->error);
+        if (r == 1) return 2;                                                /* promised memory: the page is there now */
+        if (r == 3 && (f->cs & 3) == 3) {       /* memory is full: the program waits (the force-quit window lets you end another) */
+            current->mem_wait = ticks ? ticks : 1;
+            cur->wake = ticks + 250;            /* then it tries the same instruction again */
+            cur->state = TS_WAITING;
+            return 1;
+        }
+        if (r == 3) {                           /* full while the kernel worked for it: it cannot wait there */
+            klog("Program %s: no memory left (address %p)", current->name, cr2);
+            process_kill(current->pid, "the memory was full");
+            return 1;
+        }
+    }
     if ((f->cs & 3) == 3 && signal_fault(f, cr2)) return 2;                 /* the program handles it itself */
     if (f->vector == 14) what = "accessed memory it does not own";
     else if (f->vector == 0) what = "division by zero";
@@ -1390,6 +1431,7 @@ static i64 file_open(const char *path, int flags) {
     if (!node) return -C_ENOENT;
     if ((flags & C_O_DIRECTORY) && !node->is_dir) return -C_ENOTDIR;
     if (node->is_dir && (flags & 3) != C_O_RDONLY) return -C_EISDIR;
+    if (!(flags & C_O_TRUNC) && !node_ready(node)) return -C_EIO;   /* still on the stick: read it now (emptying needs no reading) */
     fd = fd_free();
     if (fd == MAX_FILES) return -C_EMFILE;
     if ((flags & C_O_TRUNC) && !node->is_dir) node_truncate(node, 0);
@@ -2193,7 +2235,7 @@ static Frame *net_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
     case SYS_PING: ret = sys_ping(a, b, c, d, &wait); break;
     case SYS_WIFI:
         if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
-        ret = wifi_syscall((int)a, (char *)b, (int)c);
+        ret = wifi_syscall((int)a, (char *)b, (int)c, &wait);      /* (wait: the WiFi worker is still on it) */
         break;
     case SYS_NET_DEVICES:
         if (b > 8 || !user_ok(a, b * 8)) { ret = -C_EFAULT; break; }
@@ -2296,7 +2338,26 @@ static Frame *other_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
     return r;
 }
 
+static Frame *syscall_work(Frame *f);
+/* Every system call. One that needed a file still on the stick while the stick was busy (node_ready)
+   waits a moment and runs again */
 Frame *syscall_dispatch(Frame *f) {
+    u64 nr = f->rax, rip = f->rip;
+    Frame *r;
+    files_retry = 0;
+    r = syscall_work(f);
+    if (files_retry) {
+        files_retry = 0;
+        f->rip = rip - 2;                               /* "syscall" is 2 bytes */
+        f->rax = nr;
+        cur->wake = ticks + 10;
+        cur->state = TS_WAITING;
+        return schedule(f);
+    }
+    return r;
+}
+
+static Frame *syscall_work(Frame *f) {
     u64 nr = f->rax, a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10;
     i64 ret = -C_ENOSYS;
     int wait = 0;

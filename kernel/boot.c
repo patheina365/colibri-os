@@ -37,7 +37,29 @@ static void efi_say(EFI_SYSTEM_TABLE *st, const char *s) {
 #define MAX_STICK_FILES 16384       /* (Python alone brings 1,250 files and folders, its packages more) */
 static StickFile *stick_files;
 static int stick_count;
-static u64 stick_bytes;
+static u64 stick_bytes, stick_budget;
+
+/* How much may come into memory at the start: half of the free memory. Colibri itself (/system
+   without the runtimes, /apps, /drivers) always comes; the rest (runtimes, desktop, documents ...)
+   while it fits. What does not fit is listed all the same and read the first time it is opened
+   (files.c, node_ready): nothing on the stick is ever left out. */
+static void stick_budget_find(EFI_BOOT_SERVICES *bs) {
+    UINTN size = 0, key, desc = 0;
+    u32 ver;
+    EFI_MEMORY_DESCRIPTOR *map = 0;
+    u64 free = 0;
+    stick_budget = 512ull * 1024 * 1024;                    /* (if the firmware does not say) */
+    bs->GetMemoryMap(&size, 0, &key, &desc, &ver);
+    size += 4096;
+    if (!desc || EFI_ERROR(bs->AllocatePool(EfiLoaderData, size, (void **)&map))) return;
+    if (EFI_ERROR(bs->GetMemoryMap(&size, map, &key, &desc, &ver))) return;
+    for (UINTN i = 0; i + desc <= size; i += desc) {
+        EFI_MEMORY_DESCRIPTOR *e = (EFI_MEMORY_DESCRIPTOR *)((u8 *)map + i);
+        if (e->Type == EfiConventionalMemory) free += e->NumberOfPages * 4096;
+    }
+    if (free) stick_budget = free / 2;
+}
+static int always_loaded(const char *path);
 
 /* Nvidia's driver (17 MB) and firmware (drivers/nvidia/firmware, about 30-75 MB per chip
    family) stay on the stick at the start: module_file reads them when someone starts the
@@ -74,6 +96,11 @@ static int mac_junk(const u16 *name, int depth) {
     if (!name[1] || name[1] == '_' || (name[1] == '.' && !name[2]) || depth == 0) return 1;
     for (i = 0; ds[i] && name[i] == (u16)ds[i]; i++) ;
     return !ds[i] && !name[i];
+}
+
+static int always_loaded(const char *path) {
+    if (in_folder(path, "/system/runtimes/")) return 0;
+    return in_folder(path, "/system/") || in_folder(path, "/apps/") || in_folder(path, "/drivers/");
 }
 
 static void stick_read_dir(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *dir, const char *path, int depth) {
@@ -120,7 +147,12 @@ static void stick_read_dir(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *dir, const 
             EFI_FILE_PROTOCOL *f;
             void *buf = 0;
             UINTN got = fsize;
-            if (stick_bytes + fsize > 512ull * 1024 * 1024) continue;   /* at most 512 MB */
+            if (!always_loaded(child) && stick_bytes + fsize > stick_budget) {   /* more than fits now: read when opened */
+                memcpy(stick_files[stick_count].path, child, n + 1);
+                stick_files[stick_count].size = fsize;
+                stick_files[stick_count++].later = 1;
+                continue;
+            }
             if (in_folder(child, "/drivers/nvidia/")) {
                 if (in_folder(child, "/drivers/nvidia/firmware/") && (!nv_family || !strstr(child, nv_family))) continue;   /* not this PC's card */
                 memcpy(stick_files[stick_count].path, child, n + 1);
@@ -129,8 +161,14 @@ static void stick_read_dir(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *dir, const 
                 continue;
             }
             if (EFI_ERROR(dir->Open(dir, &f, name, 1, 0))) continue;
-            if (fsize && EFI_ERROR(bs->AllocatePool(EfiLoaderData, fsize, &buf))) { f->Close(f); continue; }
-            if (fsize && EFI_ERROR(f->Read(f, &got, buf))) got = 0;
+            if (fsize) {                                    /* whole pages: programs can share them (mmap) */
+                u64 addr = 0;
+                UINTN pages = (fsize + 4095) / 4096;
+                if (EFI_ERROR(((EFI_STATUS (EFIAPI *)(UINTN, UINTN, UINTN, u64 *))bs->AllocatePages)(0, EfiLoaderData, pages, &addr))) { f->Close(f); continue; }
+                buf = (void *)addr;
+                if (EFI_ERROR(f->Read(f, &got, buf))) got = 0;
+                memset((u8 *)buf + got, 0, pages * 4096 - got);    /* nothing old behind the end */
+            }
             f->Close(f);
             memcpy(stick_files[stick_count].path, child, n + 1);
             stick_files[stick_count].data = buf;
@@ -352,6 +390,7 @@ static void stick_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     if (EFI_ERROR(fs->OpenVolume(fs, &root))) return;
     if (EFI_ERROR(root->Open(root, &colibri, name, 1, 0))) { efi_say(st, "Folder \\COLIBRI is missing on the stick.\n"); return; }
     nv_family_find();
+    stick_budget_find(bs);
     stick_read_dir(bs, colibri, "", 0);
     colibri->Close(colibri);
     {   /* the rescue copy and the start program itself (both outside \COLIBRI) */

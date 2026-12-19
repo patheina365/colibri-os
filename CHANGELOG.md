@@ -14,6 +14,54 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.0.0 — 19.12.2026
+
+Große Version: Der Speicher ist neu gebaut, nichts stürzt mehr wegen vollem Speicher ab, und viele Wünsche
+aus 0.8.0.0 sind erfüllt.
+
+**Speicher**
+- **Voller Speicher ist kein Absturz mehr.** Ein Programm, das mehr braucht, wartet. Ein Fenster zeigt alle
+  Programme mit ihrem Verbrauch, „Beenden“ gibt den Speicher frei. Strg+Umschalt+Esc öffnet es jederzeit,
+  bei 90 % kommt eine Warnung. Der Kern hält sich eine eigene Reserve.
+- **Zusammenpressen:** Wird es knapp, packt Colibri Seiten zusammen, die lange keiner angefasst hat (wie macOS
+  und Windows). Im Test passten 1040 MB Daten in 892 MB Arbeitsspeicher, jedes Byte kam richtig zurück.
+- **Programme teilen Dateien:** Vier Pythons gleichzeitig brauchen 44 MB statt 106 MB.
+- **fork kopiert erst beim Ändern:** drei Kinder eines Pythons mit 50 MB kosten 4 MB statt 150 MB.
+- **Vom Stick fehlt nichts mehr:** Vorher wurde alles über 512 MB beim Start einfach weggelassen. Jetzt kommt das
+  System immer, der Rest, solange er in die Hälfte des Speichers passt, und alles andere beim ersten Öffnen.
+- **Absturz behoben:** Wer in eine Datei vom Stick schrieb, überschrieb fremden Speicher (PyPC lief deshalb nicht).
+
+**Sicherheit**
+- Ein Benutzer ohne sudo-Recht bekam sudo, wenn der Haupt-Benutzer kein Passwort hatte (er konnte z. B.
+  Systemdateien löschen). Das ist zu.
+- Etwas in einen Systemordner legen (ziehen, einfügen, verschieben) fragt nach dem Passwort.
+
+**Treiber**
+- WLAN und das Speichern auf den Stick laufen in eigenen Arbeitern: Beim Netz-Ausschalten oder Speichern bleibt
+  der Bildschirm nicht mehr stehen. USB-Stick, SATA und NVMe warten ohne die große Sperre.
+
+**Dateien**
+- Dateien kopieren und einfügen geht, Ziehen und Ablegen auch mit dem Touchpad, eine Datei ins Terminal ziehen
+  schreibt ihren Pfad. Ein Bild im Hintergrund-Ordner wird ein wählbarer Hintergrund, „Als Hintergrund
+  verwenden“ im Rechtsklick-Menü.
+- Neuer Befehl `bytes datei`: die rohen Bytes einer Datei. Die Vorschau ist dafür einfacher: keine Pfeile, kein
+  „Öffnen mit“, die Infos stehen immer rechts.
+
+**Aussehen**
+- Neue Knöpfe überall (weiche Kanten, leichter Verlauf), Schalter gleiten, runder Zurück-Pfeil oben in der Leiste.
+- Einstellungen: jede Seite mit eigener Farbe, farbige Symbole vor den Zeilen, die Seitenleiste scrollt, das
+  Fenster endet über dem Dock und lässt sich vergrößern, ein Klick in der Seitenleiste führt zur Übersicht zurück.
+- Benutzer hinzufügen in einem eigenen Fenster (Name, Passwort, Farbe, Administrator).
+- Einrichtung: neuer Schritt „Wähle einen Hintergrund“.
+- Dock-Größe einstellbar (Darstellung).
+- Sperrbildschirm: Das Aus-Menü blendet weich ein, der Benutzerwechsel ist animiert.
+
+**Runtimes:** Python 3.13.18-4, Linux Base 2.2, X11 24.1.6-2, Java 21.0.13-3. Bitte neu installieren: vorher
+schrieben die Pakete alle Dateinamen klein, so fehlte Python z. B. `xml.dom.minidom`.
+
+**Noch nicht:** Dateien aus einzelnen Seiten (große Dateien brauchen noch einen Block am Stück), eine Sprache pro
+Benutzer, ein Foto für Benutzer.
+
 ## 0.8.0.0 — 19.12.2026
 
 Große Version: Linux-Programme bekommen echte Fenster, und Colibri hat Dienste.

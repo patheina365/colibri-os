@@ -72,7 +72,14 @@ void pw_fingerprint(const u8 salt[16], const char *pw, u8 out[32]) {
     }
 }
 
-int sudo_has_password(void) { return users_sudo_protected(); }
+/* Is sudo guarded for whoever works now? With no password anywhere there is nothing to protect (one person,
+   no password) -- but a user WITHOUT the sudo right never gets it that way: for them it is always guarded,
+   only the password of a user who may (an administrator typing theirs) opens it. Every "only with sudo"
+   check in the kernel goes through this one place. */
+int sudo_has_password(void) {
+    if (users_count() && users_current() >= 0 && !(users_rights(users_current()) & C_RIGHT_SUDO)) return 1;
+    return users_sudo_protected();
+}
 static void set_password(const char *pw) { users_set_own_password(pw); }
 static int check_password(const char *pw) { return users_sudo_password(pw); }
 

@@ -288,3 +288,9 @@ Windows does this safely itself. It takes a minute.
 = 5.  Starte Colibri wieder vom Stick: Es bietet dir den freien Platz an.
 Keep it on the stick for now
 = Vorerst auf dem Stick lassen
+
+# Wallpaper
+Choose a Wallpaper
+= Wähle einen Hintergrund
+You can change it any time in Settings.
+= Du kannst ihn jederzeit in den Einstellungen ändern.

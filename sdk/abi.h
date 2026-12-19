@@ -208,6 +208,7 @@ typedef struct {
 #define C_LANG_EN       0
 #define C_LANG_DE       1
 #define C_LANG_COUNT    2
+#define SET_DOCK_SIZE   13  /* the dock's icons, 36..72 points (52 usual); everyone gets EV_REDRAW ("system.dock_size") */
 #define SET_KEYBOARD    12  /* the keyboard layout: C_KEYS_... (kept as "system.keyboard"; PS/2 and USB alike) */
 #define C_KEYS_DE       0   /* German, QWERTZ */
 #define C_KEYS_US       1   /* US English, QWERTY */

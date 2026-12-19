@@ -89,6 +89,76 @@ Password (or empty: none)
 = Passwort (oder leer: keins)
 Unlock
 = Entsperren
+New User
+= Neuer Benutzer
+Change Password
+= Passwort ändern
+Create User
+= Benutzer erstellen
+ACCOUNT
+= ACCOUNT
+PERMISSIONS
+= RECHTE
+ADMINISTRATOR
+= ADMINISTRATOR
+NEW PASSWORD
+= NEUES PASSWORT
+Verify
+= Bestätigen
+Letters and digits
+= Buchstaben und Ziffern
+Optional
+= Optional
+The password again
+= Das Passwort noch einmal
+Of someone who may use sudo
+= Von jemandem, der sudo nutzen darf
+At least 4 characters
+= Mindestens 4 Zeichen
+Administrator
+= Administrator
+Standard
+= Standard
+, switched off
+= , ausgeschaltet
+You
+= Du
+Administrator (may use sudo)
+= Administrator (darf sudo nutzen)
+May use sudo: install apps, change the system and the other users.
+= Darf sudo nutzen: Apps installieren, das System und die anderen Benutzer ändern.
+Gets their own Desktop, Documents and Downloads. Cannot change the system.
+= Bekommt einen eigenen Schreibtisch, Dokumente und Downloads. Kann das System nicht ändern.
+Keep their files
+= Dateien behalten
+The account goes. The files in /users/%s stay.
+= Der Account wird gelöscht. Die Dateien in /users/%s bleiben.
+The account goes, and all files in /users/%s with it -- for good.
+= Der Account wird gelöscht und alle Dateien in /users/%s mit ihm – für immer.
+Type the password of an administrator first.
+= Gib zuerst das Passwort eines Administrators ein.
+The password needs at least 4 characters.
+= Das Passwort braucht mindestens 4 Zeichen.
+Type a name.
+= Gib einen Namen ein.
+Leave both empty for no password: then the account signs in without one.
+= Lass beide leer für kein Passwort: Dann meldet sich der Account ohne an.
+Delete %s?
+= %s löschen?
+A new password for %s
+= Neues Passwort für %s
+Changes need the password of someone who may use sudo.
+= Änderungen brauchen das Passwort von jemandem, der sudo nutzen darf.
+The password is changed.
+= Das Passwort ist geändert.
+Signed in now
+= Gerade angemeldet
+Has a password
+= Hat ein Passwort
+No password
+= Kein Passwort
+There is only you, without an account yet. Set a password (General, or sudo passwd in the Terminal) -- then you can add more people here.
+= Es gibt nur dich, noch ohne Account. Lege ein Passwort fest (Allgemein, oder sudo passwd im Terminal) – dann kannst du hier weitere Personen hinzufügen.
 
 # Network
 WI-FI
@@ -500,3 +570,9 @@ PROGRAMS AT START
 = PROGRAMME BEIM START
 In the Terminal: services
 = Im Terminal: services
+Small
+= Klein
+Large
+= Groß
+DOCK
+= DOCK

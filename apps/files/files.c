@@ -1,4 +1,4 @@
-/* Files -- browse, open, create and delete folders and files.
+/* Files -- browse, open, create, copy and delete folders and files.
    Double-click opens: folders, apps (folders containing a Name.app) and
    text files (in the text editor). Start with a folder: files /documents */
 #include <stdio.h>
@@ -318,6 +318,26 @@ static int pull_event(const CEvent *e) {
     return 0;
 }
 
+/* --- Copy, paste, duplicate (the shared copying in the SDK: c_copy_files ...) --- */
+static void select_name(const char *name) {
+    for (int i = 0; i < count; i++) if (!strcmp(list[i].name, name)) selected = i;
+}
+static void copy_selected(void) {
+    char p[300];
+    if (selected < 0 || selected >= count) { show_message("Select something first"); return; }
+    join(p, sizeof(p), cwd, list[selected].name);
+    if (c_copy_files(p) == 0) show_message("Copied -- Paste puts a copy in another folder");
+}
+static void paste_here(void) {
+    if (c_paste_files(cwd) > 0) read_folder();
+}
+static void duplicate_selected(void) {
+    char p[300], made[600];
+    if (selected < 0 || selected >= count) { show_message("Select something first"); return; }
+    join(p, sizeof(p), cwd, list[selected].name);
+    if (c_copy_into(p, cwd, made, sizeof(made)) > 0) { read_folder(); select_name(c_path_name(made)); }
+}
+
 /* Toolbar: back, up, folder name -- actions on the right */
 static void draw_toolbar(int lx) {
     int i, right = win.w;
@@ -479,18 +499,27 @@ static void draw_menu(void) {
     else if (menu_on >= 0) {
         Entry *e = &list[menu_on];
         int none = e->folder || e->program || e->shortcut;
-        const char *items[] = {"Open", none ? "!Quick Look" : "Quick Look", none ? "!Open With ..." : "Open With ...", "-", "Delete"};
-        switch (c_menu(&win, &ui, &menu, items, 5)) {
+        char p[300];
+        int pic;
+        join(p, sizeof(p), cwd, e->name);
+        pic = !none && c_is_picture(p);
+        const char *items[] = {"Open", none ? "!Quick Look" : "Quick Look", none ? "!Open With ..." : "Open With ...", "-",
+                               "Copy", "Duplicate", pic ? "Set as Wallpaper" : "!Set as Wallpaper", "-", "Delete"};
+        switch (c_menu(&win, &ui, &menu, items, 9)) {
         case 0: open_entry(menu_on); break;
         case 1: look = menu_on; break;
         case 2: join(with, sizeof(with), cwd, e->name); dialog = 4; break;
-        case 4: selected = menu_on; dialog = 3; break;
+        case 4: selected = menu_on; copy_selected(); break;
+        case 5: selected = menu_on; duplicate_selected(); break;
+        case 6: if (c_copy_into(p, "/system/wallpapers", 0, 0) > 0) read_folder(); break;   /* (with the password) */
+        case 8: selected = menu_on; dialog = 3; break;
         }
     } else {
-        const char *items[] = {"New Folder", "New Text File"};
-        switch (c_menu(&win, &ui, &menu, items, 2)) {
+        const char *items[] = {"New Folder", "New Text File", "-", "Paste"};
+        switch (c_menu(&win, &ui, &menu, items, 4)) {
         case 0: dialog = 1; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("New Folder")); ui.focus = 1; break;
         case 1: dialog = 2; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("Note.txt")); ui.focus = 1; break;
+        case 3: paste_here(); break;
         }
     }
 }
@@ -518,11 +547,18 @@ static void draw(void) {
     } else if (dialog) draw_name_dialog();
 
     draw_menu();
+    if (!dialog && c_file_job_ask(&win, &ui) == 1) read_folder();      /* into a system folder: the password first */
 }
 
-static void key(int t) {
+static void key(int t, int mods) {
     if (dialog) {
         if (t == K_ESC) dialog = 0;
+        return;
+    }
+    if (mods & MOD_CTRL) {                          /* Ctrl+C, Ctrl+V, Ctrl+D (like Cmd on the Mac) */
+        if (t == 'c' || t == 'C') copy_selected();
+        if (t == 'v' || t == 'V') paste_here();
+        if (t == 'd' || t == 'D') duplicate_selected();
         return;
     }
     switch (t) {
@@ -545,7 +581,9 @@ static void key(int t) {
 /* the menu bar at the top */
 static const CMenuItem menu_items[] = {
     {"File", "New Folder", "", 1}, {"File", "New Text File", "", 2}, {"File", "-", "", 0},
-    {"File", "Open", "Enter", 3}, {"File", "Quick Look", "Space", 6}, {"File", "Delete", "Del", 4},
+    {"File", "Open", "Enter", 3}, {"File", "Quick Look", "Space", 6}, {"File", "-", "", 0},
+    {"File", "Copy", "Ctrl+C", 7}, {"File", "Paste", "Ctrl+V", 8}, {"File", "Duplicate", "Ctrl+D", 9}, {"File", "-", "", 0},
+    {"File", "Delete", "Del", 4},
     {"Go", "Up one folder", "Backspace", 5}, {"Go", "-", "", 0},
     {"Go", "Desktop", "", 10}, {"Go", "Documents", "", 11}, {"Go", "Downloads", "", 12}, {"Go", "Apps", "", 13},
     {"Go", "System", "", 14}, {"Go", "Whole PC", "", 15},
@@ -560,6 +598,9 @@ static void menu_chosen(int id) {
     case 4: if (selected >= 0) dialog = 3; else show_message("Select something first"); break;
     case 5: go_up(); break;
     case 6: look = selected; break;
+    case 7: copy_selected(); break;
+    case 8: paste_here(); break;
+    case 9: duplicate_selected(); break;
     default:
         if (id >= 10 && id < 10 + PLACES) { mkdir(places[id - 10].path, 0755); go_to(places[id - 10].path, 1); }
     }
@@ -577,13 +618,13 @@ int main(int argc, char **argv) {
     for (;;) {
         unsigned long long now = c_millis();
         int wait = now < next_read ? (int)(next_read - now) : 1;
-        if (dialog) wait = 530;                         /* cursor blinks */
+        if (dialog || c_file_job_waiting()) wait = 530; /* cursor blinks */
         if (c_event(&e, wait)) {
             if (e.type == EV_CLOSE) return 0;
             if (e.type == EV_RESIZE) c_window_resize(&win, e.x, e.y);
             if (e.type == EV_WHEEL && !dialog) scroll -= e.wheel * ROW * 2;
             if (e.type == EV_MENU) menu_chosen(e.x);
-            if (e.type == EV_KEY && !dialog && !menu.open) { key(e.key); e.key = 0; }
+            if (e.type == EV_KEY && !dialog && !menu.open && !c_file_job_waiting()) { key(e.key, e.mods); e.key = 0; }
             else if (e.type == EV_KEY && e.key == K_ESC && dialog && dialog != 4) { dialog = 0; e.key = 0; }
             if (pull_event(&e)) ui.mx = ui.my = -1;     /* (something carried over us: no hover) */
             c_ui_event(&ui, &e);

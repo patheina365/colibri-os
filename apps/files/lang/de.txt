@@ -104,3 +104,11 @@ Already exists
 = Gibt es schon
 Not allowed here
 = Hier nicht erlaubt
+
+# --- Copying ---
+Duplicate
+= Duplizieren
+Copied -- Paste puts a copy in another folder
+= Kopiert – Einfügen legt eine Kopie in einen anderen Ordner
+Set as Wallpaper
+= Als Hintergrund verwenden

@@ -101,8 +101,9 @@ def make_package(manifest, app_id, folder, dst, kind=0):
         for n in sorted(names):
             full = os.path.join(base, n)
             rel = os.path.relpath(full, folder).replace(os.sep, "/")
-            if not rel.endswith(".app"):        # PowerBird.app keeps its capitals, ICON.RGBA -> icon.rgba
-                rel = rel.lower()
+            # A name all in capitals (ICON.RGBA, an old 8.3 name) becomes small, like at the start (kernel/boot.c);
+            # any other keeps its spelling: Python finds xml/dom/NodeFilter.py only so (PowerBird.app too)
+            rel = "/".join(p.lower() if p.upper() == p else p for p in rel.split("/"))
             files.append((rel, open(full, "rb").read()))
     table, data = b"", b""
     start = 448 + 128 * len(files)
@@ -325,7 +326,7 @@ def build_runtimes():
             continue
         dst = os.path.join(out, rid.upper() + ".COLIBRI")
         service = os.path.join(src_root, rid, "service.txt")
-        newest = max([os.path.getmtime(f) for _, f in sources] + [os.path.getmtime(desc)] +
+        newest = max([os.path.getmtime(f) for _, f in sources] + [os.path.getmtime(desc), os.path.getmtime(__file__)] +
                      ([os.path.getmtime(service)] if os.path.exists(service) else []))
         if os.path.exists(dst) and os.path.getmtime(dst) >= newest:
             if signing_ok() and signing.check(dst) != 0:          # (made before packages were signed)

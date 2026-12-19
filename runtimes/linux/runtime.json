@@ -1,7 +1,7 @@
 {
   "name": "Linux Base",
   "group": "Runtimes",
-  "version": "2.1",
+  "version": "2.2",
   "author": "glibc (LGPL), Wayland and libxkbcommon (MIT), xkb-data (MIT)",
   "description": "What Linux programs need to start: glibc 2.41 from Debian, the C library almost every Linux program is built for (Java, Python, graphics drivers ...), and what they need for windows: Wayland's library and the keyboard descriptions (xkb).",
   "folder": "extern.nosync/linux-dl/debian/linux-extra",

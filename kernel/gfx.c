@@ -276,6 +276,7 @@ static void pgfx_glass(int x, int y, int w, int h, int r, Color tint, int blur) 
     sw = (ew + GLASS_SCALE - 1) / GLASS_SCALE;
     sh = (eh + GLASS_SCALE - 1) / GLASS_SCALE;
     if (!gfx_glass_small) gfx_glass_small = kmalloc((u64)(phys_w / GLASS_SCALE + 2) * (phys_h / GLASS_SCALE + 2) * 4);
+    if (!gfx_glass_small) return;                       /* memory full: plain instead of glass */
     /* 1. shrink: average of each 4 x 4 block */
     for (j = 0; j < sh; j++)
         for (i = 0; i < sw; i++) {

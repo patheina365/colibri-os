@@ -44,19 +44,44 @@ static void smp_poll(Cpu *c) {
     while (smp_frozen) __asm__ volatile("pause");
 }
 
-void bkl_take(void) {
+/* Measuring (smp_lock_stats): the longest time one core held the lock, where it
+   took it, and the longest time a core waited for it. A driver that waits for
+   its hardware while holding the lock shows up here: everyone else waits too. */
+static u64 bkl_since[MAX_CPUS], bkl_held_max, bkl_wait_max;
+static void *bkl_from[MAX_CPUS], *bkl_held_where;
+
+__attribute__((noinline)) void bkl_take(void) {
     Cpu *c = this_cpu();
+    u64 t0, t1;
     if (c->holds) return;
+    t0 = rdtsc();
     while (__atomic_exchange_n(&bkl, 1, __ATOMIC_ACQUIRE))
         while (__atomic_load_n(&bkl, __ATOMIC_RELAXED)) { smp_poll(c); __asm__ volatile("pause"); }
     c->holds = 1;
+    t1 = rdtsc();
+    bkl_since[c->id] = t1;
+    bkl_from[c->id] = __builtin_return_address(0);
+    if (t1 - t0 > bkl_wait_max) bkl_wait_max = t1 - t0;     /* (we hold the lock: plain writes are fine) */
 }
 
 void bkl_drop(void) {
     Cpu *c = this_cpu();
+    u64 held;
     if (!c->holds) return;
+    held = rdtsc() - bkl_since[c->id];
+    if (held > bkl_held_max) { bkl_held_max = held; bkl_held_where = bkl_from[c->id]; }
     c->holds = 0;
     __atomic_store_n(&bkl, 0, __ATOMIC_RELEASE);
+}
+
+/* (with the lock) the numbers since the last call, in microseconds; then from 0 again */
+void smp_lock_stats(u64 *held_us, u64 *wait_us, void **where) {
+    u64 per_us = tsc_per_ms / 1000 ? tsc_per_ms / 1000 : 1;
+    *held_us = bkl_held_max / per_us;
+    *wait_us = bkl_wait_max / per_us;
+    *where = bkl_held_where;
+    bkl_held_max = bkl_wait_max = 0;
+    bkl_held_where = 0;
 }
 
 /* Leaving an interrupt or a system call: back into kernel work that had
@@ -66,6 +91,30 @@ void cpu_leave(Frame *f) {
     if (!smp_lock_on) return;
     if ((f->cs & 3) == 0 && !(f->rflags & 0x200)) return;
     bkl_drop();
+}
+
+/* --- Device locks: a slow driver without the big lock ---------------------------
+   A driver that waits for its hardware (a stick, an SSD) takes the lock of its
+   device instead of keeping the kernel lock all along: the screen and the other
+   cores go on meanwhile. Whoever holds a device lock may still take the kernel
+   lock for short moments (irq_save) -- so whoever waits for a device lock while
+   holding the kernel lock must give the kernel lock away as long as it waits,
+   or the two would wait for each other forever. */
+int irq_enabled(void) {
+    u64 f;
+    __asm__ volatile("pushfq; pop %0" : "=r"(f));
+    return (f & 0x200) != 0;                         /* interrupts on = this core does not hold the kernel lock */
+}
+int devlock_try(DevLock *l) { return !__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE); }
+void devlock_give(DevLock *l) { __atomic_store_n(&l->held, 0, __ATOMIC_RELEASE); }
+int devlock_take(DevLock *l) {
+    u64 until = time_ms() + 30000;
+    while (!devlock_try(l)) {
+        if (panic_active || time_ms() > until) return 0;     /* crash screen: the holder stands still for good */
+        if (irq_enabled()) worker_sleep(2);                  /* a worker: sleep a moment */
+        else { sti(); __asm__ volatile("hlt"); cli(); }       /* holding the kernel lock: give it away meanwhile (like sleep_ms) */
+    }
+    return 1;
 }
 
 /* --- 1. Which cores are there? ---------------------------------------------- */

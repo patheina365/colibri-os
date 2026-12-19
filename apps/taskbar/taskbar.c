@@ -21,9 +21,10 @@
 #include <colibri.h>
 
 #define TOP_H 32
-#define DOCK_H 74
-#define DOCK_ICON 52
-#define DOCK_GAP 12
+static int dock_icon = 52;      /* Settings > Appearance > Dock size (SET_DOCK_SIZE) */
+#define DOCK_ICON dock_icon
+#define DOCK_H (dock_icon + 22)
+#define DOCK_GAP (dock_icon * 12 / 52)
 #define START_W 620
 #define START_H 470
 #define MAX_APPS 48
@@ -1121,6 +1122,11 @@ static int drag_event(const CEvent *e) {
 }
 
 /* the apps on the PC changed (installed, removed) or the look: read everything again */
+static void dock_size_read(void) {                          /* Settings > Appearance: how big the dock is */
+    int s = c_setting(SET_DOCK_SIZE);
+    dock_icon = s >= 36 && s <= 72 ? s : 52;
+}
+
 static void apps_reload(void) {
     drag.over = 0;                                          /* (an app in the hand goes back) */
     if (drag.state == 2) drag_end();
@@ -1157,6 +1163,7 @@ int main(void) {
     c_sysinfo(&info);
     sw = info.screen_w;
     sh = info.screen_h;
+    dock_size_read();
     apps_reload();
     load_windows();
     if (c_window_open(&top, sw, TOP_H, "Top bar", WINDOW_PANEL | WINDOW_TRANSPARENT) < 0) return 1;
@@ -1205,7 +1212,7 @@ int main(void) {
             }
             if (drag.state == 2) ui_dock.mx = ui_start.mx = -1;   /* carrying an app: nothing lights up */
             if (dropped) ui->clicked = 0;                   /* letting an app go is no click */
-            if (e.type == EV_REDRAW) { apps_reload(); load_menus(); }   /* (the language may have changed: the names, the menus) */
+            if (e.type == EV_REDRAW) { dock_size_read(); apps_reload(); load_menus(); }   /* (the language may have changed: the names, the menus) */
         }
         if (now_ms() - wifi_polled >= (wifi_open || join_name[0] ? 1000u : 3000u)) wifi_new = wifi_poll() | battery_poll();
         if (!got && !wifi_new && tm->tm_min == last_minute && !animating && !seen) continue;   /* nothing new: no redraw */

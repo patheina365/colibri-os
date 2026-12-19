@@ -739,9 +739,26 @@ void guard_boot(void) {
     }
 }
 
+/* Every 10 s: did one core hold the kernel lock for long? While it does, every
+   other core stops as soon as it needs the kernel, and the screen waits too.
+   (Only with several cores: with one, the lock is not used.) */
+static void lock_report(void) {
+    static u64 next = 10000;
+    u64 held, waited;
+    void *where;
+    char w[100];
+    if (!smp_lock_on || time_ms() < next) return;
+    next = time_ms() + 10000;
+    smp_lock_stats(&held, &waited, &where);
+    if (held < 20000 && waited < 20000) return;
+    where_text((u64)where, w, sizeof(w));
+    klog("Lock: held up to %lu ms (taken in %s), a core waited up to %lu ms", held / 1000, w, waited / 1000);
+}
+
 void guard_heartbeat(void) {
     static u64 next_poll = 5000, next_gpu;
     static int first = 1;
+    lock_report();
     wd_alive = 0;
     wd_armed = 1;
     wd_pid = current_pid;

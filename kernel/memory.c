@@ -160,6 +160,48 @@ u64 pages_alloc(u64 count) {
     return a;
 }
 
+/* What programs ask for (their pages, their files) leaves a reserve that only the kernel
+   may use: when memory is full, Colibri itself keeps working -- the screen, the window
+   that lets you end programs, the cleanup after them. */
+static u64 reserve_pages;
+volatile u64 memory_ran_out;            /* when a program's request last found no room (ms, 0 = never) */
+u64 memory_squeeze(u64 want);           /* vm.c: pack pages programs have not touched for a while */
+u64 pages_alloc_user(u64 count) {
+    u64 f = irq_save(), a = 0;
+    if (!reserve_pages) reserve_pages = total_pages / 50 < 2048 ? 2048 : total_pages / 50 > 16384 ? 16384 : total_pages / 50;
+    if (free_pages >= count + reserve_pages) a = pages_find(count);
+    if (!a && memory_squeeze(count + 511) && free_pages >= count + reserve_pages) a = pages_find(count);   /* packed some: room again */
+    if (!a) memory_ran_out = ticks ? ticks : 1;
+    irq_restore(f);
+    return a;
+}
+u64 page_alloc_user(void) { return pages_alloc_user(1); }
+
+/* A program's page that fork shares between parent and child until one of them writes (vm.c):
+   how many MORE owners it has than the first. Freed only when the last lets go. */
+static u16 *page_extra;
+int page_share(u64 addr) {
+    u64 p = addr / PAGE_SIZE, f;
+    int ok = 0;
+    if (!page_extra) {
+        u64 n = (bitmap_pages * 2 + PAGE_SIZE - 1) / PAGE_SIZE;
+        if (!(page_extra = (u16 *)pages_alloc(n))) return 0;
+        memset(page_extra, 0, n * PAGE_SIZE);
+    }
+    f = irq_save();
+    if (p < bitmap_pages && page_extra[p] < 65535) { page_extra[p]++; ok = 1; }
+    irq_restore(f);
+    return ok;
+}
+int page_shared(u64 addr) { u64 p = addr / PAGE_SIZE; return page_extra && p < bitmap_pages && page_extra[p]; }
+void page_release(u64 addr) {
+    u64 p = addr / PAGE_SIZE, f = irq_save();
+    if (page_extra && p < bitmap_pages && page_extra[p]) { page_extra[p]--; irq_restore(f); return; }
+    irq_restore(f);
+    pages_free(addr, 1);
+}
+int memory_used_percent(void) { return total_pages ? (int)((total_pages - free_pages) * 100 / total_pages) : 0; }
+
 void pages_free(u64 addr, u64 count) {
     u64 p, f = irq_save();
     for (p = addr / PAGE_SIZE; p < addr / PAGE_SIZE + count; p++) {
@@ -174,30 +216,58 @@ void pages_free(u64 addr, u64 count) {
 u64 memory_total(void) { return total_pages * PAGE_SIZE; }
 u64 memory_free(void) { return free_pages * PAGE_SIZE; }
 
-/* --- kmalloc: simple and safe --------------------------------------------
-   Small pieces come from a 64 KB block, big ones get their own pages.
-   (Giving memory back comes with the programs.) */
-static u8 *kmalloc_block;
-static u64 kmalloc_left;
+/* --- kmalloc / kfree ---------------------------------------------------------
+   Pieces up to a page come from pages cut into pieces of one size (16, 32 ... 4096 bytes); kfree puts a
+   piece back on its size's list and the next kmalloc of that size takes it again. Bigger ones get whole
+   pages (kept in a little list, so kfree knows how many). Every piece comes zeroed. 0 = no room: the
+   caller says so -- never the crash screen. */
+#define K_CLASSES 9                     /* 16 << 0 .. 16 << 8 = 4096 */
+#define K_BIG 512
+static void *k_free_list[K_CLASSES];
+static u8 *k_page_class;                /* per page: 0 = not cut, 1 + class */
+static struct { u64 addr, pages; } k_big[K_BIG];
 
 void *kmalloc(u64 size) {
-    void *p;
-    size = (size + 15) & ~15ull;
-    if (size >= 16384) {
-        u64 a = pages_alloc((size + PAGE_SIZE - 1) / PAGE_SIZE);
-        if (!a) panic("Out of memory");
+    u64 f;
+    int c = 0;
+    void *p = 0;
+    if (!size) size = 1;
+    if (size > 4096) {
+        u64 pages = (size + PAGE_SIZE - 1) / PAGE_SIZE, a = pages_alloc(pages);
+        if (!a) return 0;
+        f = irq_save();
+        for (int i = 0; i < K_BIG; i++) if (!k_big[i].addr) { k_big[i].addr = a; k_big[i].pages = pages; break; }
+        irq_restore(f);                 /* (the list full: it simply stays -- as all did before) */
         return memset((void *)a, 0, size);
     }
-    if (size > kmalloc_left) {
-        u64 a = pages_alloc(16);
-        if (!a) panic("Out of memory");
-        kmalloc_block = (u8 *)a;
-        kmalloc_left = 16 * PAGE_SIZE;
+    while ((16ull << c) < size) c++;
+    f = irq_save();
+    if (!k_page_class) {
+        u64 n = (bitmap_pages + PAGE_SIZE - 1) / PAGE_SIZE;
+        if ((k_page_class = (u8 *)pages_find(n))) memset(k_page_class, 0, n * PAGE_SIZE);
     }
-    p = kmalloc_block;
-    kmalloc_block += size;
-    kmalloc_left -= size;
-    return memset(p, 0, size);
+    if (!k_free_list[c] && k_page_class) {          /* a new page, cut into pieces of this size */
+        u64 a = pages_find(1), step = 16ull << c;
+        if (a) {
+            k_page_class[a / PAGE_SIZE] = (u8)(c + 1);
+            for (u64 o = PAGE_SIZE; o >= step; o -= step) { *(void **)(a + o - step) = k_free_list[c]; k_free_list[c] = (void *)(a + o - step); }
+        }
+    }
+    if ((p = k_free_list[c])) k_free_list[c] = *(void **)p;
+    irq_restore(f);
+    return p ? memset(p, 0, 16ull << c) : 0;
+}
+
+void kfree(void *p) {
+    u64 a = (u64)p, f;
+    int c;
+    if (!p) return;
+    f = irq_save();
+    c = k_page_class && a / PAGE_SIZE < bitmap_pages ? k_page_class[a / PAGE_SIZE] : 0;
+    if (c) { *(void **)p = k_free_list[c - 1]; k_free_list[c - 1] = p; irq_restore(f); return; }
+    for (int i = 0; i < K_BIG; i++)
+        if (k_big[i].addr == a) { u64 n = k_big[i].pages; k_big[i].addr = 0; irq_restore(f); pages_free(a, n); return; }
+    irq_restore(f);                     /* not one of ours: left alone */
 }
 
 u64 *kernel_pml4(void) { return kpml4; }

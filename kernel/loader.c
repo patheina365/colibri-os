@@ -57,8 +57,9 @@ static u32 elf_prot(u32 f) { return ((f & 4) ? VM_R : 0) | ((f & 2) ? VM_W : 0) 
 
 /* Put one ELF file into the memory at base */
 static int elf_place(Vm *v, Node *node, u64 base, ElfInfo *out) {
-    ElfHeader *e = (ElfHeader *)node->data;
-    int i, err = elf_check(node);
+    ElfHeader *e;
+    int i, err = node_ready(node) ? elf_check(node) : -1;      /* (a program still on the stick: read it first) */
+    e = (ElfHeader *)node->data;
     if (err) return err;
     memset(out, 0, sizeof(*out));
     out->base = base;

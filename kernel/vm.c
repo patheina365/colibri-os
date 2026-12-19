@@ -24,11 +24,13 @@ typedef struct {
     u64 start, end;
     u32 prot, kind;
     struct CharOpen *chr; u64 off;          /* DEVICE: whose pages, and where in it this region starts */
+    FileMem *fm;                            /* FILE: the file's pages (off: where in the file this region starts) */
 } VmRegion;
 static int chardev_lazy(struct CharOpen *c);          /* chardev.c: its pages come when they are touched */
 static i64 chardev_map(struct Vm *v, struct CharOpen *c, u64 va, u64 off, u32 prot);
 static void chardev_ref(struct CharOpen *c);
-enum { VMK_MEMORY, VMK_PROGRAM, VMK_STACK, VMK_HEAP, VMK_DEVICE };   /* DEVICE: a driver's pages (chardev mmap) */
+enum { VMK_MEMORY, VMK_PROGRAM, VMK_STACK, VMK_HEAP, VMK_DEVICE, VMK_FILE };   /* DEVICE: a driver's pages (chardev mmap);
+                                            FILE: a file's own pages, shown read-only, copied at the first write (mmap) */
 
 typedef struct Vm {
     u64 *pml4;
@@ -63,7 +65,7 @@ Vm *vm_new(u64 *pml4) {
 /* Only the bookkeeping: the pages themselves go with the page tables (free_address_space) */
 void vm_free(Vm *v) {
     if (!v) return;
-    for (int i = 0; i < v->n; i++) chardev_unref(v->r[i].chr);
+    for (int i = 0; i < v->n; i++) { chardev_unref(v->r[i].chr); fm_unref(v->r[i].fm); }
     pages_free((u64)v->r, v->cap_pages);
     pages_free((u64)v, 1);
 }
@@ -99,7 +101,7 @@ static int vm_insert_at(Vm *v, int i, u64 start, u64 end, u32 prot, u32 kind) {
     if (v->n == v->cap && !vm_grow(v)) return 0;
     memmove(&v->r[i + 1], &v->r[i], (v->n - i) * sizeof(VmRegion));
     v->r[i].start = start; v->r[i].end = end; v->r[i].prot = prot; v->r[i].kind = kind;
-    v->r[i].chr = 0; v->r[i].off = 0;
+    v->r[i].chr = 0; v->r[i].off = 0; v->r[i].fm = 0;
     v->n++;
     return 1;
 }
@@ -114,6 +116,7 @@ static int vm_split(Vm *v, u64 addr) {
     if (!vm_insert_at(v, i + 1, addr, v->r[i].end, v->r[i].prot, v->r[i].kind)) return 0;
     r = &v->r[i];
     if (r->chr) { r[1].chr = r->chr; r[1].off = r->off + (addr - r->start); chardev_ref(r->chr); }
+    if (r->fm) { r[1].fm = r->fm; r[1].off = r->off + (addr - r->start); r->fm->refs++; }
     r->end = addr;
     return 1;
 }
@@ -130,12 +133,20 @@ static void vm_drop_pages(Vm *v, u64 start, u64 end) {
     for (a = start; a < end; a += PAGE_SIZE) {
         u64 *e = pt_entry(v->pml4, a, 0);
         if (!e) { a = (a | 0x1FFFFF); continue; }       /* no page table here: skip the 2 MB it would cover */
-        if (!(*e & PTE_PRESENT)) continue;
-        if (*e & PTE_OWNED) { pages_free(*e & PTE_ADDR, 1); if (v->pages) v->pages--; }
+        if (!(*e & PTE_PRESENT)) { if (*e & PTE_ZIP) { zip_forget((*e & PTE_ADDR) >> 12); *e = 0; } continue; }
+        if (*e & PTE_OWNED) { page_release(*e & PTE_ADDR); if (v->pages) v->pages--; }
         *e = 0;
         __asm__ volatile("invlpg (%0)" ::"r"(a) : "memory");
     }
     if (end > start) smp_tlb_flush(v->pml4, start, end - start);    /* the other cores that run this program */
+}
+
+/* This region (it starts at addr) shows a file's pages from off on (the caller gave its reference to it) */
+void vm_set_file(Vm *v, u64 addr, FileMem *fm, u64 off) {
+    VmRegion *r = vm_find(v, addr);
+    if (!r) { fm_unref(fm); return; }
+    r->fm = fm;
+    r->off = off;
 }
 
 /* This region (it starts at addr) shows the pages of an open device, from off on. It counts as one
@@ -158,10 +169,12 @@ int vm_release(Vm *v, u64 start, u64 len) {
     i = vm_index(v, start);
     while (i < v->n && v->r[i].start < end) {
         struct CharOpen *chr = v->r[i].chr;
+        FileMem *fm = v->r[i].fm;
         vm_drop_pages(v, v->r[i].start, v->r[i].end);
         memmove(&v->r[i], &v->r[i + 1], (v->n - i - 1) * sizeof(VmRegion));
         v->n--;
         chardev_unref(chr);                 /* (after its pages left the page table: this may free them) */
+        fm_unref(fm);
     }
     return 0;
 }
@@ -220,7 +233,9 @@ int vm_protect(Vm *v, u64 start, u64 len, u32 prot) {
         u64 *e = pt_entry(v->pml4, a, 0);
         if (!e) { a = (a | 0x1FFFFF); continue; }
         if (!(*e & PTE_PRESENT)) continue;
-        *e = (*e & (PTE_ADDR | PTE_OWNED | PTE_PWT | PTE_PCD)) | (vm_pte_bits(prot) & ~PTE_OWNED);   /* owner + memory type stay */
+        *e = (*e & (PTE_ADDR | PTE_OWNED | PTE_COW | PTE_PWT | PTE_PCD)) | (vm_pte_bits(prot) & ~PTE_OWNED);   /* owner + memory type stay */
+        if (*e & PTE_COW) *e &= ~PTE_WRITE;                         /* shared with a fork: the first write copies it */
+        if (!(*e & PTE_OWNED) && vm_find(v, a) && vm_find(v, a)->kind == VMK_FILE) *e &= ~PTE_WRITE;   /* a file's own page: copied at the first write */
         __asm__ volatile("invlpg (%0)" ::"r"(a) : "memory");
     }
     if (end > start) smp_tlb_flush(v->pml4, start, end - start);    /* the other cores that run this program */
@@ -248,12 +263,25 @@ int vm_map_phys(Vm *v, u64 va, u64 phys, u32 prot, int cache) {
     return 1;
 }
 
-/* Take the page behind addr now (zeroed), with the region's rights. 1 = there */
+/* A page that was packed while memory was short (memory_squeeze): back into a fresh page. 1 = there, 3 = no memory */
+static int vm_unzip(Vm *v, u64 *e, u64 addr) {
+    VmRegion *r = vm_find(v, addr);
+    u64 p, k = (*e & PTE_ADDR) >> 12;
+    if (!(p = page_alloc_user())) return 3;
+    if (!(*e & PTE_ZIP) || (*e & PTE_PRESENT)) { pages_free(p, 1); return 1; }   /* (somebody was quicker while it looked for room) */
+    if (!zip_take(k, (u8 *)p)) { klog("Memory: a packed page was broken (address %p)", addr); memset((void *)p, 0, PAGE_SIZE); }
+    *e = p | vm_pte_bits(r ? r->prot : VM_R | VM_W);
+    v->pages++;
+    return 1;
+}
+
+/* Take the page behind addr now (zeroed), with the region's rights. 1 = there, 0 = no memory left */
 static int vm_take(Vm *v, VmRegion *r, u64 addr) {
     u64 *e = pt_entry(v->pml4, addr & ~0xFFFull, 1), p;
     if (!e) return 0;
     if (*e & PTE_PRESENT) return 1;
-    p = page_alloc();
+    if (*e & PTE_ZIP) return vm_unzip(v, e, addr) == 1;
+    p = page_alloc_user();                  /* (leaves the kernel's reserve alone) */
     if (!p) return 0;
     memset((void *)p, 0, PAGE_SIZE);
     *e = p | vm_pte_bits(r->prot);
@@ -261,12 +289,13 @@ static int vm_take(Vm *v, VmRegion *r, u64 addr) {
     return 1;
 }
 
+static int vm_file_page(Vm *v, VmRegion *r, u64 addr);
 /* Take every page of a range now (for the loader; Linux MAP_POPULATE) */
 int vm_commit(Vm *v, u64 start, u64 len) {
     u64 a;
     for (a = start & ~0xFFFull; a < start + len; a += PAGE_SIZE) {
         VmRegion *r = vm_find(v, a);
-        if (!r || !vm_take(v, r, a)) return 0;
+        if (!r || (r->kind == VMK_FILE ? vm_file_page(v, r, a) != 1 : !vm_take(v, r, a))) return 0;
     }
     return 1;
 }
@@ -279,17 +308,82 @@ int vm_fill(Vm *v, u64 dst, const u8 *src, u64 n) {
 
 /* A page fault in a program's memory. err: the processor's error code
    (bit 0 page was there, bit 1 write, bit 4 running code).
-   1 = repaired (go on), 0 = a real error */
+   1 = repaired (go on), 0 = a real error, 3 = right, but no memory is left (the program waits) */
+/* A file's page into the program: the file's own (read-only, shared), or a zero page behind its end */
+static int vm_file_page(Vm *v, VmRegion *r, u64 addr) {
+    u64 at = r->off + ((addr & ~0xFFFull) - r->start), *e;
+    if (at >= ((r->fm->size + PAGE_SIZE - 1) & ~0xFFFull) || at / PAGE_SIZE >= r->fm->pages) return vm_take(v, r, addr) ? 1 : 3;
+    if (!(e = pt_entry(v->pml4, addr & ~0xFFFull, 1))) return 3;
+    if (*e & PTE_PRESENT) return 1;
+    if (*e & PTE_ZIP) return vm_unzip(v, e, addr);           /* (its own copy, packed meanwhile) */
+    *e = ((u64)r->fm->data + at) | ((vm_pte_bits(r->prot) & ~PTE_OWNED) & ~PTE_WRITE);
+    return 1;
+}
+/* The first write to a file's page in a private mapping: the program gets its own copy */
+static int vm_file_copy(Vm *v, VmRegion *r, u64 addr) {
+    u64 *e = pt_entry(v->pml4, addr & ~0xFFFull, 0), p;
+    if (!e || !(*e & PTE_PRESENT) || (*e & PTE_OWNED)) return 0;
+    if (!(p = page_alloc_user())) return 3;
+    memcpy((void *)p, (void *)(*e & PTE_ADDR), PAGE_SIZE);
+    *e = p | vm_pte_bits(r->prot);
+    v->pages++;
+    __asm__ volatile("invlpg (%0)" ::"r"(addr & ~0xFFFull) : "memory");
+    smp_tlb_flush(v->pml4, addr & ~0xFFFull, PAGE_SIZE);
+    return 1;
+}
+
+/* A write to a page a fork shares: the last owner just writes, the others get their own copy.
+   1 = done, 3 = no memory, 0 = not such a page */
+static int vm_cow_break(Vm *v, u64 addr) {
+    u64 *e = pt_entry(v->pml4, addr & ~0xFFFull, 0), p, np;
+    if (!e || !(*e & PTE_PRESENT) || !(*e & PTE_COW)) return 0;
+    p = *e & PTE_ADDR;
+    if (!page_shared(p)) *e = (*e & ~PTE_COW) | PTE_WRITE;
+    else {
+        if (!(np = page_alloc_user())) return 3;
+        memcpy((void *)np, (void *)p, PAGE_SIZE);
+        page_release(p);
+        *e = np | ((*e & ~PTE_ADDR & ~PTE_COW) | PTE_WRITE | PTE_OWNED);
+    }
+    __asm__ volatile("invlpg (%0)" ::"r"(addr & ~0xFFFull) : "memory");
+    smp_tlb_flush(v->pml4, addr & ~0xFFFull, PAGE_SIZE);
+    return 1;
+}
+
+/* Bytes into another program's memory through the real pages (a fork's child): pages it shares are copied first */
+int vm_poke(Vm *v, u64 dst, const void *src, u64 n) {
+    for (u64 a = dst & ~0xFFFull; a < dst + n; a += PAGE_SIZE) {
+        VmRegion *r = vm_find(v, a);
+        u64 *e = pt_entry(v->pml4, a, 0);
+        if (e && !(*e & PTE_PRESENT) && (*e & PTE_ZIP) && vm_unzip(v, e, a) != 1) return 0;
+        if (r && (r->prot & VM_W) && vm_cow_break(v, a) == 3) return 0;
+    }
+    return copy_to_user(v->pml4, dst, src, n);
+}
+
 int vm_fault(Vm *v, u64 addr, u64 err) {
     VmRegion *r;
     if (!v || addr < U_PROGRAM || addr >= U_END) return 0;
-    if (err & 1) return 0;                  /* the page is there: the rights said no */
+    {   /* packed while memory was short: unpack it, wherever it was used */
+        u64 *e = pt_entry(v->pml4, addr & ~0xFFFull, 0);
+        if (e && !(*e & PTE_PRESENT) && (*e & PTE_ZIP)) return vm_unzip(v, e, addr);
+    }
+    if (err & 1) {                          /* the page is there: the rights said no -- unless it is a page to copy now */
+        r = vm_find(v, addr);
+        if (r && (err & 2) && (r->prot & VM_W)) {
+            int c = vm_cow_break(v, addr);
+            if (c) return c;
+        }
+        if (r && r->kind == VMK_FILE && (err & 2) && (r->prot & VM_W)) return vm_file_copy(v, r, addr);
+        return 0;
+    }
     r = vm_find(v, addr);
     if (!r || !r->prot || (r->kind == VMK_DEVICE && !chardev_lazy(r->chr))) return 0;   /* a driver's pages are mapped at mmap */
     if ((err & 2) && !(r->prot & VM_W)) return 0;
     if ((err & 16) && !(r->prot & VM_X)) return 0;
     if (r->kind == VMK_DEVICE) return chardev_map(v, r->chr, addr & ~0xFFFull, r->off + ((addr & ~0xFFFull) - r->start), r->prot) == 0;
-    return vm_take(v, r, addr);
+    if (r->kind == VMK_FILE) return vm_file_page(v, r, addr);
+    return vm_take(v, r, addr) ? 1 : 3;
 }
 
 /* Is the whole range inside regions? (Linux mremap tells "mapped" from "not mapped") */
@@ -314,15 +408,17 @@ void vm_limit(Vm *v, u64 bytes) { v->limit = bytes; }
 u64 vm_pages(Vm *v) { return v ? v->pages : 0; }
 
 /* fork: the whole memory again, for a new program. What a driver owns (DEVICE regions: shared memory, a
-   card's memory) stays shared, as MAP_SHARED is on Linux; every page of the program's own is copied now
-   (no copy-on-write yet: a fork costs as much as the program uses). 0 = no memory left */
+   card's memory) stays shared, as MAP_SHARED is on Linux. The program's own pages are shared too, read-only
+   for both (PTE_COW): the first write of either side copies that one page (vm_cow_break). So a fork costs
+   only its page tables, and a child that starts another program at once (fork + exec) copies nothing.
+   0 = no memory left */
 Vm *vm_copy(Vm *from, u64 *pml4) {
     Vm *v = vm_new(pml4);
     if (!v) return 0;
     while (v->cap < from->n) if (!vm_grow(v)) { vm_free(v); return 0; }
     memcpy(v->r, from->r, (u64)from->n * sizeof(VmRegion));
     v->n = from->n;
-    for (int i = 0; i < v->n; i++) chardev_ref(v->r[i].chr);
+    for (int i = 0; i < v->n; i++) { chardev_ref(v->r[i].chr); if (v->r[i].fm) v->r[i].fm->refs++; }
     v->brk_base = from->brk_base; v->brk_now = from->brk_now; v->limit = from->limit;
     for (int a = 128; a < 256; a++) {                               /* the program half, table by table */
         u64 *pdpt;
@@ -339,12 +435,19 @@ Vm *vm_copy(Vm *from, u64 *pml4) {
                 for (int d = 0; d < 512; d++) {
                     u64 va = (u64)a << 39 | (u64)b << 30 | (u64)c << 21 | (u64)d << 12, *e, p;
                     VmRegion *r;
+                    if (!(pt[d] & PTE_PRESENT) && (pt[d] & PTE_ZIP) && vm_unzip(from, &pt[d], va) != 1) { vm_free(v); return 0; }   /* packed: back first */
                     if (!(pt[d] & PTE_PRESENT)) continue;
                     r = vm_find(from, va);
                     if (!r) continue;                               /* not the program's (a window's picture): not taken along */
                     if (!(e = pt_entry(pml4, va, 1))) { vm_free(v); return 0; }
                     if (r->kind == VMK_DEVICE || !(pt[d] & PTE_OWNED)) { *e = pt[d]; continue; }   /* shared */
-                    if (!(p = page_alloc())) { vm_free(v); return 0; }
+                    if (page_share(pt[d] & PTE_ADDR)) {             /* shared until one of them writes */
+                        pt[d] = (pt[d] & ~PTE_WRITE) | PTE_COW;
+                        *e = pt[d];
+                        v->pages++;
+                        continue;
+                    }
+                    if (!(p = page_alloc_user())) { vm_free(v); return 0; }   /* (could not count it: a copy) */
                     memcpy((void *)p, (void *)(pt[d] & PTE_ADDR), PAGE_SIZE);
                     *e = p | (pt[d] & ~PTE_ADDR);
                     v->pages++;
@@ -352,5 +455,91 @@ Vm *vm_copy(Vm *from, u64 *pml4) {
             }
         }
     }
+    smp_tlb_flush(from->pml4, 0, 0);        /* the parent's pages are read-only now: here and on every core */
     return v;
+}
+
+/* --- Memory is short: pack pages that programs have not touched for a while ---------------------------
+   Like a clock hand: a page the processor marked as used (PTE_ACCESSED) loses the mark and stays; one
+   without it is packed (zip.c) and its memory given back. The next touch unpacks it (vm_unzip), the
+   program notices nothing but a short wait. Pages shared with others (fork, files, drivers, windows)
+   stay, and so do programs younger than 2 seconds (the kernel may still be filling them in).
+   From the force-quit window's clock at 85 % and when a program finds no room. -> pages given back */
+#define SQUEEZE_MAX 512
+static struct { u64 *e, phys; Vm *v; } sq[SQUEEZE_MAX];
+static int sq_n;
+
+/* One program: from its clock hand on (around once), until want pages are taken. 1 = it gave some */
+static int squeeze_one(Process *p, int want) {
+    u64 start = p->squeeze_at >= U_PROGRAM && p->squeeze_at < U_END ? p->squeeze_at : U_PROGRAM;
+    int took = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        u64 from = pass ? U_PROGRAM : start, to = pass ? start : U_END;
+        for (int a = (int)((from >> 39) & 511); a < 256; a++) {
+            u64 *pdpt;
+            if (!(p->pml4[a] & PTE_PRESENT)) continue;
+            pdpt = (u64 *)(p->pml4[a] & PTE_ADDR);
+            for (int b = (u64)a == ((from >> 39) & 511) ? (int)((from >> 30) & 511) : 0; b < 512; b++) {
+                u64 *pd, base_b = (u64)a << 39 | (u64)b << 30;
+                if (!(pdpt[b] & PTE_PRESENT)) continue;
+                pd = (u64 *)(pdpt[b] & PTE_ADDR);
+                for (int c = base_b == (from & ~0x3FFFFFFFull) ? (int)((from >> 21) & 511) : 0; c < 512; c++) {
+                    u64 *pt, base_c = base_b | (u64)c << 21;
+                    if (!(pd[c] & PTE_PRESENT)) continue;
+                    pt = (u64 *)(pd[c] & PTE_ADDR);
+                    for (int d = base_c == (from & ~0x1FFFFFull) ? (int)((from >> 12) & 511) : 0; d < 512; d++) {
+                        u64 e = pt[d], va = base_c | (u64)d << 12;
+                        VmRegion *r;
+                        if (va >= to) goto next_pass;
+                        if ((e & (PTE_PRESENT | PTE_OWNED)) != (PTE_PRESENT | PTE_OWNED) || (e & PTE_COW) || page_shared(e & PTE_ADDR)) continue;
+                        if (e & PTE_ACCESSED) { pt[d] = e & ~PTE_ACCESSED; continue; }      /* used lately: next time round maybe */
+                        if (!(r = vm_find(p->vm, va)) || r->kind == VMK_DEVICE) continue;
+                        pt[d] = e & ~PTE_PRESENT;                                           /* nobody may write it any more ... */
+                        sq[sq_n].e = &pt[d]; sq[sq_n].phys = e & PTE_ADDR; sq[sq_n].v = p->vm;
+                        sq_n++;
+                        took = 1;
+                        if (--want <= 0 || sq_n >= SQUEEZE_MAX) { p->squeeze_at = va + PAGE_SIZE; return took; }
+                    }
+                }
+            }
+        }
+    next_pass:;
+    }
+    p->squeeze_at = start;
+    return took;
+}
+
+/* -> pages given back. The biggest program first (it most likely fills the memory), then the others */
+u64 memory_squeeze(u64 want) {
+    static int hand;
+    static u64 *flushed[MAX_PROCS];
+    int nf = 0, big = -1;
+    u64 freed = 0, most = 0;
+    if (want > SQUEEZE_MAX) want = SQUEEZE_MAX;
+    sq_n = 0;
+    for (int k = 0; k < MAX_PROCS; k++) {
+        Process *p = &procs[k];
+        if (p->state == PS_FREE || p->state == PS_DEAD || p->kernel || !p->vm || p->borrowed || !p->pml4) continue;
+        if (ticks - p->start_tick < 2000) continue;
+        if (p->vm->pages > most) { most = p->vm->pages; big = k; }
+    }
+    if (big >= 0 && squeeze_one(&procs[big], (int)want)) flushed[nf++] = procs[big].pml4;
+    for (int k = 0; k < MAX_PROCS && (u64)sq_n < want; k++) {
+        int i = (hand + k) % MAX_PROCS;
+        Process *p = &procs[i];
+        if (i == big || p->state == PS_FREE || p->state == PS_DEAD || p->kernel || !p->vm || p->borrowed || !p->pml4) continue;
+        if (ticks - p->start_tick < 2000) continue;
+        if (squeeze_one(p, (int)want - sq_n) && nf < MAX_PROCS) flushed[nf++] = p->pml4;
+    }
+    hand = (hand + 1) % MAX_PROCS;
+    for (int i = 0; i < nf; i++) smp_tlb_flush(flushed[i], 0, 0);   /* ... on any core: then its last bytes are in memory */
+    for (int i = 0; i < sq_n; i++) {
+        u64 k = zip_keep((const u8 *)sq[i].phys);
+        if (!k) { *sq[i].e |= PTE_PRESENT; continue; }                 /* does not get smaller: it stays as it was */
+        *sq[i].e = (k << 12) | PTE_ZIP;
+        page_release(sq[i].phys);
+        if (sq[i].v->pages) sq[i].v->pages--;
+        freed++;
+    }
+    return freed;
 }

@@ -9,7 +9,8 @@
    Like the Nvidia module: built as a position-independent ELF file
    (/drivers/wifi/wifi.mod on the stick), System V calling convention on
    its side (SYSV), only fixed-size types cross the bridge. The kernel calls
-   it on a stack of its own, with interrupts off: one thing at a time.
+   it on a stack of its own, from a worker of its own (kernel/wifi.c) with
+   interrupts on and without the kernel lock: one thing at a time.
    The card's interrupts are not used: the kernel calls poll() often, and
    while the driver waits for the card it keeps checking the card itself. */
 #ifndef COLIBRI_WIFI_BRIDGE_H

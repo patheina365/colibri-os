@@ -9,7 +9,8 @@
 #define TITLE_H     40
 #define RADIUS      14
 #define BAR_H       32
-#define DOCK_H      74
+static int cfg_dock_icon = 52;            /* the dock's icons (Settings > Appearance > Dock): the dock is 22 taller */
+#define DOCK_H      (cfg_dock_icon + 22)
 #define BLUR        36
 
 typedef struct {
@@ -178,6 +179,11 @@ static void anim_geometry(Window *w, int *X, int *Y, int *scale, int *alpha) {
 }
 
 /* --- Colours depending on the settings ----------------------------------- */
+static int force_quit_click(void);               /* forcequit.c: the window that ends programs when memory is full */
+static int force_quit_key(InputEvent *e);
+static void force_quit_tick(void);
+static void draw_force_quit(void);
+static void force_quit_glass(void);
 static Color text_color(void) { return cfg_dark ? RGB(245, 246, 250) : RGB(24, 26, 32); }
 static Color text_gray(void) { return cfg_dark ? RGB(170, 176, 190) : RGB(90, 96, 110); }
 static Color glass_tint(int strong) {
@@ -365,7 +371,8 @@ static int wallpaper_unpack(int nr) {
     dst = node_find("/system/wallpaper.raw");
     if (!dst) dst = node_create("/system/wallpaper.raw", 0);
     if (!dst) return 0;
-    if (dst->capacity) pages_free((u64)dst->data, dst->capacity / PAGE_SIZE);
+    if (dst->fm) { fm_unref(dst->fm); dst->fm = 0; }
+    else if (dst->capacity) pages_free((u64)dst->data, dst->capacity / PAGE_SIZE);
     dst->data = wall_raw;
     dst->size = need;
     dst->capacity = 0;                              /* not its own memory (see Node) */
@@ -452,6 +459,7 @@ int setting_get(int nr) {
     if (nr == SET_BRIGHTNESS_REAL) return brightness_real();
     if (nr == SET_LANGUAGE) return lang_get();
     if (nr == SET_KEYBOARD) return input_layout();
+    if (nr == SET_DOCK_SIZE) return cfg_dock_icon;
     return 0;
 }
 
@@ -475,6 +483,16 @@ void setting_set(int nr, int value) {
     }
     if (nr == SET_LANGUAGE) {                           /* every window draws its texts again */
         if (value == lang_get() || !lang_set(value)) return;
+        broadcast_event(EV_REDRAW);
+        mark_all_dirty();
+        return;
+    }
+    if (nr == SET_DOCK_SIZE) {                          /* the dock draws itself anew, windows keep clear of it */
+        if (value < 36) value = 36;
+        if (value > 72) value = 72;
+        if (value == cfg_dock_icon) return;
+        cfg_dock_icon = value;
+        prefs_set_int("system.dock_size", C_PREF_INT, value);
         broadcast_event(EV_REDRAW);
         mark_all_dirty();
         return;
@@ -517,6 +535,8 @@ static void load_settings(void) {
     cfg_dark = prefs_get_int("system.dark", 0) != 0;
     cfg_accent = (u32)prefs_get_int("system.accent", 0x2EC4B6) & 0xFFFFFF;
     input_layout_set((int)prefs_get_int("system.keyboard", C_KEYS_DE));
+    cfg_dock_icon = (int)prefs_get_int("system.dock_size", 52);
+    if (cfg_dock_icon < 36 || cfg_dock_icon > 72) cfg_dock_icon = 52;
 }
 
 /* --- Notifications: cards at the top right, like on the Mac ---------------
@@ -838,6 +858,11 @@ int window_create(int pid, int width, int height, const char *title, u64 *user_b
         if (w->fs_h > screen_h - BAR_H - TITLE_H - DOCK_H - 20) w->fs_h = screen_h - BAR_H - TITLE_H - DOCK_H - 20;
         w->fs_x = (screen_w - w->fs_w) / 2;
         w->fs_y = BAR_H + 8;
+    }
+    if (!(flags & WINDOW_FULLSCREEN)) {     /* it ends above the dock (the offset for "several windows" may not push it under) */
+        int bottom = screen_h - DOCK_H - 14 - TITLE_H - height;
+        if (w->y > bottom) w->y = bottom;
+        if (w->y < BAR_H + 8) w->y = BAR_H + 8;
     }
     window_mark_dirty(w);
     mark_dirty(0, screen_h - DOCK_H - 30, screen_w, DOCK_H + 30);
@@ -1532,6 +1557,17 @@ static u64 unlock_start;
 #define UNLOCK_MS 450
 
 /* advance animations: redraw their area, end finished ones */
+#define LOCK_ANIM_MS 200
+static u64 lock_menu_since, lock_sel_since;     /* the lock screen: when its menu opened/closed, when someone else was picked */
+static int lock_menu_open, lock_prev_sel = -1;
+static void lock_power_dirty(void);
+static int lock_avatar_y(void);
+/* 0..256 of an animation that started then: fast at first, gentle at the end */
+static int ease_since(u64 since, int ms) {
+    u64 t = since ? time_ms() - since : (u64)ms;
+    int p = t >= (u64)ms ? 256 : (int)(t * 256 / ms);
+    return 256 - (256 - p) * (256 - p) / 256;
+}
 static void anim_step(void) {
     int i, any = 0;
     if (!anim_running) return;
@@ -1556,6 +1592,14 @@ static void anim_step(void) {
         window_mark_dirty(g);
         if (anim_progress(g) >= 256) { pages_free((u64)g->buffer, g->pages); g->used = 0; }
         else any = 1;
+    }
+    if (lock_menu_since) {                        /* the lock screen's menu fading in or out */
+        lock_power_dirty();
+        if (time_ms() - lock_menu_since >= LOCK_ANIM_MS) lock_menu_since = 0; else any = 1;
+    }
+    if (lock_sel_since) {                         /* someone else picked: the circles grow and shrink */
+        mark_dirty(0, lock_avatar_y() - 10, screen_w, 130);
+        if (time_ms() - lock_sel_since >= LOCK_ANIM_MS + 60) lock_sel_since = 0; else any = 1;
     }
     if (unlock_start) {                           /* the lock screen sliding away */
         mark_dirty(0, 0, screen_w, screen_h);
@@ -1610,10 +1654,12 @@ static int lock_person_x(int k) { return screen_w / 2 + (k * 2 - (lock_people_n 
 static void draw_person(int k, int ay, Color accent) {
     char init[2];
     const char *name = users_name(lock_people[k]);
-    int picked = lock_people[k] == lock_sel, size = picked ? 76 : 56, x = lock_person_x(k), w;
+    int picked = lock_people[k] == lock_sel, x = lock_person_x(k), w;
+    int e = ease_since(lock_sel_since, LOCK_ANIM_MS + 60), was = lock_people[k] == lock_prev_sel;
+    int grow = picked ? (was ? 256 : e) : (was ? 256 - e : 0);       /* 0 = small, 256 = big (picked) */
+    int size = 56 + 20 * grow / 256, y = ay + 10 - 10 * grow / 256;
     Color white = RGB(255, 255, 255);
-    int y = picked ? ay : ay + 10;
-    draw_circle(x - size / 2, y, size, picked ? accent : RGBA(255, 255, 255, 60));
+    draw_circle(x - size / 2, y, size, grow > 128 ? accent : RGBA(255, 255, 255, 60));
     init[0] = name[0] >= 'a' && name[0] <= 'z' ? name[0] - 32 : name[0];
     init[1] = 0;
     w = text_width(init, picked ? FONT_TITLE : FONT_LARGE);
@@ -1624,7 +1670,6 @@ static void draw_person(int k, int ay, Color accent) {
 
 /* the power button at the bottom right of the lock screen: a click opens a
    small menu (Shut Down / Restart) right above it */
-static int lock_menu_open;
 static i64 lock_wait_shown;
 #define LOCK_BTN 44
 static void lock_power_rect(int *x, int *y) { *x = screen_w - 28 - LOCK_BTN; *y = screen_h - 28 - LOCK_BTN; }
@@ -1639,14 +1684,18 @@ static void draw_power_symbol(int cx, int cy, int r, Color c) {
 static void lock_power_draw(void) {
     int x, y;
     lock_power_rect(&x, &y);
-    gfx_round_rect(x, y, LOCK_BTN, LOCK_BTN, LOCK_BTN / 2, RGBA(255, 255, 255, lock_menu_open ? 90 : 45));
+    int e = ease_since(lock_menu_since, LOCK_ANIM_MS), vis = lock_menu_open ? e : 256 - e;    /* 0..256: how much of the menu shows */
+    gfx_round_rect(x, y, LOCK_BTN, LOCK_BTN, LOCK_BTN / 2, RGBA(255, 255, 255, 45 + 45 * vis / 256));
     draw_power_symbol(x + LOCK_BTN / 2, y + LOCK_BTN / 2 + 1, 9, RGB(255, 255, 255));
-    if (lock_menu_open) {
-        int mw = 170, mh = 2 * 36 + 12, mx0 = x + LOCK_BTN - mw, my0 = y - 10 - mh;
-        gfx_round_rect(mx0, my0, mw, mh, 12, RGBA(30, 32, 40, 210));
-        gfx_text(mx0 + 18, my0 + 6 + (36 - font_height(FONT_NORMAL)) / 2, tr("Shut Down"), FONT_NORMAL, RGB(255, 255, 255));
-        gfx_fill(mx0 + 12, my0 + 6 + 36, mw - 24, 1, RGBA(255, 255, 255, 40));
-        gfx_text(mx0 + 18, my0 + 6 + 36 + (36 - font_height(FONT_NORMAL)) / 2, tr("Restart"), FONT_NORMAL, RGB(255, 255, 255));
+    if (vis > 0) {                                  /* it fades in and rises a little, like the bar's menus */
+        int mw = 170, mh = 2 * 36 + 12, mx0 = x + LOCK_BTN - mw, my0 = y - 10 - mh + 8 * (256 - vis) / 256;
+        int hover = mx >= mx0 && mx < mx0 + mw && my >= my0 + 6 && my < my0 + 6 + 72 && lock_menu_open ? 1 + (my >= my0 + 6 + 36) : 0;
+        gfx_drop_shadow(mx0, my0, mw, mh, 12, 16, 60 * vis / 256, 6);
+        gfx_round_rect(mx0, my0, mw, mh, 12, RGBA(30, 32, 40, 220 * vis / 256));
+        if (hover) gfx_round_rect(mx0 + 6, my0 + 6 + (hover - 1) * 36, mw - 12, 36, 8, RGBA(255, 255, 255, 34 * vis / 256));
+        gfx_text(mx0 + 18, my0 + 6 + (36 - font_height(FONT_NORMAL)) / 2, tr("Shut Down"), FONT_NORMAL, RGBA(255, 255, 255, 255 * vis / 256));
+        gfx_fill(mx0 + 12, my0 + 6 + 36, mw - 24, 1, RGBA(255, 255, 255, 40 * vis / 256));
+        gfx_text(mx0 + 18, my0 + 6 + 36 + (36 - font_height(FONT_NORMAL)) / 2, tr("Restart"), FONT_NORMAL, RGBA(255, 255, 255, 255 * vis / 256));
     }
 }
 static void lock_power_dirty(void) {
@@ -1654,15 +1703,24 @@ static void lock_power_dirty(void) {
     lock_power_rect(&x, &y);
     mark_over(x + LOCK_BTN - 180, y - 120, 190, 120 + LOCK_BTN + 4);
 }
+static void lock_menu_toggle(void) {
+    lock_menu_open = !lock_menu_open;
+    lock_menu_since = time_ms() ? time_ms() : 1;
+    anim_running = 1;
+    lock_power_dirty();
+}
 static void lock_click(void) {
     int x, y;
     lock_power_rect(&x, &y);
-    if (mx >= x && mx < x + LOCK_BTN && my >= y && my < y + LOCK_BTN) { lock_menu_open = !lock_menu_open; lock_power_dirty(); return; }
+    if (mx >= x && mx < x + LOCK_BTN && my >= y && my < y + LOCK_BTN) { lock_menu_toggle(); return; }
     if (lock_people_n > 1 && !lock_menu_open) {                  /* a click on a person picks them */
         int ay = lock_avatar_y();
         for (int k = 0; k < lock_people_n; k++)
             if (mx >= lock_person_x(k) - 50 && mx < lock_person_x(k) + 50 && my >= ay - 4 && my < ay + 112 && lock_people[k] != lock_sel) {
+                lock_prev_sel = lock_sel;
                 lock_sel = lock_people[k];
+                lock_sel_since = time_ms() ? time_ms() : 1;
+                anim_running = 1;
                 memset(lock_pw, 0, sizeof(lock_pw));
                 lock_len = 0;
                 lock_msg_until = 0;
@@ -1672,8 +1730,7 @@ static void lock_click(void) {
     }
     if (lock_menu_open) {
         int mw = 170, mh = 2 * 36 + 12, mx0 = x + LOCK_BTN - mw, my0 = y - 10 - mh;
-        lock_menu_open = 0;
-        lock_power_dirty();
+        lock_menu_toggle();
         if (mx >= mx0 && mx < mx0 + mw && my >= my0 + 6 && my < my0 + 6 + 72) {
             int restart = my >= my0 + 6 + 36;
             klog(restart ? "Lock screen: restart" : "Lock screen: shut down");
@@ -1781,13 +1838,16 @@ int compositor_lock(void) {
 
 static void lock_key(InputEvent *e) {
     int k = e->key;
-    if (lock_menu_open && k == K_ESC) { lock_menu_open = 0; lock_power_dirty(); return; }
+    if (lock_menu_open && k == K_ESC) { lock_menu_toggle(); return; }
     if (sudo_locked_out() || sudo_wait_seconds() > 0) { memset(lock_pw, 0, sizeof(lock_pw)); lock_len = 0; return; }   /* no typing now */
     if ((k == K_LEFT || k == K_RIGHT) && lock_people_n > 1) {          /* the next / the one before in the row */
         int at = 0;
         for (int j = 0; j < lock_people_n; j++) if (lock_people[j] == lock_sel) at = j;
         at = (at + (k == K_RIGHT ? 1 : lock_people_n - 1)) % lock_people_n;
+        lock_prev_sel = lock_sel;
         lock_sel = lock_people[at];
+        lock_sel_since = time_ms() ? time_ms() : 1;
+        anim_running = 1;
         memset(lock_pw, 0, sizeof(lock_pw));
         lock_len = 0;
         lock_msg_until = 0;
@@ -1998,6 +2058,7 @@ static void compose(void) {
             {
                 char w_[64], c_[8];
                 if (usb_trust_pending(w_, sizeof(w_), c_)) include_glass((screen_w - TRUST_W) / 2, (screen_h - TRUST_H) / 2 - 40, TRUST_W, TRUST_H);
+                force_quit_glass();
             }
             for (i = 0; i < order_n; i++) {
                 Window *w = &windows[order[i]];
@@ -2034,6 +2095,7 @@ static void compose(void) {
     }
     draw_dnd();                                                 /* something carried from one program to another */
     draw_notes();
+    draw_force_quit();
     draw_light();
     draw_trust();
     draw_no_keyboard();
@@ -2333,6 +2395,7 @@ static int fs_title_click(void) {
 static void mouse_down(void) {
     int id;
     if (locked) { lock_click(); return; }
+    if (force_quit_click()) return;
     if (fs_peek && ((id = window_at(mx, my)) < 0 || !(windows[id].flags & WINDOW_PANEL)) && !(fs_top == 256 && my < BAR_H + TITLE_H)) fs_peek = 0;
     if ((id = note_at(mx, my)) >= 0) { note_remove(id); return; }   /* a click closes a notification */
     if (fs_title_click()) return;
@@ -2542,6 +2605,7 @@ static void handle_key(InputEvent *e) {
         if (kind == 1 && e->key == K_ENTER) { usb_trust_answer(1); return; }
     }
     if (locked) { lock_key(e); return; }
+    if (force_quit_key(e)) return;
     if (dnd.state == 1 && e->key == K_ESC) { dnd_cancel(); return; }   /* carrying: Esc lets it go nowhere */
     if ((e->key == 'l' || e->key == 'L') && e->ctrl && e->alt) {   /* Ctrl+Alt+L: lock */
         if (compositor_lock() < 0) toast(tr("To lock the screen, give yourself a password first: Settings > Users."));
@@ -2652,6 +2716,7 @@ static void shell_keep_alive(void) {
     if (setup_check()) return;
     ssh_service();
     services_tick();
+    force_quit_tick();
 }
 
 static volatile int redraw_all_wanted;

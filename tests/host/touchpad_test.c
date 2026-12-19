@@ -92,6 +92,35 @@ int main(void) {
     { int f[][4] = {{1, 1, 500, 500}}; run(&t, &m, 1, f, 2, 0, 5000, ev); }
     { int f[][4] = {{1, 2, 900, 500}}; run(&t, &m, 1, f, 0, 0, 5005, ev); }
     must("one finger per message: both are there", t.f[0].used + t.f[1].used + t.f[2].used == 2);
+    /* dragging: tap, touch again at once, move, lift */
+    memset(&t, 0, sizeof(t)); t.xmax = 4000; t.ymax = 2500;
+    { int f[][4] = {{1, 3, 1000, 1000}}; run(&t, &m, 1, f, 1, 0, 6000, ev); }
+    { int f[][4] = {{0, 3, 1000, 1000}}; n = run(&t, &m, 1, f, 1, 0, 6080, ev); }
+    must("drag: the tap clicks first", n == 2 && ev[0].buttons == 1 && ev[1].buttons == 0);
+    { int f[][4] = {{1, 4, 1000, 1000}}; n = run(&t, &m, 1, f, 1, 0, 6200, ev); }
+    must("drag: touched again at once: the button goes down", n == 1 && ev[0].buttons == 1);
+    { int f[][4] = {{1, 4, 1400, 1000}}; n = run(&t, &m, 1, f, 1, 0, 6600, ev); }
+    must("drag: moving (even after a pause) keeps it down", n == 1 && ev[0].dx == 140 && ev[0].buttons == 1);
+    { int f[][4] = {{0, 4, 1400, 1000}}; n = run(&t, &m, 1, f, 1, 0, 7000, ev); }
+    must("drag: lifting lets go (no extra click)", n == 1 && ev[0].buttons == 0);
+    { int f[][4] = {{1, 5, 1000, 1000}}; n = run(&t, &m, 1, f, 1, 0, 7100, ev); }
+    must("after a drag a touch is only a touch", n == 0);
+    { int f[][4] = {{0, 5, 1000, 1000}}; run(&t, &m, 1, f, 1, 0, 7200, ev); }
+    /* a double tap stays a double click */
+    { int f[][4] = {{1, 6, 1000, 1000}}; run(&t, &m, 1, f, 1, 0, 8000, ev); }
+    { int f[][4] = {{0, 6, 1000, 1000}}; run(&t, &m, 1, f, 1, 0, 8080, ev); }
+    { int f[][4] = {{1, 7, 1000, 1000}}; n = run(&t, &m, 1, f, 1, 0, 8150, ev); }
+    { int f[][4] = {{0, 7, 1000, 1000}}; n = run(&t, &m, 1, f, 1, 0, 8230, ev); }
+    must("double tap: the second click comes on lifting", n == 1 && ev[0].buttons == 0);
+    /* pressing the pad with the thumb at the bottom, moving another finger: a left drag, no scrolling */
+    memset(&t, 0, sizeof(t)); t.xmax = 4000; t.ymax = 2500;
+    { int f[][4] = {{1, 1, 1000, 2400}, {1, 2, 2000, 1000}}; run(&t, &m, 2, f, 2, 0, 9000, ev); }
+    { int f[][4] = {{1, 1, 1000, 2400}, {1, 2, 2000, 1000}}; n = run(&t, &m, 2, f, 2, 1, 9050, ev); }
+    must("thumb presses at the bottom: the left button", n == 1 && ev[0].buttons == 1);
+    { int f[][4] = {{1, 1, 1010, 2410}, {1, 2, 2400, 1000}}; n = run(&t, &m, 2, f, 2, 1, 9100, ev); }
+    must("the other finger moves: the pointer follows, button held", n == 1 && ev[0].dx == 140 && ev[0].buttons == 1 && !ev[0].wheel);
+    { int f[][4] = {{1, 1, 1010, 2410}, {1, 2, 2400, 1000}}; n = run(&t, &m, 2, f, 2, 0, 9200, ev); }
+    must("... and let go", n == 1 && ev[0].buttons == 0);
     printf("%d failed\n", bad);
     {   /* a forged device: sizes and counts of 4 billion must not keep the kernel busy or overflow */
         static const uint8_t forged[] = {0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03,

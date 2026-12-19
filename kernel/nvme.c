@@ -29,6 +29,10 @@ static void nvme_w32(NvmeCtl *c, u32 off, u32 v) { *(volatile u32 *)(c->regs + o
 static u64 nvme_r64(NvmeCtl *c, u32 off) { return nvme_r32(c, off) | (u64)nvme_r32(c, off + 4) << 32; }
 static void nvme_w64(NvmeCtl *c, u32 off, u64 v) { nvme_w32(c, off, (u32)v); nvme_w32(c, off + 4, (u32)(v >> 32)); }
 
+/* One command at a time. A worker (the stick saving, when Colibri lives on this SSD)
+   waits for the SSD without the kernel lock; see DevLock in smp.c */
+static DevLock nvme_lock;
+
 /* wait until (CSTS & mask) == want; 0 = ok */
 static int nvme_wait_ready(NvmeCtl *c, u32 want, u32 ms) {
     u64 until = time_ms() + ms;
@@ -98,8 +102,8 @@ static int nvme_read(int unit, u64 lba, u32 count, void *out) {
     NvmeCtl *c = &nvmes[unit];
     u8 *p = out;
     int r = 0;
-    u64 f = irq_save();
     u32 per = c->max_bytes / c->block;
+    if (!devlock_take(&nvme_lock)) return -1;
     while (count) {
         u32 n = count < per ? count : per, cmd[16] = {0};
         cmd[0] = 0x02;                                     /* Read -- the only I/O command used */
@@ -112,7 +116,7 @@ static int nvme_read(int unit, u64 lba, u32 count, void *out) {
         memcpy(p, c->buf, n * c->block);
         p += n * c->block; lba += n; count -= n;
     }
-    irq_restore(f);
+    devlock_give(&nvme_lock);
     return r;
 }
 
@@ -121,8 +125,8 @@ static int nvme_write(int unit, u64 lba, u32 count, const void *in) {
     NvmeCtl *c = &nvmes[unit];
     const u8 *p = in;
     int r = 0;
-    u64 f = irq_save();
     u32 per = c->max_bytes / c->block;
+    if (!devlock_take(&nvme_lock)) return -1;
     while (count) {
         u32 n = count < per ? count : per, cmd[16] = {0};
         memcpy(c->buf, p, n * c->block);
@@ -135,18 +139,18 @@ static int nvme_write(int unit, u64 lba, u32 count, const void *in) {
         if (s) { klog("NVMe: writing block %lu failed (%d)", lba, s); r = -1; break; }
         p += n * c->block; lba += n; count -= n;
     }
-    irq_restore(f);
+    devlock_give(&nvme_lock);
     return r;
 }
 
 static int nvme_flush(int unit) {                          /* the SSD's cache onto its cells */
     NvmeCtl *c = &nvmes[unit];
     u32 cmd[16] = {0};
-    u64 f = irq_save();
+    if (!devlock_take(&nvme_lock)) return -1;
     cmd[0] = 0x00;
     cmd[1] = c->nsid;
     int s = nvme_cmd(c, 1, cmd, 0);
-    irq_restore(f);
+    devlock_give(&nvme_lock);
     return s ? -1 : 0;
 }
 
@@ -155,15 +159,16 @@ static int nvme_info(int unit, char *out, int max) {
     NvmeCtl *c = &nvmes[unit];
     int n = text_add(out, max, 0, "  Serial %s, firmware %s\n", c->serial, c->firmware);
     u32 cmd[16] = {0};
-    u64 f = irq_save();
+    u8 h[512];                                             /* (a copy: the buffer is free again for others) */
+    if (!devlock_take(&nvme_lock)) return n;
     cmd[0] = 0x02;                                         /* Get Log Page */
     cmd[1] = 0xFFFFFFFF;
     nvme_buf_cmd(cmd, c, 512);
     cmd[10] = 0x02 | (512 / 4 - 1) << 16;
     int s = nvme_cmd(c, 0, cmd, 0);
-    irq_restore(f);
+    if (!s) memcpy(h, c->buf, 512);
+    devlock_give(&nvme_lock);
     if (s) return text_add(out, max, n, "  Health: the SSD did not give it (%d)\n", s);
-    u8 *h = c->buf;
     int temp = (int)(h[1] | h[2] << 8) - 273;
     u64 hours = *(u64 *)(h + 128), written = *(u64 *)(h + 48), cycles = *(u64 *)(h + 112), errors = *(u64 *)(h + 160);
     n = text_add(out, max, n, "  Health: %s, %d C, %u%% worn, %u%% spare left\n",

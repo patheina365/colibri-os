@@ -17,6 +17,7 @@
 #define L_AT_FDCWD   (-100)
 
 /* Linux flag bits (the numbers come from the Linux headers) */
+#define LX_MAP_SHARED           0x01
 #define LX_MAP_FIXED            0x10
 #define LX_MAP_ANONYMOUS        0x20
 #define LX_MAP_POPULATE         0x8000
@@ -159,6 +160,18 @@ static i64 lx_mmap(u64 addr, u64 len, u64 prot, u64 flags, int fd, u64 off) {
         if (!o->node || o->node->is_dir) return -C_EINVAL;   /* /dev/zero etc. would come here: not needed yet */
     }
     if ((flags & LX_MAP_FIXED_NOREPLACE) && addr && !vm_is_free(v, addr, addr + len)) return -C_EEXIST;
+    if (o && off < o->node->size && !((flags & LX_MAP_SHARED) && (prot & 2))) {
+        /* A file, read or private: the program sees the file's own pages (shared with every other program
+           that maps it, like libpython for each Python), and copies a page only when it writes to it */
+        FileMem *fm = node_share(o->node);
+        if (fm) {
+            a = vm_reserve(v, addr, len, prot & 7, fixed, VMK_FILE);
+            if (!a) { fm_unref(fm); return -C_ENOMEM; }
+            vm_set_file(v, a, fm, off);
+            if (flags & LX_MAP_POPULATE) vm_commit(v, a, len);
+            return a;
+        }
+    }
     a = vm_reserve(v, addr, len, prot & 7, fixed, VMK_MEMORY);
     if (!a) return -C_ENOMEM;
     if (o && off < o->node->size) {
@@ -385,7 +398,7 @@ static i64 lx_clone(Frame *f, u64 a, u64 b, u64 c, u64 d, u64 e) {
             Thread *t = 0;
             for (int i = 0; i < MAX_THREADS; i++) if (threads[i].tid == ret) t = &threads[i];
             if ((a & LX_CLONE_PARENT_SETTID) && user_ok(c, 4)) *(u32 *)c = (u32)ret;
-            if (p && (a & LX_CLONE_CHILD_SETTID)) { u32 tid = (u32)ret; copy_to_user(p->pml4, d, (const u8 *)&tid, 4); }
+            if (p && (a & LX_CLONE_CHILD_SETTID)) { u32 tid = (u32)ret; vm_poke(p->vm, d, (const u8 *)&tid, 4); }
             if (t && (a & LX_CLONE_CHILD_CLEARTID)) t->clear_tid = d;
         }
         return ret;

@@ -3,7 +3,7 @@
    The kernel runs only this app (no desktop, no taskbar) until it sets
    system.setup_done. Steps:
      Language (English or Deutsch: the rest follows at once) -> Welcome -> Where should Colibri live? (only from a stick: on the SSD or not)
-     -> Your account (name + password) -> Look (light/dark, glass)
+     -> Your account (name + password) -> Look (light/dark, glass) -> Wallpaper
      -> Internet (cable or Wi-Fi) -> Where are you? (one city gives the time
      zone and summer time; the time comes from the internet, without it you
      set the clock once) -> Your keyboard and mouse -> Done (+ a little show)
@@ -20,7 +20,7 @@
 #include <time.h>
 #include <strings.h>
 
-enum { S_LANGUAGE, S_WELCOME, S_DISK, S_ACCOUNT, S_LOOK, S_NET, S_PLACE, S_DEVICES, S_DONE, S_COUNT };
+enum { S_LANGUAGE, S_WELCOME, S_DISK, S_ACCOUNT, S_LOOK, S_WALLPAPER, S_NET, S_PLACE, S_DEVICES, S_DONE, S_COUNT };
 
 #define CARD_W 680
 #define CARD_H 500
@@ -479,10 +479,21 @@ static void draw_look(void) {
             if (c_ui_hover(&ui, cx, y, cw, ch) && ui.clicked && !on) c_pref_set_int("system.glass", C_PREF_BOOL, i == 0);
         }
     }
-    if (c_button(&win, &ui, card_x + CARD_W - PAD - 140, card_y + CARD_H - 80, 140, 36, "Continue", 1) || ui.key == K_ENTER) { ui.key = 0; next_step(S_NET); }
+    if (c_button(&win, &ui, card_x + CARD_W - PAD - 140, card_y + CARD_H - 80, 140, 36, "Continue", 1) || ui.key == K_ENTER) { ui.key = 0; next_step(S_WALLPAPER); }
     key_hint(c_setting(SET_GLASS_LOCKED) ? "\xe2\x86\x90\xe2\x86\x92 light/dark"
                                          : "\xe2\x86\x90\xe2\x86\x92 light/dark   Space glass");
     if (c_button(&win, &ui, card_x + PAD, card_y + CARD_H - 80, 100, 36, "Back", 0) || ui.key == K_ESC) { ui.key = 0; next_step(S_ACCOUNT); }
+}
+
+/* The wallpaper: the pictures in two rows; the screen behind the card changes with the choice
+   (the system unpacks the picture and every window gets EV_REDRAW, see main) */
+static void draw_wallpaper(void) {
+    int w = 340, y = card_y + 36;
+    center_text(y, "Choose a Wallpaper", C_FONT_LARGE, c_theme.text);
+    center_text(y + 38, "You can change it any time in Settings.", C_FONT_NORMAL, c_theme.text_dim);
+    c_wallpaper_picker(&win, &ui, card_x + (CARD_W - w) / 2, y + 80, w, 2, 1);
+    if (main_button("Continue")) next_step(S_NET);
+    if (back_button()) next_step(S_LOOK);
 }
 
 /* the card's maker, from the kernel's one list (the device manager) */
@@ -645,7 +656,7 @@ static void draw_net(void) {
     } else {                                            /* no Wi-Fi: a cable, or later */
         if (net_cable(cards, n, x, w, y, bx, by)) return;
     }
-    if (c_button(&win, &ui, card_x + PAD, by, 100, 36, "Back", 0) || ui.key == K_ESC) { ui.key = 0; next_step(S_LOOK); }
+    if (c_button(&win, &ui, card_x + PAD, by, 100, 36, "Back", 0) || ui.key == K_ESC) { ui.key = 0; next_step(S_WALLPAPER); }
 }
 
 /* Your keyboard and mouse: Colibri remembers them. A fake "keyboard" (a USB
@@ -1097,6 +1108,7 @@ static void draw(void) {
     case S_ACCOUNT: draw_account(); break;
     case S_PLACE: draw_place(); break;
     case S_LOOK: draw_look(); break;
+    case S_WALLPAPER: draw_wallpaper(); break;
     case S_NET: draw_net(); break;
     case S_DEVICES: draw_devices(); break;
     case S_DONE: draw_done(); break;
@@ -1126,7 +1138,12 @@ int main(void) {
                 ui.focus = ui.focus >= (has_password ? 2 : 3) ? 1 : ui.focus + 1;
                 e.key = 0;
             }
-            if (e.type == EV_REDRAW) { c_theme_load(); full_redraw = 1; }
+            if (e.type == EV_REDRAW) {
+                static int shown = -1;                  /* another wallpaper chosen: the screen behind the card follows */
+                c_theme_load();
+                full_redraw = 1;
+                if (shown != c_setting(SET_WALLPAPER) && c_load_wallpaper(wallpaper, win.pw, win.ph)) shown = c_setting(SET_WALLPAPER);
+            }
             c_ui_event(&ui, &e);
         }
         {

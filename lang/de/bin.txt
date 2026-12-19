@@ -114,3 +114,11 @@ on again
 = wieder an
 usage: services | sudo services start|stop|off|on NAME
 = Aufruf: services | sudo services start|stop|off|on NAME
+
+# bytes
+which file? bytes file [from] [how many | all]
+= welche Datei? bytes datei [ab] [wie viele | all]
+%s: cannot go to %llu
+= %s: kann nicht zu %llu springen
+... %llu more bytes (bytes %s %llu shows the next ones, "all" the whole file)\n
+= ... noch %llu Bytes (bytes %s %llu zeigt die nächsten, "all" die ganze Datei)\n

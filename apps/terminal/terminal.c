@@ -177,6 +177,7 @@ static void b_help(void) {
     out(COL_YELLOW, "The most important commands:");
     out(COL_TEXT, "  ls / cd / pwd         look around and change folders (cd .. = back)");
     out(COL_TEXT, "  cat file              show what is in a file");
+    out(COL_TEXT, "  bytes file            the raw bytes of a file, in hex (bytes file 4096 all)");
     out(COL_TEXT, "  mkdir / touch / rm    create a folder / a file, delete");
     out(COL_TEXT, "  cp / mv a b           copy / move (cp -r for folders)");
     out(COL_TEXT, "  find name             find files and folders, e.g. find \"*.txt\"");
@@ -1056,7 +1057,7 @@ static int history_expand(char *s, int max) {
 /* Tab: complete the command (first word) or a name from the folder.
    Several fit: complete what they share; a second Tab lists them. */
 static const char *commands[] = {
-    "accent", "apps", "battery", "brightness", "cat", "cd", "clear", "cores", "cp", "gamemode", "curl", "date", "devices", "df", "disk", "disks", "du", "echo", "env", "exit", "export",
+    "accent", "apps", "battery", "brightness", "bytes", "cat", "cd", "clear", "cores", "cp", "gamemode", "curl", "date", "devices", "df", "disk", "disks", "du", "echo", "env", "exit", "export",
     "find", "free", "glass", "gpu", "grep", "hardware", "sensors", "head", "help", "history", "hollywood", "info", "ip", "keyboard", "kill", "language",
     "ls", "mkdir", "mv", "nettest", "nslookup", "open", "ping", "ps", "pwd", "reset-pc", "rm", "rmdir", "runtimes", "settings", "sort", "start", "sudo",
     "tail", "timezone", "top", "touch", "traceroute", "tree", "uname", "unset", "update", "unzip", "uptime", "version", "wc", "wget", "whoami", "wifi", 0};
@@ -1318,6 +1319,11 @@ int main(int argc, char **argv) {
             else if (e.type == EV_KEY && top_on) { top_on = 0; scroll = 0; }
             else if (e.type == EV_KEY) key(e.key, e.mods);
             if (e.type == EV_WHEEL) scroll += e.wheel * 3;
+            if (e.type == EV_DROP && !hollywood && !top_on) {   /* a file let go here: its path is typed (like on the Mac) */
+                char names[C_DRAG_TEXT * 2];
+                int n = pw_mode ? (c_drag_accept(0), 0) : c_drop_names(&e, names, sizeof(names));
+                for (const char *c = names; n > 0 && *c; ) key(c_utf8_decode(&c), 0);
+            }
             if (e.type == EV_MENU && !pw_mode) {
                 if (e.x == 1) c_spawn_app("terminal", cwd);
                 else if (e.x == 2) { for (int i = 0; i < count; i++) free(lines[i].t); count = 0; }

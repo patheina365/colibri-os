@@ -1,32 +1,20 @@
 /* cp [-r] SOURCE DEST  /  mv SOURCE DEST -- copy or move files and folders */
 #include "common.h"
 
-static int copy_file(const char *a, const char *b) {
-    char buf[8192];
-    ssize_t n;
-    int q = open(a, O_RDONLY), z;
-    if (q < 0) return -1;
-    if ((z = open(b, O_WRONLY | O_CREAT | O_TRUNC)) < 0) { close(q); return -1; }
-    while ((n = read(q, buf, sizeof(buf))) > 0)
-        if (write(z, buf, n) != n) { n = -1; break; }
-    close(q);
-    close(z);
-    return n < 0 ? -1 : 0;
-}
-
-static int copy_tree(const char *a, const char *b) {
+/* a folder copied over one that is there: what is inside goes in (cp -r a b, b there) */
+static int copy_into_existing(const char *a, const char *b) {
     DIR *d;
     struct dirent *e;
     int r = 0;
-    if (!is_dir(a)) return copy_file(a, b);
-    if (!exists(b) && mkdir(b, 0755) < 0) return -1;
+    if (!is_dir(a)) return c_copy_tree(a, b);
     if (!(d = opendir(a))) return -1;
     while ((e = readdir(d))) {
         char x[600], y[600];
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         snprintf(x, sizeof(x), "%s/%s", a, e->d_name);
         snprintf(y, sizeof(y), "%s/%s", b, e->d_name);
-        if (copy_tree(x, y) < 0) r = -1;
+        if (exists(y) && !is_dir(x)) unlink(y);
+        if ((exists(y) ? copy_into_existing(x, y) : c_copy_tree(x, y)) < 0) r = -1;
     }
     closedir(d);
     return r;
@@ -66,7 +54,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (is_dir(a) && !recursive) { fail("%s is a folder -- cp -r copies it with everything inside", src); return 1; }
-    if (copy_tree(a, b) < 0) {
+    if (exists(b) && !is_dir(a)) unlink(b);              /* (a file is replaced) */
+    if (exists(b) ? copy_into_existing(a, b) < 0 : c_copy_tree(a, b) < 0) {
         if (errno == EPERM) fail("%s is part of the system -- use sudo cp", b);
         else fail("failed (part of it may be copied)");
         return 1;

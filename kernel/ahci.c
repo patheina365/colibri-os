@@ -21,6 +21,10 @@ static int ahci_count;
 static u32 ahci_r(u64 base, u32 off) { return *(volatile u32 *)(base + off); }
 static void ahci_w(u64 base, u32 off, u32 v) { *(volatile u32 *)(base + off) = v; }
 
+/* One command at a time. A worker (the stick saving, when Colibri lives on this disk)
+   waits for the disk without the kernel lock; see DevLock in smp.c */
+static DevLock ahci_lock;
+
 static int ahci_wait(u64 base, u32 off, u32 mask, u32 want, u32 ms) {
     u64 until = time_ms() + ms;
     while ((ahci_r(base, off) & mask) != want) {
@@ -67,15 +71,15 @@ static int ahci_read(int unit, u64 lba, u32 count, void *out) {
     AhciDisk *d = &ahci_disks[unit];
     u8 *o = out;
     int r = 0;
-    u64 f = irq_save();
     u32 per = AHCI_BUF / d->block;
+    if (!devlock_take(&ahci_lock)) return -1;
     while (count) {
         u32 n = count < per ? count : per;
         if (ahci_cmd(d, 0x25, lba, n, n * d->block, 0)) { r = -1; break; }   /* READ DMA EXT */
         memcpy(o, d->buf, n * d->block);
         o += n * d->block; lba += n; count -= n;
     }
-    irq_restore(f);
+    devlock_give(&ahci_lock);
     return r;
 }
 
@@ -84,22 +88,23 @@ static int ahci_write(int unit, u64 lba, u32 count, const void *in) {
     AhciDisk *d = &ahci_disks[unit];
     const u8 *p = in;
     int r = 0;
-    u64 f = irq_save();
     u32 per = AHCI_BUF / d->block;
+    if (!devlock_take(&ahci_lock)) return -1;
     while (count) {
         u32 n = count < per ? count : per;
         memcpy(d->buf, p, n * d->block);
         if (ahci_cmd(d, 0x35, lba, n, n * d->block, 1)) { r = -1; break; }   /* WRITE DMA EXT */
         p += n * d->block; lba += n; count -= n;
     }
-    irq_restore(f);
+    devlock_give(&ahci_lock);
     return r;
 }
 
 static int ahci_flush(int unit) {
-    u64 f = irq_save();
-    int r = ahci_cmd(&ahci_disks[unit], 0xEA, 0, 0, 0, 0);                   /* FLUSH CACHE EXT */
-    irq_restore(f);
+    int r;
+    if (!devlock_take(&ahci_lock)) return -1;
+    r = ahci_cmd(&ahci_disks[unit], 0xEA, 0, 0, 0, 0);                       /* FLUSH CACHE EXT */
+    devlock_give(&ahci_lock);
     return r;
 }
 

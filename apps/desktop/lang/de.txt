@@ -47,3 +47,7 @@ This app is not on the PC any more
 = Diese App ist nicht mehr auf dem PC
 There is no app for this kind of file yet
 = Für diese Art Datei gibt es noch keine App
+Duplicate
+= Duplizieren
+Set as Wallpaper
+= Als Hintergrund verwenden

@@ -200,8 +200,17 @@ void memory_init(BootInfo *info);
 void memory_release_boot_services(BootInfo *info);
 u64 page_alloc(void);
 u64 pages_alloc(u64 count);                 /* contiguous */
+u64 pages_alloc_user(u64 count);            /* the same for a program: leaves the kernel's reserve, 0 = no room */
+u64 page_alloc_user(void);
+int memory_used_percent(void);
+int page_share(u64 addr);                   /* one more owner (fork): 0 = could not */
+int page_shared(u64 addr);                  /* does somebody else own it too? */
+void page_release(u64 addr);                /* one owner less: freed when it was the last */
+int running_program(void);                  /* 1 = the kernel works for a program right now (a system call) */
+extern volatile u64 memory_ran_out;          /* when a program last found no room (ms) */
 void pages_free(u64 addr, u64 count);
 void *kmalloc(u64 size);
+void kfree(void *p);                        /* back to kmalloc (0 is fine) */
 u64 memory_total(void);
 u64 memory_free(void);
 void map_range(u64 addr, u64 size, int write_combining);
@@ -419,8 +428,16 @@ typedef struct Node {
     u8 *data;
     u64 size, capacity;         /* capacity = owned bytes (whole pages); 0 = data lives in stick memory */
     int dirty;                  /* changed: still has to be saved to the stick (fat.c) */
+    int lazy;                   /* still only on the stick (more than fit at the start): node_ready reads it */
+    struct FileMem *fm;         /* its pages are shown to programs (mmap): they stay while one still maps them */
     struct Node *parent, *child, *next;
 } Node;
+/* A file's pages that programs see through mmap (instead of a copy each). Kept as long as the file or a
+   program uses them: a file that grows or goes away gets new pages, the old ones stay for the programs. */
+typedef struct FileMem { u8 *data; u64 pages, size; int refs, owned; } FileMem;
+FileMem *node_share(Node *k);   /* its pages for one more program (0 = cannot: then a copy); fm_unref when done */
+void fm_unref(FileMem *fm);
+int node_ready(Node *k);        /* its content in memory (a lazy file is read from the stick now): 1 = there */
 void files_init(BootInfo *info);
 int node_rename(Node *k, const char *to);   /* mv: 0 or -C_E... */
 int node_in_apps(Node *n);         /* inside /apps? (changing it needs sudo) */
@@ -436,6 +453,9 @@ void fat_init(void);
 int fat_format(int drive, u64 first, u64 blocks);                    /* install.c: a fresh FAT32 part */
 int fat_install_copy(int drive, u64 first, int (*skip)(const char *path));   /* Colibri onto it; files copied or -1 */
 void fat_changed(Node *n);
+int fat_node_path(Node *n, char *out, int max);     /* "/desktop/a.txt" */
+u8 *fat_read_file_now(const char *path, u64 *size, int *busy);   /* fat_read_file without waiting (*busy = 1: try again) */
+extern int files_retry;                             /* node_ready in a system call: the stick was busy, run the call again */
 void fat_deleted(Node *n);
 int fat_flush(void);               /* save everything now; 0 = ok */
 u8 *fat_read_file(const char *path, u64 *size);   /* a file from where Colibri was started, into fresh pages; 0 = no */
@@ -624,7 +644,7 @@ void net_service(void);
 void net_use_wifi(const char *name, const u8 *mac, int (*send)(const void *, int), int (*recv)(u8 *), int (*link)(void));
 int net_cable_up(void);
 void wifi_service(void);                                     /* wifi.c */
-int wifi_syscall(int what, char *buf, int max);
+int wifi_syscall(int what, char *buf, int max, int *wait);  /* *wait = 1: call again (its worker is busy) */
 void module_catch(Frame *f);                 /* module.c: a crash inside a driver module */
 int net_busy(void);
 void net_info(CNetInfo *o);
@@ -654,6 +674,14 @@ typedef int (*GuardBusy)(int percent);      /* show progress; 1 = stop (Esc) */
 void guard_init(void);                      /* machine checks on (right after the IDT) */
 void guard_boot(void);                      /* after files_init: bad memory pages, function names */
 void guard_heartbeat(void);                 /* the kernel loop is alive (compositor loop) */
+void smp_lock_stats(u64 *held_us, u64 *wait_us, void **where);   /* smp.c: longest lock hold / wait since the last call */
+/* smp.c: one user at a time for a slow device, without keeping the kernel lock while it
+   waits for the hardware (usb.c, ahci.c, nvme.c, fat.c's saving) */
+typedef struct { volatile int held; } DevLock;
+int devlock_try(DevLock *l);                    /* 1 = got it */
+int devlock_take(DevLock *l);                   /* waits (max 30 s, never on the crash screen); 0 = not got */
+void devlock_give(DevLock *l);
+int irq_enabled(void);                          /* 1 = interrupts on: this core does not hold the kernel lock */
 void guard_pet(void);                       /* long legit work: "not frozen" */
 int guard_tick(Frame *f);                   /* timer interrupt: the watchdog; 1 = repaired, schedule */
 int guard_msr_fault(Frame *f);              /* a probed MSR is missing: skip it */
