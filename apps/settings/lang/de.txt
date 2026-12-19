@@ -463,3 +463,40 @@ Users and passwords
 = Benutzer und Passwörter
 Which apps may use the network or see the screen: Privacy.
 = Welche Apps ins Netz dürfen oder den Bildschirm sehen: Datenschutz.
+
+Autostart & Services
+= Autostart & Dienste
+Switch off %s?
+= %s ausschalten?
+Switch on %s again?
+= %s wieder einschalten?
+It ends now and does not start again, also not after a restart, until you switch it on.
+= Er endet jetzt und startet nicht mehr, auch nicht nach einem Neustart, bis du ihn wieder einschaltest.
+It starts again when it is due: at once, when needed, or when a program connects.
+= Er startet wieder, wenn er dran ist: sofort, bei Bedarf oder wenn sich ein Programm meldet.
+Switch On
+= Einschalten
+The service could not be changed.
+= Der Dienst konnte nicht geändert werden.
+Services are programs that run for others: the desktop, the windows of Linux programs, X11. Each app or runtime brings its own and says when it starts.
+= Dienste sind Programme, die für andere laufen: der Schreibtisch, die Fenster von Linux-Programmen, X11. Jede App und jede Runtime bringt ihre eigenen mit und sagt, wann sie starten.
+SERVICES
+= DIENSTE
+None
+= Keine
+Running
+= Läuft
+Off
+= Aus
+Failed
+= Abgestürzt
+Waiting
+= Wartet
+When needed
+= Bei Bedarf
+When a program connects
+= Wenn sich ein Programm meldet
+PROGRAMS AT START
+= PROGRAMME BEIM START
+In the Terminal: services
+= Im Terminal: services

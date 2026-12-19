@@ -28,6 +28,7 @@ static short file_ready(OpenFile *o, short ev) {
     if (o->chr) return (short)chardev_poll(o->chr, ev);     /* a driver's device: it says */
     if (o->sock) return (short)sock_ready(o->sock, ev);     /* a socket: bytes there, connected ... */
     if (o->ep) return 0;                                    /* (an epoll in an epoll: never ready here) */
+    if (o->events) return current->q_head != current->q_tail ? ev & EPOLLIN : 0;   /* a window event waits (SYS_EVENT_FD) */
     return ev & (EPOLLIN | EPOLLOUT);                       /* a file on the disk: always */
 }
 

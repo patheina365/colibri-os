@@ -153,13 +153,14 @@ static void search_path(char *out, int max) {
 }
 
 /* The new program's stack, like Linux: argc, argv[], 0, envp[], 0, auxv.
-   The environment: PATH (where commands are), PWD, HOME, TERM. */
+   The environment: PATH (where commands are), PWD, HOME, TERM, and where windows are made: Wayland
+   (apps/wayland, always there), and X11 when its runtime is installed. */
 #define MAX_ENVS 64
 static u64 loader_stack(Process *p, int argc, const char *const *argv, int envc, const char *const *envp,
                         ElfInfo *prog, ElfInfo *interp) {
     Vm *v = p->vm;
     u64 sp = U_STACK_TOP, args[MAX_ARGS], envs[MAX_ENVS], rand_addr, platform, w[MAX_ARGS + MAX_ENVS + 48];
-    char env[4][160];
+    char env[8][160];
     int i = 0, ne = 0;
     u64 seed[2];
     if (!vm_reserve(v, U_STACK_TOP - LD_STACK, LD_STACK, VM_R | VM_W, 1, VMK_STACK)) return 0;
@@ -181,6 +182,9 @@ static u64 loader_stack(Process *p, int argc, const char *const *argv, int envc,
         format(env[ne++], 160, "PWD=%s", p->cwd[0] ? p->cwd : "/");
         format(env[ne++], 160, "HOME=/documents");
         format(env[ne++], 160, "TERM=colibri");
+        format(env[ne++], 160, "XDG_RUNTIME_DIR=/tmp/run");
+        format(env[ne++], 160, "WAYLAND_DISPLAY=wayland-0");
+        if (node_find("/system/runtimes/x11")) format(env[ne++], 160, "DISPLAY=:0");
         for (int k = 0; k < ne; k++) envs[k] = stack_put(v, &sp, env[k], strlen(env[k]) + 1);
     }
     platform = stack_put(v, &sp, "x86_64", 7);
@@ -293,7 +297,7 @@ static int loader_exec(Frame *f, const char *path, int argc, const char *const *
     current->threads = 1;
     for (i = 0; path[i] && i < 127; i++) current->path[i] = path[i];
     current->path[i] = 0;
-    for (i = 3; i < 32; i++)                                /* O_CLOEXEC files close */
+    for (i = 3; i < MAX_FILES; i++)                         /* O_CLOEXEC files close */
         if (current->files[i].used && (current->files[i].flags & LX_O_CLOEXEC)) file_close(&current->files[i]);
     signal_exec_reset(current);                             /* handlers are gone; "ignore" stays */
     cur->fs_base = 0;

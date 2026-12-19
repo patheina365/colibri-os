@@ -253,6 +253,8 @@ def build_apps(sdk):
             shutil.copy(os.path.join(folder, "opens.txt"), os.path.join(dst, "OPENS.TXT"))
         if os.path.exists(os.path.join(folder, "needs.txt")):      # runtimes it needs (e.g. java)
             shutil.copy(os.path.join(folder, "needs.txt"), os.path.join(dst, "NEEDS.TXT"))
+        if os.path.exists(os.path.join(folder, "service.txt")):    # it is a service (kernel/services.c)
+            shutil.copy(os.path.join(folder, "service.txt"), os.path.join(dst, "SERVICE.TXT"))
         if os.path.exists(os.path.join(folder, "icon.png")):
             convert_icon(os.path.join(folder, "icon.png"), os.path.join(dst, "ICON.RGBA"))
         if os.path.exists(os.path.join(folder, "hidden")):    # shell parts: not listed in the dock
@@ -322,7 +324,9 @@ def build_runtimes():
         if sources is None:
             continue
         dst = os.path.join(out, rid.upper() + ".COLIBRI")
-        newest = max([os.path.getmtime(f) for _, f in sources] + [os.path.getmtime(desc)])
+        service = os.path.join(src_root, rid, "service.txt")
+        newest = max([os.path.getmtime(f) for _, f in sources] + [os.path.getmtime(desc)] +
+                     ([os.path.getmtime(service)] if os.path.exists(service) else []))
         if os.path.exists(dst) and os.path.getmtime(dst) >= newest:
             if signing_ok() and signing.check(dst) != 0:          # (made before packages were signed)
                 signing.sign(dst)
@@ -334,6 +338,8 @@ def build_runtimes():
             shutil.copyfile(f, os.path.join(stage, rel))
         if info.get("needs"):
             open(os.path.join(stage, "needs.txt"), "w").write("\n".join(info["needs"]) + "\n")
+        if os.path.exists(os.path.join(src_root, rid, "service.txt")):   # a service it brings (kernel/services.c)
+            shutil.copyfile(os.path.join(src_root, rid, "service.txt"), os.path.join(stage, "service.txt"))
         if info.get("aliases"):                           # second names of its commands (sdk/lib/command.c)
             open(os.path.join(stage, "aliases.txt"), "w").write("".join("%s %s\n" % kv for kv in sorted(info["aliases"].items())))
         open(os.path.join(stage, "version"), "w").write(info["version"] + "\n")   # c_runtime_version reads it

@@ -1,4 +1,6 @@
 /* Colibri OS -- the network for Linux programs (Python, Java, pip ...): socket, connect, send, recv, poll.
+   And local connections between programs (AF_UNIX): a program listens under a name, others connect to it
+   (Wayland, X11, D-Bus work so); open files can be handed over with the bytes (SCM_RIGHTS).
 
    Every program asks the system, and the system does it: the kernel's own TCP (net.c) carries a
    socket's bytes. There is no UDP for programs (yet); but a question to a name server (UDP, port 53) is
@@ -10,14 +12,26 @@
 
 static Frame *lx_answer(Frame *f, i64 ret);               /* (linux.c) */
 
-#define SOCK_MAX 64
+#define SOCK_MAX 128
+#define SOCK_BACKLOG 16
+#define SOCK_PASS 8
 #define NO_NETWORK "/system/privacy/no-network.txt"
 enum { SK_NEW = 1, SK_CONNECTING, SK_OPEN, SK_FAILED };
-enum { LX_EAFNOSUPPORT = 97, LX_EINPROGRESS = 115, LX_EALREADY = 114, LX_EISCONN = 106, LX_ENOTSOCK = 88, LX_EDESTADDRREQ = 89 };
+enum { LX_EAFNOSUPPORT = 97, LX_EINPROGRESS = 115, LX_EALREADY = 114, LX_EISCONN = 106, LX_ENOTSOCK = 88, LX_EDESTADDRREQ = 89,
+       LX_EADDRINUSE = 98, LX_EOPNOTSUPP = 95, LX_EINVAL = 22 };
 
 typedef struct Sock {
     int refs, stream, state, err, tcp, pid;
-    Pipe *in, *out;                     /* a local pair (socketpair): two pipes, one each way; no network */
+    Pipe *in, *out;                     /* a local pair (socketpair, connect/accept): two pipes, one each way; no network */
+    int local;                          /* AF_UNIX: between programs on this PC */
+    struct Sock *peer;                  /* local: the other end */
+    int cred_pid;                       /* local: the program at the other end (SO_PEERCRED) */
+    int listening, nback, bound;
+    struct Sock *back[SOCK_BACKLOG];    /* listening: connections not taken yet (accept) */
+    char name[110];                     /* bound name: a path, or abstract ("\0name") */
+    int name_len;
+    u64 put, got;                       /* local: bytes the peer wrote into in, bytes read from in */
+    struct Passed { OpenFile f; u64 at; int used; } pass[SOCK_PASS];   /* files sent along, waiting for the reader */
     u32 peer_ip;
     u16 peer_port;
     u64 deadline;                       /* connecting: give up then */
@@ -69,7 +83,79 @@ static void sock_unref(Sock *s) {
     if (s->tcp >= 0) net_tcp_close(s->pid, s->tcp);
     if (s->in) pipe_unref(s->in, 0);
     if (s->out) pipe_unref(s->out, 1);
+    if (s->peer && s->peer->peer == s) s->peer->peer = 0;
+    for (int i = 0; i < SOCK_PASS; i++) if (s->pass[i].used) { s->pass[i].used = 0; file_close(&s->pass[i].f); }
+    for (int i = 0; i < s->nback; i++) sock_unref(s->back[i]);      /* connections nobody took */
     memset(s, 0, sizeof(*s));
+}
+
+/* --- Local connections (AF_UNIX) ----------------------------------------------------------- */
+static Sock *local_find(const char *name, int len) {    /* the program listening under this name */
+    for (int i = 0; i < SOCK_MAX; i++)
+        if (socks[i].refs && socks[i].local && socks[i].bound && socks[i].name_len == len && len && !memcmp(socks[i].name, name, (u64)len)) return &socks[i];
+    return 0;
+}
+static int local_join(Sock *a, Sock *b) {               /* two pipes crosswise: a writes what b reads, and back */
+    Pipe *p = pipe_new(), *q = p ? pipe_new() : 0;
+    if (!q) { if (p) { pipe_unref(p, 0); pipe_unref(p, 1); } return 0; }
+    a->out = p; b->in = p;
+    b->out = q; a->in = q;
+    a->peer = b; b->peer = a;
+    a->state = b->state = SK_OPEN;
+    a->local = b->local = 1;
+    return 1;
+}
+static int read_unix(u64 a, u64 len, char *name, int *n) {     /* struct sockaddr_un: family 1, then the name */
+    const u8 *p = (const u8 *)a;
+    if (!a || len < 2 || !user_ok(a, len)) return -C_EFAULT;
+    if ((p[0] | p[1] << 8) != 1) return -LX_EAFNOSUPPORT;
+    len -= 2;
+    if (len > 108) len = 108;
+    if (!len) return -LX_EINVAL;
+    if (p[2]) { u64 k = 0; while (k < len && p[2 + k]) k++; len = k; }   /* a path ends at its 0 */
+    memcpy(name, p + 2, len);
+    *n = (int)len;
+    return 0;
+}
+static void write_unix(u64 a, u64 lenp, const char *name, int n) {
+    u8 sa[112];
+    u32 len;
+    if (!a || !lenp || !user_ok(lenp, 4)) return;
+    memset(sa, 0, sizeof(sa));
+    sa[0] = 1;
+    memcpy(sa + 2, name, (u64)n);
+    len = *(u32 *)lenp;
+    if (len > (u32)n + 3) len = (u32)n + 3;
+    if (user_ok(a, len)) memcpy((void *)a, sa, len);
+    *(u32 *)lenp = (u32)n + 2 + (n && name[0] ? 1 : 0);
+}
+/* For the kernel (services.c): listening under a name, for programs that are not running yet */
+static Sock *sock_listen_name(const char *name, int len) {
+    Sock *s = sock_new(1);
+    if (!s || len <= 0 || len > 108 || local_find(name, len)) { if (s) memset(s, 0, sizeof(*s)); return 0; }
+    s->local = s->bound = s->listening = 1;
+    s->pid = 0;
+    memcpy(s->name, name, (u64)len);
+    s->name_len = len;
+    return s;
+}
+static int sock_waiting(Sock *s) { return s && s->nback > 0; }     /* someone knocked */
+
+/* The files that came with bytes already read: hand them to this program (recvmsg), or drop them (read) */
+static int local_take_files(Sock *s, int *fds, int max, int cloexec) {
+    int n = 0;
+    for (int i = 0; i < SOCK_PASS; i++) {
+        struct Passed *q = &s->pass[i];
+        int fd;
+        if (!q->used || q->at >= s->got) continue;
+        if (n >= max || (fd = fd_free()) >= MAX_FILES) { q->used = 0; file_close(&q->f); continue; }
+        current->files[fd] = q->f;                      /* (its references come along) */
+        current->files[fd].used = 1;
+        current->files[fd].flags = (q->f.flags & ~LX_O_CLOEXEC) | (cloexec ? LX_O_CLOEXEC : 0);
+        q->used = 0;
+        fds[n++] = fd;
+    }
+    return n;
 }
 
 static void sock_update(Sock *s) {                      /* connecting: has it worked? */
@@ -142,7 +228,13 @@ static struct Ask *answered(Sock *s) {                  /* the first question wi
 }
 
 static i64 sock_send(Sock *s, const u8 *buf, u64 n, u32 ip, u16 port, int have_to) {
-    if (s->out) return pipe_write(s->out, buf, n);       /* a local pair */
+    if (s->local || s->out) {                           /* a local connection */
+        i64 r;
+        if (!s->out) return s->listening || s->state == SK_NEW ? -C_ENOTCONN : -C_EPIPE;
+        r = pipe_write(s->out, buf, n);
+        if (r > 0 && s->peer) s->peer->put += (u64)r;
+        return r;
+    }
     if (!s->stream) {
         if (!have_to) { ip = s->peer_ip; port = s->peer_port; }
         if (!port) return -LX_EDESTADDRREQ;
@@ -169,7 +261,14 @@ static i64 sock_send(Sock *s, const u8 *buf, u64 n, u32 ip, u16 port, int have_t
 }
 
 static i64 sock_recv(Sock *s, u8 *buf, u64 n, u32 *from_ip, u16 *from_port) {
-    if (s->in) return pipe_read(s->in, buf, n);           /* a local pair */
+    if (s->local || s->in) {                            /* a local connection */
+        i64 r;
+        int none[1];
+        if (!s->in) return -C_ENOTCONN;
+        r = pipe_read(s->in, buf, n);
+        if (r > 0) { s->got += (u64)r; local_take_files(s, none, 0, 0); }   /* (read, not recvmsg: files sent along are dropped) */
+        return r;
+    }
     if (!s->stream) {
         struct Ask *q = answered(s);
         int k;
@@ -195,7 +294,9 @@ static i64 sock_recv(Sock *s, u8 *buf, u64 n, u32 *from_ip, u16 *from_port) {
 /* for poll: 1 can be read, 4 written, 8 error, 16 the other side hung up */
 static int sock_ready(Sock *s, int want) {
     int r = 0;
-    if (s->in) return pipe_ready(s->in, 0, want & 1) | pipe_ready(s->out, 1, want & 4);   /* a local pair */
+    if (s->listening) return s->nback ? want & 1 : 0;   /* a connection to take */
+    if (s->in) return pipe_ready(s->in, 0, want & 1) | pipe_ready(s->out, 1, want & 4);   /* a local connection */
+    if (s->local) return 0;
     if (!s->stream) return (want & 4) | (answered(s) ? want & 1 : 0);
     sock_update(s);
     if (s->state == SK_FAILED) return 8 | (want & 5);
@@ -263,6 +364,9 @@ static i64 sock_pair(int family, int type, u64 fds) {
         s[k]->in = p[k];                                /* reads what the other one writes */
         s[k]->out = p[1 - k];
         s[k]->state = SK_OPEN;
+        s[k]->local = 1;
+        s[k]->peer = s[1 - k];
+        s[k]->cred_pid = current->pid;
         memset(o, 0, sizeof(*o));
         o->used = 1; o->sock = s[k];
         o->flags = type & O_NONBLOCK_;
@@ -270,6 +374,88 @@ static i64 sock_pair(int family, int type, u64 fds) {
         ((int *)fds)[k] = fd[k];
     }
     return 0;
+}
+
+/* sendmsg / recvmsg on a local connection: all pieces (iovec), and open files along (SCM_RIGHTS) */
+static i64 local_msg(Sock *s, int sending, u64 *m, u64 flags) {
+    u64 *iov = (u64 *)m[2], n = m[3], done = 0;
+    if (n > 64 || (n && !user_ok((u64)iov, n * 16))) return -C_EFAULT;
+    for (u64 i = 0; i < n; i++) if (iov[2 * i + 1] && !user_ok(iov[2 * i], iov[2 * i + 1])) return -C_EFAULT;
+    if (sending) {
+        int fds[16], nf = 0;
+        u64 at;
+        if (m[4] && m[5]) {                                     /* the extra data: which files go along */
+            u64 c = m[4], end = m[4] + m[5];
+            if (!user_ok(m[4], m[5])) return -C_EFAULT;
+            while (c + 16 <= end) {
+                u64 len = *(u64 *)c;
+                int level = *(int *)(c + 8), type = *(int *)(c + 12);
+                if (len < 16 || c + len > end) break;
+                if (level == 1 && type == 1)                    /* SOL_SOCKET, SCM_RIGHTS */
+                    for (u64 k = 16; k + 4 <= len && nf < 16; k += 4) {
+                        int fd = *(int *)(c + k);
+                        if (!fd_get(fd)) return -C_EBADF;
+                        fds[nf++] = fd;
+                    }
+                c += (len + 7) & ~7ull;
+            }
+        }
+        if (!s->out || !s->peer) return s->state == SK_OPEN ? -C_EPIPE : -C_ENOTCONN;
+        if (nf) {                                               /* room for them at the reader? */
+            int room = 0;
+            for (int i = 0; i < SOCK_PASS; i++) room += !s->peer->pass[i].used;
+            if (room < nf) return -C_EAGAIN;
+        }
+        at = s->peer->put;                                      /* the files belong to the bytes from here on */
+        for (u64 i = 0; i < n; i++) {
+            i64 r;
+            if (!iov[2 * i + 1]) continue;
+            r = sock_send(s, (const u8 *)iov[2 * i], iov[2 * i + 1], 0, 0, 0);
+            if (r < 0) { if (!done) return r; break; }
+            done += (u64)r;
+            if ((u64)r < iov[2 * i + 1]) break;                 /* the pipe is full: the rest later */
+        }
+        if (done && s->peer)
+            for (int k = 0; k < nf; k++)
+                for (int i = 0; i < SOCK_PASS; i++)
+                    if (!s->peer->pass[i].used) {
+                        struct Passed *q = &s->peer->pass[i];
+                        q->f = current->files[fds[k]];
+                        file_ref(&q->f);
+                        q->at = at;
+                        q->used = 1;
+                        break;
+                    }
+        return (i64)done;
+    }
+    for (u64 i = 0; i < n; i++) {                               /* receiving */
+        i64 r;
+        if (!iov[2 * i + 1]) continue;
+        if (!s->in) return -C_ENOTCONN;
+        r = pipe_read(s->in, (u8 *)iov[2 * i], iov[2 * i + 1]);
+        if (r < 0) { if (!done) return r; break; }
+        s->got += (u64)r;
+        done += (u64)r;
+        if ((u64)r < iov[2 * i + 1]) break;
+    }
+    {
+        int fds[16], nf = 0, room = 0, waiting = 0;
+        int cloexec = (flags & 0x40000000) != 0;                /* MSG_CMSG_CLOEXEC */
+        if (m[4] && m[5] >= 20 && user_ok(m[4], m[5])) room = (int)((m[5] - 16) / 4);
+        if (room > 16) room = 16;
+        for (int i = 0; i < SOCK_PASS; i++) waiting += s->pass[i].used && s->pass[i].at < s->got;
+        nf = local_take_files(s, fds, room, cloexec);
+        *(int *)&m[6] = waiting > nf ? 8 : 0;                   /* MSG_CTRUNC: no room for them all (the rest is closed) */
+        if (nf) {
+            u64 c = m[4];
+            *(u64 *)c = 16 + 4 * (u64)nf;
+            *(int *)(c + 8) = 1; *(int *)(c + 12) = 1;
+            memcpy((void *)(c + 16), fds, 4 * (u64)nf);
+            m[5] = (16 + 4 * (u64)nf + 7) & ~7ull;
+        } else m[5] = 0;
+        if (m[0] && user_ok((u64)&m[1], 4)) write_unix(m[0], (u64)&m[1], s->peer ? s->peer->name : "", s->peer ? s->peer->name_len : 0);
+    }
+    return (i64)done;
 }
 
 /* socket and friends; 0 if it is none of these. Calls that would wait (and may) come again later */
@@ -282,11 +468,12 @@ static Frame *lx_sockets(Frame *f) {
     case 41: {                                                                  /* socket(family, type, protocol) */
         int type = (int)b & 0xF, fd;
         OpenFile *o;
-        if (a != 2) { ret = -LX_EAFNOSUPPORT; break; }                          /* IPv4 only: others fall back to it */
-        if (type != 1 && type != 2) { ret = -LX_EAFNOSUPPORT; break; }
-        if (!net_allowed(current->path)) { ret = -C_EACCES; break; }            /* Privacy: no network for it */
+        if (a != 2 && a != 1) { ret = -LX_EAFNOSUPPORT; break; }                /* IPv4 and local only: others fall back to them */
+        if (type != 1 && type != 2 && !(a == 1 && type == 5)) { ret = -LX_EAFNOSUPPORT; break; }
+        if (a == 2 && !net_allowed(current->path)) { ret = -C_EACCES; break; } /* Privacy: no network for it (local is no network) */
         if ((fd = fd_free()) >= MAX_FILES) { ret = -C_EMFILE; break; }
-        if (!(s = sock_new(type == 1))) { ret = -C_EMFILE; break; }
+        if (!(s = sock_new(type != 2))) { ret = -C_EMFILE; break; }
+        if (a == 1) { s->local = 1; s->cred_pid = current->pid; }
         o = &current->files[fd];
         memset(o, 0, sizeof(*o));
         o->used = 1; o->sock = s;
@@ -298,6 +485,25 @@ static Frame *lx_sockets(Frame *f) {
     case 42: {                                                                  /* connect(fd, addr, len) */
         u32 ip; u16 port;
         if (!(s = sock_of((int)a, &ret))) break;
+        if (s->local) {                                                         /* to a program listening under a name */
+            char name[110];
+            int n;
+            Sock *l, *t;
+            if ((ret = read_unix(b, c, name, &n))) break;
+            if (s->state == SK_OPEN) { ret = -LX_EISCONN; break; }
+            l = local_find(name, n);
+            if (!l || !l->listening || !s->stream) { ret = name[0] ? -C_ENOENT : -C_ECONNREFUSED; break; }
+            if (l->nback >= SOCK_BACKLOG) { ret = -C_EAGAIN; may_wait = 1; break; }
+            if (!(t = sock_new(1))) { ret = -C_ENOMEM; break; }
+            if (!local_join(s, t)) { memset(t, 0, sizeof(*t)); ret = -C_ENOMEM; break; }
+            s->cred_pid = l->cred_pid;                                          /* each knows who is at the other end */
+            t->cred_pid = current->pid;
+            memcpy(t->name, l->name, (u64)l->name_len);                         /* (getsockname on the server's side) */
+            t->name_len = l->name_len;
+            l->back[l->nback++] = t;
+            ret = 0;
+            break;
+        }
         if ((ret = read_addr(b, c, &ip, &port))) break;
         ret = sock_connect(s, ip, port, fd_nonblock((int)a));
         may_wait = 1;
@@ -325,6 +531,7 @@ static Frame *lx_sockets(Frame *f) {
         u64 *m = (u64 *)b, *iov;
         if (!(s = sock_of((int)a, &ret))) break;
         if (!user_ok(b, 56)) { ret = -C_EFAULT; break; }
+        if (s->local) { ret = local_msg(s, nr == 46, m, c); may_wait = !(c & 0x40); break; }
         iov = (u64 *)m[2];
         if (!m[3] || !user_ok((u64)iov, 16) || !user_ok(iov[0], iov[1])) { ret = -C_EFAULT; break; }
         if (nr == 46) {
@@ -341,13 +548,58 @@ static Frame *lx_sockets(Frame *f) {
         break;
     }
     case 48: if ((s = sock_of((int)a, &ret))) ret = 0; break;                   /* shutdown: closing does it */
-    case 49: if ((s = sock_of((int)a, &ret))) ret = 0; break;                   /* bind: any address is fine for a client */
-    case 50: case 43: case 288:                                                 /* listen, accept, accept4: not for programs yet */
-        if ((s = sock_of((int)a, &ret))) ret = -C_EACCES;
+    case 49:                                                                    /* bind(fd, addr, len) */
+        if (!(s = sock_of((int)a, &ret))) break;
+        ret = 0;                                                                /* the network: any address is fine for a client */
+        if (s->local) {                                                         /* local: take the name */
+            char name[110];
+            int n;
+            if ((ret = read_unix(b, c, name, &n))) break;
+            if (s->name_len) { ret = -LX_EINVAL; break; }
+            if (local_find(name, n)) { ret = -LX_EADDRINUSE; break; }
+            memcpy(s->name, name, (u64)n);
+            s->name_len = n;
+            s->bound = 1;
+        }
         break;
+    case 50:                                                                    /* listen(fd, backlog) */
+        if (!(s = sock_of((int)a, &ret))) break;
+        if (!s->local) { ret = -C_EACCES; break; }                              /* servers on the network: not for programs yet */
+        if (!s->name_len || !s->stream || s->state == SK_OPEN) { ret = -LX_EINVAL; break; }
+        s->listening = 1;
+        ret = 0;
+        break;
+    case 43: case 288: {                                                        /* accept(fd, addr, len*), accept4(.., flags) */
+        int fd, fl = nr == 288 ? (int)d : 0;
+        Sock *t;
+        if (!(s = sock_of((int)a, &ret))) break;
+        if (!s->local) { ret = -C_EACCES; break; }
+        if (!s->listening) { ret = -LX_EINVAL; break; }
+        if (!s->nback) { ret = -C_EAGAIN; may_wait = 1; break; }
+        if ((fd = fd_free()) >= MAX_FILES) { ret = -C_EMFILE; break; }
+        t = s->back[0];
+        memmove(s->back, s->back + 1, (u64)(--s->nback) * sizeof(Sock *));
+        {
+            OpenFile *o = &current->files[fd];
+            memset(o, 0, sizeof(*o));
+            o->used = 1; o->sock = t;                                           /* (the reference the list held) */
+            o->flags = fl & O_NONBLOCK_;
+            if (fl & 0x80000) o->flags |= LX_O_CLOEXEC;
+        }
+        if (b && c) write_unix(b, c, "", 0);
+        ret = fd;
+        break;
+    }
     case 51: case 52: {                                                         /* getsockname, getpeername */
         CNetInfo n;
         if (!(s = sock_of((int)a, &ret))) break;
+        if (s->local) {
+            if (nr == 52 && !s->peer) { ret = -C_ENOTCONN; break; }
+            if (nr == 51) write_unix(b, c, s->name, s->name_len);
+            else write_unix(b, c, s->peer->name, s->peer->name_len);
+            ret = 0;
+            break;
+        }
         net_info(&n);
         if (nr == 51) write_addr(b, c, n.ip, 0);
         else if (s->state == SK_OPEN || !s->stream) write_addr(b, c, s->peer_ip, s->peer_port);
@@ -361,7 +613,15 @@ static Frame *lx_sockets(Frame *f) {
         int v = 0;
         if (!(s = sock_of((int)a, &ret))) break;
         if (!user_ok(d, 4) || !user_ok(e, 4)) { ret = -C_EFAULT; break; }
-        if (b == 1 && c == 4) { sock_update(s); v = s->err; s->err = 0; }       /* SO_ERROR: how connecting went */
+        if (b == 1 && c == 17 && s->local) {                                    /* SO_PEERCRED: who is at the other end */
+            if (!user_ok(d, 12)) { ret = -C_EFAULT; break; }
+            ((int *)d)[0] = s->cred_pid; ((int *)d)[1] = 1000; ((int *)d)[2] = 1000;
+            *(u32 *)e = 12;
+            ret = 0;
+            break;
+        }
+        if (b == 1 && c == 30) v = s->listening;                               /* SO_ACCEPTCONN */
+        else if (b == 1 && c == 4) { sock_update(s); v = s->err; s->err = 0; } /* SO_ERROR: how connecting went */
         else if (b == 1 && c == 3) v = s->stream ? 1 : 2;                      /* SO_TYPE */
         else if (b == 1 && (c == 7 || c == 8)) v = 65536;                      /* SO_SNDBUF, SO_RCVBUF */
         *(int *)d = v;

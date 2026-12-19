@@ -40,15 +40,25 @@
 
 /* --- paths ------------------------------------------------------------------ */
 
-/* /lib/x, /usr/x, /etc/x ... -> LINUX_ROOT/lib/x when Colibri has no such file */
+/* /lib/x, /usr/x, /etc/x ... -> LINUX_ROOT/lib/x when Colibri has no such file; or the same place in
+   another runtime that brings it (X11: /usr/bin/Xwayland, /usr/lib/x86_64-linux-gnu/libX11.so.6) */
 static void linux_path(char *path, int max) {
     static const char *const roots[] = {"/lib", "/lib64", "/usr", "/etc", "/bin", "/sbin", "/opt", "/var", 0};
     char t[300];
     for (int i = 0; roots[i]; i++) {
         int n = strlen(roots[i]);
+        Node *r;
         if (memcmp(path, roots[i], n) || (path[n] && path[n] != '/')) continue;
         if (node_find(path)) return;                        /* Colibri has it itself */
+        if (!strcmp(path, "/bin/sh")) { format(path, max, "/system/bin/sh"); return; }   /* the shell: Colibri's own (system(), popen) */
         format(t, sizeof(t), "%s%s", LINUX_ROOT, path);
+        if (!node_find(t) && (r = node_find("/system/runtimes")))
+            for (Node *k = r->child; k; k = k->next) {
+                char o[300];
+                if (!k->is_dir) continue;
+                format(o, sizeof(o), "/system/runtimes/%s%s", k->name, path);
+                if (node_find(o)) { format(t, sizeof(t), "%s", o); break; }
+            }
         if ((int)strlen(t) < max) format(path, max, "%s", t);
         return;
     }
@@ -210,7 +220,7 @@ static i64 lx_rlimit(int res, u64 old) {
     if (!old) return 0;
     if (!user_ok(old, 16)) return -C_EFAULT;
     if (res == 3) soft = hard = LD_STACK;                   /* RLIMIT_STACK */
-    else if (res == 7) soft = hard = 32;                    /* RLIMIT_NOFILE: a program has 32 */
+    else if (res == 7) soft = hard = MAX_FILES;             /* RLIMIT_NOFILE: a program has 128 */
     else if (res == 6) soft = hard = MAX_THREADS;           /* RLIMIT_NPROC */
     ((u64 *)old)[0] = soft;
     ((u64 *)old)[1] = hard;
@@ -291,7 +301,10 @@ static Frame *lx_answer(Frame *f, i64 ret) {
    (then it gets memory of its own) or ends; its parent waits that long (lx_vfork_wait). This is how glibc
    starts programs: posix_spawn, Python's subprocess, Java's ProcessBuilder. (A real fork, with a copy of the
    memory, is not there.) The child gets the parent's open files, folder and signal handlers. */
-static i64 lx_vfork(Frame *f, u64 stack) {
+/* A child program (vfork, fork): the same files, signals and folder; it goes on where its parent called,
+   with 0. vfork: it borrows its parent's memory until it starts another program (the parent waits);
+   fork: it gets a copy of the memory and both go on at once. */
+static i64 lx_child(Frame *f, u64 stack, int copy) {
     Process *p, *from = current;
     Thread *t;
     Frame *cf;
@@ -303,12 +316,29 @@ static i64 lx_vfork(Frame *f, u64 stack) {
     t = thread_new(p, p->pid);
     irq_restore(fl);
     if (!t) { p->state = PS_FREE; return -C_EAGAIN; }
+    if (copy) {
+        p->pml4 = (u64 *)page_alloc();
+        if (p->pml4) {
+            memset(p->pml4, 0, PAGE_SIZE);
+            memcpy(p->pml4, kernel_pml4(), 128 * 8);
+            p->vm = vm_copy(from->vm, p->pml4);
+        }
+        if (!p->pml4 || !p->vm) {
+            if (p->pml4) free_address_space(p->pml4);
+            pages_free(t->kstack, KSTACK_SIZE / PAGE_SIZE);
+            t->state = TS_FREE;
+            p->state = PS_FREE;
+            return -C_ENOMEM;
+        }
+    } else {
+        p->pml4 = from->pml4;
+        p->vm = from->vm;
+        p->borrowed = from->pid;
+    }
     memcpy(p->name, from->name, sizeof(p->name));
     memcpy(p->path, from->path, sizeof(p->path));
     memcpy(p->cwd, from->cwd, sizeof(p->cwd));
-    p->pml4 = from->pml4;
-    p->vm = from->vm;
-    p->borrowed = from->pid;
+    p->linux = from->linux;
     p->window_next = U_WINDOWS;
     p->parent = from->pid;
     p->session = session_of(from);
@@ -330,9 +360,10 @@ static i64 lx_vfork(Frame *f, u64 stack) {
     p->start_tick = ticks;
     p->state = PS_READY;
     t->state = TS_READY;
-    cur->vfork_child = p->pid;
+    if (!copy) cur->vfork_child = p->pid;
     return p->pid;
 }
+static i64 lx_vfork(Frame *f, u64 stack) { return lx_child(f, stack, 0); }
 
 /* The parent after vfork: comes back here (net_wait) until the child has its own memory or has ended */
 static Frame *lx_vfork_wait(Frame *f, u64 nr) {
@@ -343,10 +374,22 @@ static Frame *lx_vfork_wait(Frame *f, u64 nr) {
     return lx_answer(f, (i64)f->rax);
 }
 
-/* clone(flags, stack, ptid, ctid, tls): threads, and vfork's kind of child; no fork */
+/* clone(flags, stack, ptid, ctid, tls): threads, vfork's kind of child, and fork */
 static i64 lx_clone(Frame *f, u64 a, u64 b, u64 c, u64 d, u64 e) {
     i64 ret;
     if ((a & (LX_CLONE_VM | LX_CLONE_VFORK | LX_CLONE_THREAD)) == (LX_CLONE_VM | LX_CLONE_VFORK)) return lx_vfork(f, b);
+    if (!(a & (LX_CLONE_VM | LX_CLONE_THREAD))) {                                   /* fork (glibc's fork() comes so) */
+        ret = lx_child(f, b, 1);
+        if (ret > 0) {
+            Process *p = proc_find((int)ret);
+            Thread *t = 0;
+            for (int i = 0; i < MAX_THREADS; i++) if (threads[i].tid == ret) t = &threads[i];
+            if ((a & LX_CLONE_PARENT_SETTID) && user_ok(c, 4)) *(u32 *)c = (u32)ret;
+            if (p && (a & LX_CLONE_CHILD_SETTID)) { u32 tid = (u32)ret; copy_to_user(p->pml4, d, (const u8 *)&tid, 4); }
+            if (t && (a & LX_CLONE_CHILD_CLEARTID)) t->clear_tid = d;
+        }
+        return ret;
+    }
     if ((a & (LX_CLONE_VM | LX_CLONE_SIGHAND | LX_CLONE_THREAD)) != (LX_CLONE_VM | LX_CLONE_SIGHAND | LX_CLONE_THREAD)) return -C_ENOSYS;
     ret = thread_create(f, b, e, (a & LX_CLONE_SETTLS) != 0);
     if (ret > 0) {
@@ -566,7 +609,7 @@ static i64 lx_pread_write(u64 nr, u64 a, u64 b, u64 c, u64 d) {
     u64 keep;
     i64 ret;
     if (!o) return -C_EBADF;
-    if (!o->node) return -29;                                                   /* ESPIPE */
+    if (!o->node && !(o->chr && chardev_seekable(o->chr))) return -29;          /* ESPIPE (memory files may: memfd) */
     keep = o->pos;
     o->pos = d;
     ret = nr == 17 ? sys_read((int)a, b, c) : sys_write((int)a, b, c);
@@ -626,6 +669,31 @@ static i64 lx_unlinkat(u64 a, u64 b, u64 c) {                                   
     return lx_remove(path, (c & 0x200) != 0);
 }
 
+/* link(old, new): Colibri's files have no second names, so the new name gets a copy of the file (programs
+   use it to put a file in place at once: the X server's lock file, mailbox and temp files) */
+static i64 lx_link(const char *from, const char *to) {
+    Node *n = node_find(from), *t;
+    if (!n) return -C_ENOENT;
+    if (n->is_dir) return -C_EPERM;
+    if (node_find(to)) return -17;                                              /* EEXIST */
+    if (path_locked(to)) return -C_EPERM;
+    if (!(t = node_create(to, 0))) return -C_ENOENT;
+    if (n->size && node_write(t, 0, n->data, n->size) < 0) { node_delete(t); return -C_ENOMEM; }
+    files_changed(t);
+    return 0;
+}
+
+/* fallocate(fd, mode, offset, length): room for that much (memory files and files only grow here; Xwayland's pictures) */
+static i64 lx_fallocate(u64 a, u64 b, u64 c, u64 d) {
+    OpenFile *o = fd_get((int)a);
+    if (!o) return -C_EBADF;
+    if (b & ~1ull) return -95;                                                  /* EOPNOTSUPP: punching holes and such */
+    if (o->chr && chardev_seekable(o->chr)) return chardev_size(o->chr) >= c + d ? 0 : chardev_resize(o->chr, c + d);
+    if (!o->node || o->node->is_dir || (o->flags & 3) == C_O_RDONLY) return -C_EBADF;
+    if (!(b & 1) && o->node->size < c + d) { node_truncate(o->node, c + d); files_changed(o->node); }   /* (1 = KEEP_SIZE) */
+    return 0;
+}
+
 /* ftruncate(fd, length) */
 static i64 lx_ftruncate(u64 a, u64 b) {
     OpenFile *o = fd_get((int)a);
@@ -640,7 +708,7 @@ static i64 lx_ftruncate(u64 a, u64 b) {
    and time left: LX_AGAIN, the call comes again (current->net_deadline keeps when it ends) */
 static i64 lx_poll(u64 a, u64 b, i64 timeout) {
     u64 n = b, ready = 0;
-    if (n > 64 || !user_ok(a, n * 8)) return -C_EINVAL;
+    if (n > MAX_FILES || !user_ok(a, n * 8)) return -C_EINVAL;
     for (u64 i = 0; i < n; i++) {
         int fd = *(int *)(a + i * 8);
         short ev = *(short *)(a + i * 8 + 4), rev = 0;
@@ -655,6 +723,33 @@ static i64 lx_poll(u64 a, u64 b, i64 timeout) {
         if (ticks < current->net_deadline) return LX_AGAIN;
     }
     current->net_deadline = 0;
+    return ready;
+}
+
+/* select(n, read, write, except, timeout): the same as poll, with bit sets. The sets change only when
+   it answers (a call that waits comes again with them as they were) */
+static i64 lx_select(int n, u64 rd, u64 wr, u64 ex, i64 timeout) {
+    u64 got[3][MAX_FILES / 64], ready = 0;
+    u64 sets[3] = {rd, wr, ex};
+    if (n < 0 || n > MAX_FILES) return -C_EINVAL;
+    for (int k = 0; k < 3; k++) if (sets[k] && !user_ok(sets[k], (u64)(n + 63) / 64 * 8)) return -C_EFAULT;
+    memset(got, 0, sizeof(got));
+    for (int fd = 0; fd < n; fd++) {
+        short want = 0, rev;
+        if (rd && ((u64 *)rd)[fd / 64] >> (fd % 64) & 1) want |= 1;
+        if (wr && ((u64 *)wr)[fd / 64] >> (fd % 64) & 1) want |= 4;
+        if (!want && !(ex && ((u64 *)ex)[fd / 64] >> (fd % 64) & 1)) continue;
+        if (!fd_get(fd)) return -C_EBADF;
+        rev = file_ready(fd_get(fd), want);
+        if ((want & 1) && (rev & (1 | 8 | 16))) { got[0][fd / 64] |= 1ull << (fd % 64); ready++; }   /* (an end or an error reads too) */
+        if ((want & 4) && (rev & (4 | 8))) { got[1][fd / 64] |= 1ull << (fd % 64); ready++; }
+    }
+    if (!ready && timeout) {
+        if (!current->net_deadline) current->net_deadline = ticks + (timeout < 0 ? (u64)1 << 62 : (u64)timeout);
+        if (ticks < current->net_deadline) return LX_AGAIN;
+    }
+    current->net_deadline = 0;
+    for (int k = 0; k < 3; k++) if (sets[k]) memcpy((void *)sets[k], got[k], (u64)(n + 63) / 64 * 8);
     return ready;
 }
 
@@ -687,6 +782,15 @@ static Frame *lx_files(Frame *f) {
     case 81:  ret = lx_fchdir(a); break;                                            /* fchdir */
     case 258: ret = lx_mkdirat(a, b); break;                                        /* mkdirat */
     case 263: ret = lx_unlinkat(a, b, c); break;                                    /* unlinkat */
+    case 86: case 265: {                                                            /* link(old, new), linkat(dir, old, dir, new, flags) */
+        char to[256];
+        r = nr == 86 ? fetch_path(a, path, sizeof(path)) : at_path((int)a, b, path, sizeof(path));
+        if (r <= 0) { ret = path_err(r); break; }
+        r = nr == 86 ? fetch_path(b, to, sizeof(to)) : at_path((int)c, d, to, sizeof(to));
+        if (r <= 0) { ret = path_err(r); break; }
+        ret = lx_link(path, to);
+        break;
+    }
     case 84:                                                                        /* rmdir */
         if ((r = fetch_path(a, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
         ret = lx_remove(path, 1);
@@ -714,12 +818,26 @@ static Frame *lx_files(Frame *f) {
         if (ret == LX_AGAIN) return net_wait(f, nr);                                /* nothing yet: look again soon */
         break;
     }
+    case 23: case 270: {                                                            /* select(.., timeval*), pselect6(.., timespec*, mask) */
+        u64 t = f->r8;
+        i64 ms = -1;
+        if (t) {
+            if (!user_ok(t, 16)) { ret = -C_EFAULT; break; }
+            ms = (i64)(((u64 *)t)[0] * 1000 + (nr == 23 ? ((u64 *)t)[1] / 1000 : ((u64 *)t)[1] / 1000000));
+        }
+        ret = lx_select((int)a, b, c, d, ms);
+        if (ret == LX_AGAIN) return net_wait(f, nr);
+        break;
+    }
     case 59: case 322:                                                              /* execve, execveat */
         ret = lx_execve(f, nr == 59 ? L_AT_FDCWD : (int)a, nr == 59 ? a : b, nr == 59 ? b : c, nr == 59 ? c : d);
         if (!ret) return f;                                                         /* the new program starts */
         if (ret == LX_AGAIN) { f->rip -= 2; f->rax = nr; return schedule(f); }      /* "syscall" is 2 bytes: run it again */
         break;
-    case 57: ret = -C_ENOSYS; break;                                                /* fork: no copies of a program's memory (vfork is there) */
+    case 57: ret = lx_child(f, 0, 1); break;                                        /* fork: a copy of the memory */
+    case 285: ret = lx_fallocate(a, b, c, d); break;                                /* fallocate */
+    case 36: case 38: ret = -C_ENOSYS; break;                                       /* getitimer, setitimer: no timer signals yet
+                                                                                       (the X server then schedules without them) */
     case 58:                                                                        /* vfork */
         if (cur->vfork_child) return lx_vfork_wait(f, nr);
         ret = lx_vfork(f, 0);

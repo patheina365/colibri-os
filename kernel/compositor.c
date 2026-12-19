@@ -2625,13 +2625,7 @@ void compositor_init(void) {
 
 void compositor_set_devices(int devices) { device_status = devices; }
 
-/* --- Shell keeper: desktop and taskbar always run --------------------------
-   If one of them ends or crashes, it is started again. If it keeps crashing
-   (5 times in 30 s), we give up: the F8 console can repair it (restore). */
-static struct { const char *dir, *name; int pid, fails; u64 first_fail; char path[128]; } shell[] = {
-    {"/system/core/desktop", "Desktop", -1, 0, 0, ""},
-    {"/system/core/taskbar", "Taskbar", -1, 0, 0, ""},
-};
+/* --- Shell keeper: the services (desktop, taskbar, Wayland ... kernel/services.c) and SSH -------------- */
 static u64 shell_next_check;
 
 /* First start: the setup app runs alone until it sets system.setup_done.
@@ -2653,29 +2647,11 @@ static int setup_check(void) {
 }
 
 static void shell_keep_alive(void) {
-    unsigned i;
     if (ticks < shell_next_check) return;
     shell_next_check = ticks + 1000;
     if (setup_check()) return;
     ssh_service();
-    for (i = 0; i < sizeof(shell) / sizeof(shell[0]); i++) {
-        if (shell[i].pid > 0 && process_path_is(shell[i].pid, shell[i].path)) continue;
-        if (shell[i].fails < 0) continue;
-        if (shell[i].pid <= 0 && !app_program(shell[i].dir, shell[i].path, sizeof(shell[i].path))) continue;
-        if (shell[i].pid > 0) {                         /* it was running and is gone */
-            if (!shell[i].fails || ticks - shell[i].first_fail > 30000) { shell[i].fails = 0; shell[i].first_fail = ticks; }
-            if (++shell[i].fails >= 5) {
-                char t[96];
-                format(t, sizeof(t), tr("%s keeps crashing -- hold F8 for 5 seconds to repair it"), shell[i].name);
-                toast(t);
-                klog("%s gave up after 5 crashes", shell[i].path);
-                shell[i].fails = -1;
-                continue;
-            }
-            klog("%s ended, starting it again", shell[i].path);
-        }
-        shell[i].pid = process_start(shell[i].path);
-    }
+    services_tick();
 }
 
 static volatile int redraw_all_wanted;

@@ -168,6 +168,9 @@ typedef struct CharDev {
     i64 (*mmap_page)(struct CharDev *d, void *ctx, u64 offset, u64 *phys, int *cache);  /* 0 = fine */
     int (*poll)(struct CharDev *d, void *ctx);                 /* 1 = something to read, 4 = may write */
     i64 (*resize)(struct CharDev *d, void *ctx, u64 size);     /* ftruncate */
+    i64 (*rw_at)(struct CharDev *d, void *ctx, u8 *buf, u64 n, u64 pos, int write);   /* a file that is only memory (memfd):
+                                                                   read/write at a place, like a file (lseek, pread) */
+    u64 (*size)(struct CharDev *d, void *ctx);
     int lazy;                           /* 1 = mmap_page is asked when a page is touched, not for all at mmap */
 } CharDev;
 int chardev_register(CharDev *d);
@@ -598,6 +601,10 @@ void prefs_forget(const char *prefix);
 i64 prefs_syscall_get(const char *proc, const char *key, void *buf, int max);
 i64 prefs_syscall_set(const char *proc, int sudo, const char *key, int type, const void *buf, int len);
 void toast(const char *text);
+/* services.c: programs that run for others (each package's service.txt) */
+void services_needed(const char *program);
+void services_tick(void);
+i64 services_syscall(int what, int index, const char *name, CService *out, int sudo);
 void compositor_hold(int on);       /* 1: the programs' windows wait, the kernel draws alone */
 void work_screen(int permille, const char *text, const char *note);   /* then: black, a text, a bar */
 int screen_locked(void);

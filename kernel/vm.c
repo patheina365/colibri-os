@@ -27,6 +27,7 @@ typedef struct {
 } VmRegion;
 static int chardev_lazy(struct CharOpen *c);          /* chardev.c: its pages come when they are touched */
 static i64 chardev_map(struct Vm *v, struct CharOpen *c, u64 va, u64 off, u32 prot);
+static void chardev_ref(struct CharOpen *c);
 enum { VMK_MEMORY, VMK_PROGRAM, VMK_STACK, VMK_HEAP, VMK_DEVICE };   /* DEVICE: a driver's pages (chardev mmap) */
 
 typedef struct Vm {
@@ -311,3 +312,45 @@ int vm_region(Vm *v, int i, u64 *start, u64 *end, u32 *prot) {
 
 void vm_limit(Vm *v, u64 bytes) { v->limit = bytes; }
 u64 vm_pages(Vm *v) { return v ? v->pages : 0; }
+
+/* fork: the whole memory again, for a new program. What a driver owns (DEVICE regions: shared memory, a
+   card's memory) stays shared, as MAP_SHARED is on Linux; every page of the program's own is copied now
+   (no copy-on-write yet: a fork costs as much as the program uses). 0 = no memory left */
+Vm *vm_copy(Vm *from, u64 *pml4) {
+    Vm *v = vm_new(pml4);
+    if (!v) return 0;
+    while (v->cap < from->n) if (!vm_grow(v)) { vm_free(v); return 0; }
+    memcpy(v->r, from->r, (u64)from->n * sizeof(VmRegion));
+    v->n = from->n;
+    for (int i = 0; i < v->n; i++) chardev_ref(v->r[i].chr);
+    v->brk_base = from->brk_base; v->brk_now = from->brk_now; v->limit = from->limit;
+    for (int a = 128; a < 256; a++) {                               /* the program half, table by table */
+        u64 *pdpt;
+        if (!(from->pml4[a] & PTE_PRESENT)) continue;
+        pdpt = (u64 *)(from->pml4[a] & PTE_ADDR);
+        for (int b = 0; b < 512; b++) {
+            u64 *pd;
+            if (!(pdpt[b] & PTE_PRESENT)) continue;
+            pd = (u64 *)(pdpt[b] & PTE_ADDR);
+            for (int c = 0; c < 512; c++) {
+                u64 *pt;
+                if (!(pd[c] & PTE_PRESENT)) continue;
+                pt = (u64 *)(pd[c] & PTE_ADDR);
+                for (int d = 0; d < 512; d++) {
+                    u64 va = (u64)a << 39 | (u64)b << 30 | (u64)c << 21 | (u64)d << 12, *e, p;
+                    VmRegion *r;
+                    if (!(pt[d] & PTE_PRESENT)) continue;
+                    r = vm_find(from, va);
+                    if (!r) continue;                               /* not the program's (a window's picture): not taken along */
+                    if (!(e = pt_entry(pml4, va, 1))) { vm_free(v); return 0; }
+                    if (r->kind == VMK_DEVICE || !(pt[d] & PTE_OWNED)) { *e = pt[d]; continue; }   /* shared */
+                    if (!(p = page_alloc())) { vm_free(v); return 0; }
+                    memcpy((void *)p, (void *)(pt[d] & PTE_ADDR), PAGE_SIZE);
+                    *e = p | (pt[d] & ~PTE_ADDR);
+                    v->pages++;
+                }
+            }
+        }
+    }
+    return v;
+}

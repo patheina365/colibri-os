@@ -99,6 +99,17 @@ static i64 chardev_write(CharOpen *c, u64 buf, u64 n) {
     return c->dev->write ? c->dev->write(c->dev, c->ctx, (const u8 *)buf, n) : -C_EINVAL;
 }
 
+/* read or write at *pos (and move it): a device that is a file in memory; the others as they read and write */
+static i64 chardev_rw_at(CharOpen *c, u64 buf, u64 n, u64 *pos, int write) {
+    i64 r;
+    if (!c->dev->rw_at) return write ? chardev_write(c, buf, n) : chardev_read(c, buf, n);
+    r = c->dev->rw_at(c->dev, c->ctx, (u8 *)buf, n, *pos, write);
+    if (r > 0) *pos += (u64)r;
+    return r;
+}
+static int chardev_seekable(CharOpen *c) { return c->dev->rw_at != 0; }
+static u64 chardev_size(CharOpen *c) { return c->dev->size ? c->dev->size(c->dev, c->ctx) : 0; }
+
 static i64 chardev_ioctl(CharOpen *c, u64 cmd, u64 arg) {
     return c->dev->ioctl ? c->dev->ioctl(c->dev, c->ctx, cmd, arg) : -C_ENOTTY;
 }

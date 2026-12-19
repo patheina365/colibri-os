@@ -1,0 +1,953 @@
+/* Wayland -- the windows of Linux programs become Colibri windows.
+
+   Linux programs that draw windows (SDL and so pygame, GLFW, GTK, Qt, Xwayland for X11 programs) speak the
+   Wayland protocol with a "compositor": over a local connection (/tmp/run/wayland-0) they say "here is my
+   picture, in this shared memory", and they are told about the mouse and the keys. This program is that
+   compositor for Colibri. It is always running (the kernel keeps it, like the desktop and the taskbar), and
+   each window of a Linux program is an ordinary Colibri window of this program: title bar, glass, dock.
+
+   It speaks the core of Wayland: wl_compositor, wl_shm (pictures in shared memory), wl_seat (mouse and
+   keyboard), wl_output, xdg_wm_base (windows), server-side decorations, and empty stand-ins for what
+   toolkits ask for but do not need for a window (subsurfaces, the clipboard). Pictures are copied into the
+   window (no GPU yet). Windows of Xwayland (X11 programs, rootless) have no window role: each picture of
+   theirs becomes a window as it is.
+
+   X11 programs: the X11 runtime brings Xwayland as a service of its own (runtimes/x11/service.txt); it is
+   one more client here, like any Wayland program. When it connects, xwm.c becomes its window manager.
+
+   Keys: Colibri gives characters (after the keyboard layout); a program gets the key of a US keyboard
+   that makes the character, and German letters (äöüß €) on keys of their own (keymap below). */
+#include <colibri.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include "wayland.h"
+
+#define SOCKET_DIR  "/tmp/run"
+#define SOCKET_PATH "/tmp/run/wayland-0"
+#define MAX_CLIENTS 32
+#define MAX_FDS     32
+
+/* --- Linux calls the SDK has no function for: the system does them for every program -------------- */
+enum { NR_POLL = 7, NR_SOCKET = 41, NR_ACCEPT4 = 288, NR_SENDMSG = 46, NR_RECVMSG = 47, NR_BIND = 49, NR_LISTEN = 50,
+       NR_GETSOCKOPT = 55 };
+typedef struct { int fd; short events, revents; } PollFd;
+typedef struct { void *base; unsigned long len; } IoVec;
+typedef struct { void *name; unsigned namelen; IoVec *iov; unsigned long iovlen; void *control; unsigned long controllen; int flags; } MsgHdr;
+#define POLLIN 1
+#define POLLOUT 4
+#define POLLERR 8
+#define POLLHUP 16
+#define E_AGAIN 11
+
+/* --- Objects -------------------------------------------------------------------------------------- */
+enum { T_NONE, T_DISPLAY, T_REGISTRY, T_CALLBACK, T_COMPOSITOR, T_SURFACE, T_REGION, T_SHM, T_POOL, T_BUFFER,
+       T_SEAT, T_POINTER, T_KEYBOARD, T_TOUCH, T_OUTPUT, T_XDG_WM, T_POSITIONER, T_XDG_SURFACE, T_TOPLEVEL, T_POPUP,
+       T_DECO_MGR, T_DECO, T_SUBCOMP, T_SUBSURFACE, T_DATA_MGR, T_DATA_SOURCE, T_DATA_DEVICE };
+
+static const struct { const char *name; int type, version; } globals[] = {
+    {"wl_compositor", T_COMPOSITOR, 5},
+    {"wl_shm", T_SHM, 1},
+    {"wl_seat", T_SEAT, 7},
+    {"wl_output", T_OUTPUT, 4},
+    {"xdg_wm_base", T_XDG_WM, 5},
+    {"zxdg_decoration_manager_v1", T_DECO_MGR, 1},
+    {"wl_subcompositor", T_SUBCOMP, 1},
+    {"wl_data_device_manager", T_DATA_MGR, 3},
+};
+#define GLOBALS ((int)(sizeof(globals) / sizeof(globals[0])))
+
+typedef struct { int type, version; void *data; } Obj;
+
+typedef struct Pool { int refs, fd; unsigned char *map; size_t size; } Pool;
+typedef struct Client Client;
+typedef struct { Client *c; unsigned id; Pool *pool; int off, w, h, stride, format; } Buffer;
+
+enum { ROLE_NONE, ROLE_CURSOR, ROLE_TOPLEVEL, ROLE_POPUP, ROLE_SUB };
+typedef struct Surface {
+    Client *c;
+    unsigned id;
+    Buffer *pending, *shown;            /* attached, not yet committed; the last picture drawn */
+    int attached, scale, pending_scale;
+    unsigned frames[32];                /* frame callbacks: asked for (next commit) ... */
+    int nframes;
+    int role;
+    unsigned xdg, top;                  /* the xdg_surface and xdg_toplevel objects */
+    int configured;
+    CWindow win;
+    int open, want_w, want_h;           /* want: the size the window was told (configure) */
+    int min_w, min_h, fullscreen, hide_cursor;
+    unsigned xwin;                      /* Xwayland: the X11 window this is (xwm.c) */
+    char title[128];
+} Surface;
+
+struct Client {
+    int used, fd, pid, xwayland;
+    unsigned char in[65536];
+    int in_n;
+    int fds[MAX_FDS], nfds;             /* files that came along, in order */
+    unsigned char out[65536];
+    int out_n;
+    int out_fds[8], out_nfds;
+    Obj *obj;
+    unsigned cap;
+    unsigned pointers[8], keyboards[8], outputs[8];
+    int npointers, nkeyboards, noutputs;
+    int gone;
+};
+
+static Client clients[MAX_CLIENTS];
+static unsigned serial = 1;
+static int listen_fd = -1, event_fd = -1;
+static int keymap_fd = -1;
+static size_t keymap_size;
+static CSysInfo screen;
+static Surface *pointer_at, *keys_at;   /* where the mouse is, who has the keyboard */
+static int buttons_now;
+
+static void say(const char *fmt, const char *a, long b) {      /* into the system log (one line) */
+    char t[200];
+    int n = snprintf(t, sizeof(t), "Wayland: ");
+    snprintf(t + n, sizeof(t) - (size_t)n, fmt, a, b);
+    fprintf(stderr, "%s\n", t);
+}
+void wl_say(const char *text) { say("%s", text, 0); }
+
+static Obj *obj_get(Client *c, unsigned id) { return id && id < c->cap && c->obj[id].type ? &c->obj[id] : 0; }
+static void *obj_data(Client *c, unsigned id, int type) {
+    Obj *o = obj_get(c, id);
+    return o && o->type == type ? o->data : 0;
+}
+static int obj_new(Client *c, unsigned id, int type, int version, void *data) {
+    if (!id || id >= 0xFF000000u || id > 65536) return 0;
+    if (id >= c->cap) {
+        unsigned n = c->cap ? c->cap : 64;
+        Obj *o;
+        while (n <= id) n *= 2;
+        if (!(o = realloc(c->obj, n * sizeof(Obj)))) return 0;
+        memset(o + c->cap, 0, (n - c->cap) * sizeof(Obj));
+        c->obj = o;
+        c->cap = n;
+    }
+    c->obj[id].type = type;
+    c->obj[id].version = version;
+    c->obj[id].data = data;
+    return 1;
+}
+
+/* --- Writing events ------------------------------------------------------------------------------- */
+static Client *wc;
+static int wat;
+static void flush(Client *c);
+static void w_begin(Client *c, unsigned id, int op) {
+    if (c->out_n > (int)sizeof(c->out) - 4096) flush(c);
+    if (c->out_n > (int)sizeof(c->out) - 4096) { c->gone = 1; c->out_n = 0; }     /* it reads nothing: let it go */
+    wc = c;
+    wat = c->out_n;
+    memcpy(c->out + c->out_n, &id, 4);
+    c->out_n += 8;
+    *(unsigned *)(c->out + wat + 4) = (unsigned)op;
+}
+static void w_u32(unsigned v) { memcpy(wc->out + wc->out_n, &v, 4); wc->out_n += 4; }
+static void w_i32(int v) { w_u32((unsigned)v); }
+static void w_str(const char *s) {
+    unsigned n = (unsigned)strlen(s) + 1;
+    if (n > 1000) n = 1000;
+    w_u32(n);
+    memcpy(wc->out + wc->out_n, s, n - 1);
+    wc->out[wc->out_n + n - 1] = 0;
+    wc->out_n += (int)((n + 3) & ~3u);
+    while (wc->out_n & 3) wc->out[wc->out_n++] = 0;
+}
+static void w_arr(const void *p, unsigned n) {
+    w_u32(n);
+    if (n) memcpy(wc->out + wc->out_n, p, n);
+    wc->out_n += (int)((n + 3) & ~3u);
+}
+static void w_fd(int fd) { if (wc->out_nfds < 8) wc->out_fds[wc->out_nfds++] = fd; }
+static void w_end(void) {
+    unsigned op = *(unsigned *)(wc->out + wat + 4);
+    *(unsigned *)(wc->out + wat + 4) = (unsigned)(wc->out_n - wat) << 16 | op;
+}
+
+static void flush(Client *c) {
+    int done = 0;
+    while (done < c->out_n && !c->gone) {
+        IoVec v = {c->out + done, (unsigned long)(c->out_n - done)};
+        unsigned char ctl[16 + 4 * 8 + 8];
+        MsgHdr m;
+        long r;
+        memset(&m, 0, sizeof(m));
+        m.iov = &v;
+        m.iovlen = 1;
+        if (c->out_nfds && !done) {
+            *(unsigned long *)ctl = 16 + 4 * (unsigned long)c->out_nfds;
+            *(int *)(ctl + 8) = 1;              /* SOL_SOCKET */
+            *(int *)(ctl + 12) = 1;             /* SCM_RIGHTS */
+            memcpy(ctl + 16, c->out_fds, 4 * (size_t)c->out_nfds);
+            m.control = ctl;
+            m.controllen = (16 + 4 * (unsigned long)c->out_nfds + 7) & ~7ul;
+        }
+        r = c_syscall(NR_SENDMSG, c->fd, (long)&m, 0x4000 /* MSG_NOSIGNAL */ | 0x40 /* MSG_DONTWAIT */, 0, 0);
+        if (r == -E_AGAIN) break;
+        if (r <= 0) { c->gone = 1; break; }
+        if (m.control) c->out_nfds = 0;
+        done += (int)r;
+    }
+    if (done) { memmove(c->out, c->out + done, (size_t)(c->out_n - done)); c->out_n -= done; }
+}
+
+/* --- Reading requests ----------------------------------------------------------------------------- */
+typedef struct { const unsigned char *p, *end; Client *c; int bad; } R;
+static unsigned r_u32(R *r) {
+    unsigned v = 0;
+    if (r->p + 4 > r->end) { r->bad = 1; return 0; }
+    memcpy(&v, r->p, 4);
+    r->p += 4;
+    return v;
+}
+static int r_i32(R *r) { return (int)r_u32(r); }
+static const char *r_str(R *r) {
+    unsigned n = r_u32(r);
+    const char *s = (const char *)r->p;
+    if (!n) return "";
+    if (r->p + ((n + 3) & ~3u) > r->end || s[n - 1]) { r->bad = 1; return ""; }
+    r->p += (n + 3) & ~3u;
+    return s;
+}
+static void r_skip_arr(R *r) { unsigned n = r_u32(r); r->p += (n + 3) & ~3u; if (r->p > r->end) r->bad = 1; }
+static int r_fd(R *r) {
+    Client *c = r->c;
+    int fd;
+    if (!c->nfds) { r->bad = 1; return -1; }
+    fd = c->fds[0];
+    memmove(c->fds, c->fds + 1, (size_t)(--c->nfds) * sizeof(int));
+    return fd;
+}
+
+static void protocol_error(Client *c, unsigned id, unsigned code, const char *text) {
+    w_begin(c, 1, 0); w_u32(id); w_u32(code); w_str(text); w_end();
+    say("a program made a mistake: %s", text, 0);
+    c->gone = 1;
+}
+static void delete_id(Client *c, unsigned id) {
+    if (id < c->cap) memset(&c->obj[id], 0, sizeof(Obj));
+    w_begin(c, 1, 1); w_u32(id); w_end();          /* wl_display.delete_id */
+}
+
+/* --- Windows -------------------------------------------------------------------------------------- */
+static Surface *surface_of_window(int win) {
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        Client *c = &clients[i];
+        if (!c->used) continue;
+        for (unsigned id = 1; id < c->cap; id++)
+            if (c->obj[id].type == T_SURFACE) {
+                Surface *s = c->obj[id].data;
+                if (s->open && s->win.id == win) return s;
+            }
+    }
+    return 0;
+}
+
+static void configure(Surface *s, int w, int h) {
+    unsigned states[3];
+    int n = 0;
+    if (!s->top) return;
+    if (s->open) states[n++] = 4;                       /* activated */
+    if (s->fullscreen) states[n++] = 2;
+    s->want_w = w; s->want_h = h;
+    w_begin(s->c, s->top, 0); w_i32(w); w_i32(h); w_arr(states, 4 * (unsigned)n); w_end();    /* xdg_toplevel.configure */
+    w_begin(s->c, s->xdg, 0); w_u32(serial++); w_end();                                     /* xdg_surface.configure */
+}
+
+/* The picture of buffer b into the window (nearest pixel when the scales differ) */
+static void draw_buffer(Surface *s, Buffer *b) {
+    CWindow *w = &s->win;
+    int bs = s->scale > 0 ? s->scale : 1;
+    if (!b->pool || !b->pool->map || (size_t)b->off + (size_t)b->stride * (size_t)b->h > b->pool->size) return;
+    for (int y = 0; y < w->ph; y++) {
+        int sy = y * bs / w->scale;
+        const uint32_t *src;
+        uint32_t *dst = w->pixels + (size_t)y * w->pw;
+        if (sy >= b->h) { memset(dst, 0, (size_t)w->pw * 4); continue; }
+        src = (const uint32_t *)(b->pool->map + b->off + (size_t)sy * b->stride);
+        if (bs == w->scale && b->w >= w->pw) {
+            for (int x = 0; x < w->pw; x++) dst[x] = src[x] | 0xFF000000u;
+        } else {
+            for (int x = 0; x < w->pw; x++) {
+                int sx = x * bs / w->scale;
+                dst[x] = sx < b->w ? src[sx] | 0xFF000000u : 0xFF000000u;
+            }
+        }
+    }
+}
+
+static void window_open(Surface *s, int w, int h) {
+    int resizable = s->role == ROLE_TOPLEVEL;
+    if (s->c->xwayland && !s->xwin) s->xwin = xwm_window_of(s->id, s->title, sizeof(s->title));
+    if (c_window_open(&s->win, w, h, s->title[0] ? s->title : s->c->xwayland ? "X11" : "Linux", resizable ? WINDOW_RESIZABLE : 0) < 0) return;
+    s->open = 1;
+    for (int i = 0; i < s->c->noutputs; i++) { w_begin(s->c, s->id, 0); w_u32(s->c->outputs[i]); w_end(); }   /* wl_surface.enter */
+    if (s->min_w || s->min_h) c_window_min_size(&s->win, s->min_w, s->min_h);
+    if (s->fullscreen) c_window_fullscreen(&s->win, 1);
+    if (resizable && (s->win.w != w || s->win.h != h)) configure(s, s->win.w, s->win.h);   /* it was made smaller to fit */
+}
+
+static void release(Buffer *b) {
+    if (!b) return;
+    w_begin(b->c, b->id, 0); w_end();                 /* wl_buffer.release: the program may draw into it again */
+}
+
+static void commit(Surface *s) {
+    Buffer *b = s->pending;
+    int bs;
+    if (s->attached) s->scale = s->pending_scale;
+    bs = s->scale > 0 ? s->scale : 1;
+    if (s->role == ROLE_TOPLEVEL && !s->configured) {   /* the first commit: tell it its size (0, 0: its own choice) */
+        s->configured = 1;
+        configure(s, 0, 0);
+    }
+    if (s->attached && b && (s->role == ROLE_TOPLEVEL || (s->role == ROLE_NONE && s->c->xwayland))) {
+        int w = b->w / bs, h = b->h / bs;
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        if (!s->open) window_open(s, w, h);
+        else if (s->win.w != w || s->win.h != h) c_window_resize(&s->win, w, h);
+        if (s->open) {
+            draw_buffer(s, b);
+            c_present(&s->win);
+        }
+        s->shown = b;
+    } else if (s->attached && !b && s->open) {           /* no picture any more: the window goes */
+        c_window_close(&s->win);
+        s->open = 0;
+        s->shown = 0;
+        if (pointer_at == s) pointer_at = 0;
+        if (keys_at == s) keys_at = 0;
+    }
+    if (s->attached && b) release(b);
+    s->attached = 0;
+    s->pending = 0;
+    for (int i = 0; i < s->nframes; i++) {              /* "draw the next one now" */
+        w_begin(s->c, s->frames[i], 0); w_u32((unsigned)c_millis()); w_end();
+        delete_id(s->c, s->frames[i]);
+    }
+    s->nframes = 0;
+}
+
+static void surface_gone(Surface *s) {
+    if (s->open) c_window_close(&s->win);
+    if (pointer_at == s) pointer_at = 0;
+    if (keys_at == s) keys_at = 0;
+    free(s);
+}
+
+static void pool_unref(Pool *p) {
+    if (!p || --p->refs > 0) return;
+    if (p->map) c_shared_unmap(p->map, p->size);
+    if (p->fd >= 0) close(p->fd);
+    free(p);
+}
+
+/* --- Requests, object by object --------------------------------------------------------------------- */
+static void send_globals(Client *c, unsigned registry) {
+    for (int i = 0; i < GLOBALS; i++) {
+        w_begin(c, registry, 0); w_u32((unsigned)i + 1); w_str(globals[i].name); w_u32((unsigned)globals[i].version); w_end();
+    }
+}
+
+static void bound(Client *c, unsigned id, int type, int version) {
+    if (type == T_SHM) {
+        w_begin(c, id, 0); w_u32(0); w_end();           /* ARGB8888 */
+        w_begin(c, id, 0); w_u32(1); w_end();           /* XRGB8888 */
+    } else if (type == T_SEAT) {
+        w_begin(c, id, 0); w_u32(3); w_end();           /* pointer + keyboard */
+        if (version >= 2) { w_begin(c, id, 1); w_str("seat0"); w_end(); }
+    } else if (type == T_OUTPUT) {
+        if (c->noutputs < 8) c->outputs[c->noutputs++] = id;
+        w_begin(c, id, 0); w_i32(0); w_i32(0); w_i32(screen.screen_w * 254 / 960); w_i32(screen.screen_h * 254 / 960);
+        w_i32(0); w_str("Colibri"); w_str("Screen"); w_i32(0); w_end();                           /* geometry */
+        w_begin(c, id, 1); w_u32(3); w_i32(screen.screen_w); w_i32(screen.screen_h); w_i32(60000); w_end();   /* mode */
+        if (version >= 2) { w_begin(c, id, 3); w_i32(1); w_end(); }                                 /* scale */
+        if (version >= 4) {
+            w_begin(c, id, 4); w_str("COLIBRI-1"); w_end();
+            w_begin(c, id, 5); w_str("Colibri screen"); w_end();
+        }
+        if (version >= 2) { w_begin(c, id, 2); w_end(); }                                           /* done */
+    }
+}
+
+static void keyboard_new(Client *c, unsigned id, int version) {
+    if (c->nkeyboards < 8) c->keyboards[c->nkeyboards++] = id;
+    if (keymap_fd >= 0) {
+        w_begin(c, id, 0); w_u32(1); w_fd(keymap_fd); w_u32((unsigned)keymap_size); w_end();       /* keymap (xkb v1) */
+    }
+    if (version >= 4) { w_begin(c, id, 5); w_i32(0); w_i32(0); w_end(); }                         /* repeat: Colibri repeats itself */
+    if (keys_at && keys_at->c == c) {
+        w_begin(c, id, 1); w_u32(serial++); w_u32(keys_at->id); w_arr(0, 0); w_end();
+    }
+}
+
+static void list_drop(unsigned *list, int *n, unsigned id) {
+    for (int i = 0; i < *n; i++) if (list[i] == id) { list[i] = list[--*n]; return; }
+}
+
+static void request(Client *c, unsigned id, int op, R *r) {
+    Obj *o = obj_get(c, id);
+    if (!o) { if (id >= c->cap || id == 0) protocol_error(c, 1, 0, "no such object"); return; }   /* (a just deleted one: ignore) */
+    switch (o->type) {
+    case T_DISPLAY:
+        if (op == 0) {                                  /* sync(callback) */
+            unsigned cb = r_u32(r);
+            w_begin(c, cb, 0); w_u32(serial++); w_end();
+            delete_id(c, cb);
+        } else if (op == 1) {                           /* get_registry */
+            unsigned reg = r_u32(r);
+            if (obj_new(c, reg, T_REGISTRY, 1, 0)) send_globals(c, reg);
+        }
+        break;
+    case T_REGISTRY:
+        if (op == 0) {                                  /* bind(name, interface, version, id) */
+            unsigned name = r_u32(r), version, nid;
+            const char *iface = r_str(r);
+            version = r_u32(r);
+            nid = r_u32(r);
+            if (r->bad || !name || name > GLOBALS || strcmp(iface, globals[name - 1].name)) { protocol_error(c, id, 0, "bad bind"); return; }
+            if (version > (unsigned)globals[name - 1].version) version = (unsigned)globals[name - 1].version;
+            if (obj_new(c, nid, globals[name - 1].type, (int)version, 0)) bound(c, nid, globals[name - 1].type, (int)version);
+        }
+        break;
+    case T_COMPOSITOR:
+        if (op == 0) {                                  /* create_surface */
+            unsigned nid = r_u32(r);
+            Surface *s = calloc(1, sizeof(Surface));
+            if (!s) return;
+            s->c = c; s->id = nid; s->scale = s->pending_scale = 1;
+            if (!obj_new(c, nid, T_SURFACE, o->version, s)) free(s);
+        } else if (op == 1) obj_new(c, r_u32(r), T_REGION, 1, 0);
+        break;
+    case T_REGION:
+        if (op == 0) delete_id(c, id);
+        break;
+    case T_SURFACE: {
+        Surface *s = o->data;
+        switch (op) {
+        case 0: surface_gone(s); delete_id(c, id); break;                          /* destroy */
+        case 1: {                                                                  /* attach(buffer, x, y) */
+            unsigned b = r_u32(r);
+            s->pending = b ? obj_data(c, b, T_BUFFER) : 0;
+            s->attached = 1;
+            break;
+        }
+        case 3: {                                                                  /* frame(callback) */
+            unsigned cb = r_u32(r);
+            if (s->nframes < 32 && obj_new(c, cb, T_CALLBACK, 1, 0)) s->frames[s->nframes++] = cb;
+            break;
+        }
+        case 6: commit(s); break;
+        case 8: s->pending_scale = r_i32(r); break;                                /* set_buffer_scale */
+        default: break;                                                            /* damage, regions, transform, offset */
+        }
+        break;
+    }
+    case T_SHM:
+        if (op == 0) {                                  /* create_pool(id, fd, size) */
+            unsigned nid = r_u32(r);
+            int fd = r_fd(r), size = r_i32(r);
+            Pool *p = calloc(1, sizeof(Pool));
+            if (r->bad || !p || size <= 0) { if (fd >= 0) close(fd); free(p); protocol_error(c, id, 0, "bad pool"); return; }
+            p->fd = fd; p->size = (size_t)size; p->refs = 1;
+            p->map = c_shared_map(fd, p->size);
+            if (!p->map) { pool_unref(p); protocol_error(c, id, 2, "the memory could not be mapped"); return; }
+            obj_new(c, nid, T_POOL, 1, p);
+        } else if (op == 1) delete_id(c, id);
+        break;
+    case T_POOL: {
+        Pool *p = o->data;
+        if (op == 0) {                                  /* create_buffer(id, offset, width, height, stride, format) */
+            Buffer *b = calloc(1, sizeof(Buffer));
+            if (!b) return;
+            b->c = c; b->id = r_u32(r); b->off = r_i32(r); b->w = r_i32(r); b->h = r_i32(r); b->stride = r_i32(r); b->format = r_i32(r);
+            if (b->w <= 0 || b->h <= 0 || b->stride < b->w * 4 || b->off < 0) { free(b); protocol_error(c, id, 0, "bad buffer"); return; }
+            b->pool = p;
+            p->refs++;
+            obj_new(c, b->id, T_BUFFER, 1, b);
+        } else if (op == 1) { pool_unref(p); delete_id(c, id); }
+        else if (op == 2) {                             /* resize(size): it only grows */
+            int size = r_i32(r);
+            if (size > (int)p->size) {
+                unsigned char *m = c_shared_map(p->fd, (size_t)size);
+                if (m) { c_shared_unmap(p->map, p->size); p->map = m; p->size = (size_t)size; }
+            }
+        }
+        break;
+    }
+    case T_BUFFER:
+        if (op == 0) {                                  /* destroy */
+            Buffer *b = o->data;
+            for (unsigned k = 1; k < c->cap; k++)       /* (no surface may point at it any more) */
+                if (c->obj[k].type == T_SURFACE) {
+                    Surface *s = c->obj[k].data;
+                    if (s->pending == b) s->pending = 0;
+                    if (s->shown == b) s->shown = 0;
+                }
+            pool_unref(b->pool);
+            free(b);
+            delete_id(c, id);
+        }
+        break;
+    case T_SEAT:
+        if (op == 0) {
+            unsigned nid = r_u32(r);
+            if (obj_new(c, nid, T_POINTER, o->version, 0) && c->npointers < 8) c->pointers[c->npointers++] = nid;
+        } else if (op == 1) {
+            unsigned nid = r_u32(r);
+            if (obj_new(c, nid, T_KEYBOARD, o->version, 0)) keyboard_new(c, nid, o->version);
+        } else if (op == 2) obj_new(c, r_u32(r), T_TOUCH, o->version, 0);
+        else if (op == 3) delete_id(c, id);
+        break;
+    case T_POINTER:
+        if (op == 0) {                                  /* set_cursor(serial, surface, x, y) */
+            unsigned sid;
+            Surface *cs;
+            r_u32(r);
+            sid = r_u32(r);
+            cs = sid ? obj_data(c, sid, T_SURFACE) : 0;
+            if (cs && cs->role == ROLE_NONE) cs->role = ROLE_CURSOR;
+            if (pointer_at && pointer_at->c == c) {
+                pointer_at->hide_cursor = !sid;
+                c_cursor_show(sid != 0);                /* no picture: it hides the mouse (games) */
+            }
+        } else if (op == 1) { list_drop(c->pointers, &c->npointers, id); delete_id(c, id); }
+        break;
+    case T_KEYBOARD:
+        if (op == 0) { list_drop(c->keyboards, &c->nkeyboards, id); delete_id(c, id); }
+        break;
+    case T_TOUCH:
+    case T_OUTPUT:
+        if (op == 0 && o->type == T_OUTPUT) list_drop(c->outputs, &c->noutputs, id);
+        if (op == 0) delete_id(c, id);
+        break;
+    case T_XDG_WM:
+        if (op == 0) delete_id(c, id);
+        else if (op == 1) obj_new(c, r_u32(r), T_POSITIONER, 1, 0);
+        else if (op == 2) {                             /* get_xdg_surface(id, surface) */
+            unsigned nid = r_u32(r), sid = r_u32(r);
+            Surface *s = obj_data(c, sid, T_SURFACE);
+            if (!s) { protocol_error(c, id, 0, "no surface"); return; }
+            s->xdg = nid;
+            obj_new(c, nid, T_XDG_SURFACE, o->version, s);
+        }
+        break;
+    case T_POSITIONER:
+        if (op == 0) delete_id(c, id);
+        break;
+    case T_XDG_SURFACE: {
+        Surface *s = o->data;
+        if (op == 0) { s->xdg = 0; delete_id(c, id); }
+        else if (op == 1) {                             /* get_toplevel */
+            unsigned nid = r_u32(r);
+            s->role = ROLE_TOPLEVEL;
+            s->top = nid;
+            obj_new(c, nid, T_TOPLEVEL, o->version, s);
+        } else if (op == 2) {                           /* get_popup: (menus: not shown yet) */
+            unsigned nid = r_u32(r);
+            s->role = ROLE_POPUP;
+            obj_new(c, nid, T_POPUP, o->version, s);
+            w_begin(c, nid, 0); w_i32(0); w_i32(0); w_i32(1); w_i32(1); w_end();
+            w_begin(c, s->xdg, 0); w_u32(serial++); w_end();
+        }
+        break;                                          /* (set_window_geometry, ack_configure) */
+    }
+    case T_TOPLEVEL: {
+        Surface *s = o->data;
+        switch (op) {
+        case 0: s->top = 0; if (s->open) { c_window_close(&s->win); s->open = 0; } s->role = ROLE_NONE; delete_id(c, id); break;
+        case 2: {                                       /* set_title */
+            const char *t = r_str(r);
+            snprintf(s->title, sizeof(s->title), "%s", t);
+            if (s->open) c_window_title(&s->win, s->title);
+            break;
+        }
+        case 8: s->min_w = r_i32(r); s->min_h = r_i32(r); if (s->open) c_window_min_size(&s->win, s->min_w, s->min_h); break;
+        case 11: s->fullscreen = 1; if (s->open) c_window_fullscreen(&s->win, 1); else configure(s, screen.screen_w, screen.screen_h); break;
+        case 12: s->fullscreen = 0; if (s->open) c_window_fullscreen(&s->win, 0); break;
+        default: break;                                 /* parent, app id, menu, move, resize, max size, (un)maximize, minimize */
+        }
+        break;
+    }
+    case T_POPUP:
+        if (op == 0) { Surface *s = o->data; s->role = ROLE_NONE; delete_id(c, id); }
+        break;
+    case T_DECO_MGR:
+        if (op == 0) delete_id(c, id);
+        else if (op == 1) {                             /* get_toplevel_decoration: Colibri draws the title bar */
+            unsigned nid = r_u32(r);
+            if (obj_new(c, nid, T_DECO, 1, 0)) { w_begin(c, nid, 0); w_u32(2); w_end(); }
+        }
+        break;
+    case T_DECO:
+        if (op == 0) delete_id(c, id);
+        else if (op == 1 || op == 2) { w_begin(c, id, 0); w_u32(2); w_end(); }   /* (asked for its own: still ours) */
+        break;
+    case T_SUBCOMP:
+        if (op == 0) delete_id(c, id);
+        else if (op == 1) {                             /* get_subsurface(id, surface, parent): (not drawn yet) */
+            unsigned nid = r_u32(r), sid = r_u32(r);
+            Surface *s = obj_data(c, sid, T_SURFACE);
+            if (s) s->role = ROLE_SUB;
+            obj_new(c, nid, T_SUBSURFACE, 1, 0);
+        }
+        break;
+    case T_SUBSURFACE:
+    case T_DATA_SOURCE:
+        if ((o->type == T_SUBSURFACE && op == 0) || (o->type == T_DATA_SOURCE && op == 1)) delete_id(c, id);
+        break;
+    case T_DATA_MGR:
+        if (op == 0) obj_new(c, r_u32(r), T_DATA_SOURCE, o->version, 0);
+        else if (op == 1) obj_new(c, r_u32(r), T_DATA_DEVICE, o->version, 0);
+        break;
+    case T_DATA_DEVICE:
+        if (op == 2) delete_id(c, id);
+        break;
+    default:
+        break;
+    }
+}
+
+/* --- Connections ---------------------------------------------------------------------------------- */
+static void client_drop(Client *c) {
+    for (unsigned id = 1; id < c->cap; id++) {
+        Obj *o = &c->obj[id];
+        if (o->type == T_SURFACE) surface_gone(o->data);
+        else if (o->type == T_POOL) pool_unref(o->data);
+        else if (o->type == T_BUFFER) { pool_unref(((Buffer *)o->data)->pool); free(o->data); }
+    }
+    for (int i = 0; i < c->nfds; i++) close(c->fds[i]);
+    free(c->obj);
+    close(c->fd);
+    memset(c, 0, sizeof(*c));
+}
+
+static int program_path(int pid, char *out, int max) {     /* which program is at the other end */
+    static CProcess list[64];
+    int n = c_processes(list, 64);
+    for (int i = 0; i < n; i++) if (list[i].pid == pid) { snprintf(out, (size_t)max, "%s", list[i].path); return 1; }
+    return 0;
+}
+
+static void client_new(int fd) {
+    int cred[3] = {0, 0, 0};
+    unsigned len = 12;
+    char exe[96] = "a program";
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (!clients[i].used) {
+            Client *c = &clients[i];
+            memset(c, 0, sizeof(*c));
+            c->used = 1;
+            c->fd = fd;
+            if (c_syscall(NR_GETSOCKOPT, fd, 1, 17 /* SO_PEERCRED */, (long)cred, (long)&len) == 0) c->pid = cred[0];
+            if (program_path(c->pid, exe, sizeof(exe)) && strstr(exe, "Xwayland")) c->xwayland = 1;
+            if (c->xwayland) xwm_start();               /* X11 programs: their window manager (xwm.c) */
+            obj_new(c, 1, T_DISPLAY, 1, 0);
+            return;
+        }
+    close(fd);                                          /* too many */
+}
+
+static void client_read(Client *c) {
+    unsigned char ctl[16 + 4 * 16 + 8];
+    IoVec v = {c->in + c->in_n, sizeof(c->in) - (unsigned long)c->in_n};
+    MsgHdr m;
+    long n;
+    int at = 0;
+    memset(&m, 0, sizeof(m));
+    m.iov = &v;
+    m.iovlen = 1;
+    m.control = ctl;
+    m.controllen = sizeof(ctl);
+    n = c_syscall(NR_RECVMSG, c->fd, (long)&m, 0x40000000 /* MSG_CMSG_CLOEXEC */ | 0x40, 0, 0);
+    if (n == -E_AGAIN) return;
+    if (n <= 0) { c->gone = 1; return; }
+    if (m.controllen >= 16 && *(int *)(ctl + 8) == 1 && *(int *)(ctl + 12) == 1) {
+        int k = (int)((*(unsigned long *)ctl - 16) / 4);
+        for (int i = 0; i < k; i++) {
+            int fd = *(int *)(ctl + 16 + 4 * i);
+            if (c->nfds < MAX_FDS) c->fds[c->nfds++] = fd;
+            else close(fd);
+        }
+    }
+    c->in_n += (int)n;
+    while (c->in_n - at >= 8 && !c->gone) {
+        unsigned id, word, size;
+        R r;
+        memcpy(&id, c->in + at, 4);
+        memcpy(&word, c->in + at + 4, 4);
+        size = word >> 16;
+        if (size < 8 || (size & 3)) { protocol_error(c, 1, 1, "bad message"); break; }
+        if ((int)size > c->in_n - at) break;
+        r.p = c->in + at + 8; r.end = c->in + at + size; r.c = c; r.bad = 0;
+        request(c, id, (int)(word & 0xFFFF), &r);
+        at += (int)size;
+    }
+    if (at) { memmove(c->in, c->in + at, (size_t)(c->in_n - at)); c->in_n -= at; }
+}
+
+/* --- Mouse and keys ------------------------------------------------------------------------------- */
+static unsigned now_ms(void) { return (unsigned)c_millis(); }
+
+static void pointer_enter(Surface *s, int x, int y) {
+    if (pointer_at == s) return;
+    if (pointer_at && pointer_at->c->used)
+        for (int i = 0; i < pointer_at->c->npointers; i++) {
+            w_begin(pointer_at->c, pointer_at->c->pointers[i], 1); w_u32(serial++); w_u32(pointer_at->id); w_end();
+            if (obj_get(pointer_at->c, pointer_at->c->pointers[i])->version >= 5) { w_begin(pointer_at->c, pointer_at->c->pointers[i], 5); w_end(); }
+        }
+    pointer_at = s;
+    if (!s) return;
+    c_cursor_show(!s->hide_cursor);
+    for (int i = 0; i < s->c->npointers; i++) {
+        w_begin(s->c, s->c->pointers[i], 0); w_u32(serial++); w_u32(s->id); w_i32(x * 256); w_i32(y * 256); w_end();
+        if (obj_get(s->c, s->c->pointers[i])->version >= 5) { w_begin(s->c, s->c->pointers[i], 5); w_end(); }
+    }
+}
+
+static void pointer_event(Surface *s, const CEvent *e) {
+    Client *c = s->c;
+    pointer_enter(s, e->x, e->y);
+    for (int i = 0; i < c->npointers; i++) {
+        unsigned p = c->pointers[i];
+        int v = obj_get(c, p)->version;
+        if (e->type == EV_WHEEL) {
+            if (v >= 5) { w_begin(c, p, 6); w_u32(0); w_end(); }                     /* axis_source: wheel */
+            if (v >= 5 && v < 8) { w_begin(c, p, 8); w_u32(0); w_i32(-e->wheel); w_end(); }   /* axis_discrete */
+            w_begin(c, p, 4); w_u32(now_ms()); w_u32(0); w_i32(-e->wheel * 10 * 256); w_end();
+        } else {
+            w_begin(c, p, 2); w_u32(now_ms()); w_i32(e->x * 256); w_i32(e->y * 256); w_end();    /* motion */
+            if (e->type != EV_MOUSE_MOVE || e->buttons != buttons_now) {
+                static const unsigned code[3] = {0x110, 0x111, 0x112};                   /* BTN_LEFT, RIGHT, MIDDLE */
+                for (int k = 0; k < 3; k++)
+                    if (((e->buttons ^ buttons_now) >> k) & 1) {
+                        w_begin(c, p, 3); w_u32(serial++); w_u32(now_ms()); w_u32(code[k]); w_u32((e->buttons >> k) & 1); w_end();
+                    }
+            }
+        }
+        if (v >= 5) { w_begin(c, p, 5); w_end(); }                                    /* frame */
+    }
+    if (e->type != EV_WHEEL) buttons_now = e->buttons;
+}
+
+/* Keys of a US keyboard (Linux key numbers), and German letters on keys of their own (F13 ...: the keymap) */
+static int key_code(int ch, int *shift) {
+    static const char plain[] = "\0" "\x1b" "1234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./";
+    static const char shifted[] = "\0\0!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?";
+    static const struct { int key, code; } special[] = {
+        {K_ESC, 1}, {K_ENTER, 28}, {K_BACKSPACE, 14}, {K_TAB, 15}, {K_LEFT, 105}, {K_RIGHT, 106}, {K_UP, 103},
+        {K_DOWN, 108}, {K_DELETE, 111}, {K_HOME, 102}, {K_END, 107}, {K_PAGE_UP, 104}, {K_PAGE_DOWN, 109},
+        {K_F1, 59}, {K_F2, 60}, {K_F3, 61}, {K_F4, 62}, {K_F5, 63}, {K_F6, 64}, {K_F7, 65}, {K_F8, 66},
+        {K_F9, 67}, {K_F10, 68}, {K_F11, 87}, {K_F12, 88}, {' ', 57}, {'\n', 28}, {'\r', 28},
+        {0xE4, 183}, {0xC4, 183}, {0xF6, 184}, {0xD6, 184}, {0xFC, 185}, {0xDC, 185}, {0xDF, 186}, {0x20AC, 187},
+        {0xB0, 188}, {0xA7, 189}, {0xB4, 190}, {0xB5, 191}, {0xB2, 192}, {0xB3, 193},
+    };
+    *shift = 0;
+    for (unsigned i = 0; i < sizeof(special) / sizeof(special[0]); i++)
+        if (special[i].key == ch) { *shift = ch == 0xC4 || ch == 0xD6 || ch == 0xDC; return special[i].code; }
+    if (ch > 0 && ch < 128) {
+        for (int i = 1; i < (int)sizeof(plain); i++) if (plain[i] == ch) return i;
+        for (int i = 1; i < (int)sizeof(shifted); i++) if (shifted[i] == ch) { *shift = 1; return i; }
+    }
+    return 0;
+}
+
+static void send_mods(Client *c, int mods) {
+    unsigned m = (mods & MOD_SHIFT ? 1 : 0) | (mods & MOD_CTRL ? 4 : 0) | (mods & MOD_ALT ? 8 : 0);
+    for (int i = 0; i < c->nkeyboards; i++) {
+        w_begin(c, c->keyboards[i], 4); w_u32(serial++); w_u32(m); w_u32(0); w_u32(0); w_u32(0); w_end();
+    }
+}
+
+static void keys_to(Surface *s) {
+    if (keys_at == s) return;
+    if (keys_at && keys_at->c->used)
+        for (int i = 0; i < keys_at->c->nkeyboards; i++) { w_begin(keys_at->c, keys_at->c->keyboards[i], 2); w_u32(serial++); w_u32(keys_at->id); w_end(); }
+    keys_at = s;
+    if (s) {
+        for (int i = 0; i < s->c->nkeyboards; i++) { w_begin(s->c, s->c->keyboards[i], 1); w_u32(serial++); w_u32(s->id); w_arr(0, 0); w_end(); }
+        send_mods(s->c, 0);
+    }
+}
+
+static void key_event(Surface *s, const CEvent *e) {
+    int shift, code = key_code(e->key, &shift), down = e->type == EV_KEY;
+    Client *c = s->c;
+    keys_to(s);
+    if (!code) return;
+    send_mods(c, e->mods | (shift ? MOD_SHIFT : 0));
+    for (int i = 0; i < c->nkeyboards; i++) {
+        w_begin(c, c->keyboards[i], 3); w_u32(serial++); w_u32(now_ms()); w_u32((unsigned)code); w_u32((unsigned)down); w_end();
+    }
+    if (shift && !(e->mods & MOD_SHIFT)) send_mods(c, e->mods);
+}
+
+static void mods_event(Surface *s, const CEvent *e) {
+    static int held;
+    static const struct { int mod, code; } keys[] = {{MOD_SHIFT, 42}, {MOD_CTRL, 29}, {MOD_ALT, 56}};
+    Client *c = s->c;
+    keys_to(s);
+    for (int k = 0; k < 3; k++)                         /* Shift, Ctrl, Alt as keys of their own (games ask for them) */
+        if ((held ^ e->mods) & keys[k].mod)
+            for (int i = 0; i < c->nkeyboards; i++) {
+                w_begin(c, c->keyboards[i], 3); w_u32(serial++); w_u32(now_ms()); w_u32((unsigned)keys[k].code); w_u32(e->mods & keys[k].mod ? 1 : 0); w_end();
+            }
+    held = e->mods;
+    send_mods(c, e->mods);
+}
+
+static void window_event(const CEvent *e) {
+    Surface *s = surface_of_window(e->window);
+    if (!s) return;
+    switch (e->type) {
+    case EV_MOUSE_MOVE: case EV_MOUSE_DOWN: case EV_MOUSE_UP: case EV_RIGHT_CLICK: case EV_WHEEL:
+        if (e->x == C_MOUSE_GONE) { pointer_enter(0, 0, 0); break; }
+        pointer_event(s, e);
+        break;
+    case EV_KEY: case EV_KEY_UP: key_event(s, e); break;
+    case EV_MODS: mods_event(s, e); break;
+    case EV_FOCUS:
+        keys_to(e->x ? s : keys_at == s ? 0 : keys_at);
+        if (e->x && s->xwin) xwm_focus(s->xwin);
+        break;
+    case EV_CLOSE:
+        if (s->top) { w_begin(s->c, s->top, 1); w_end(); }        /* xdg_toplevel.close: the program decides */
+        else if (s->xwin) xwm_close(s->xwin);
+        break;
+    case EV_RESIZE:
+        c_window_resize(&s->win, e->x, e->y);
+        if (s->shown) draw_buffer(s, s->shown);
+        c_present(&s->win);
+        if (s->role == ROLE_TOPLEVEL) configure(s, e->x, e->y);
+        break;
+    case EV_REDRAW:
+        if (s->shown) { draw_buffer(s, s->shown); c_present(&s->win); }
+        break;
+    default: break;
+    }
+}
+
+/* --- Start ---------------------------------------------------------------------------------------- */
+/* The keyboard for the programs: a US keyboard, and the German letters on F13 ... F24 (key_code) */
+static const char keymap_text[] =
+    "xkb_keymap {\n"
+    " xkb_keycodes { include \"evdev+aliases(qwerty)\" };\n"
+    " xkb_types { include \"complete\" };\n"
+    " xkb_compat { include \"complete\" };\n"
+    " xkb_symbols { include \"pc+us+inet(evdev)\"\n"
+    "  key <FK13> { [ adiaeresis, Adiaeresis ] };\n"
+    "  key <FK14> { [ odiaeresis, Odiaeresis ] };\n"
+    "  key <FK15> { [ udiaeresis, Udiaeresis ] };\n"
+    "  key <FK16> { [ ssharp ] };\n"
+    "  key <FK17> { [ EuroSign ] };\n"
+    "  key <FK18> { [ degree ] };\n"
+    "  key <FK19> { [ section ] };\n"
+    "  key <FK20> { [ acute ] };\n"
+    "  key <FK21> { [ mu ] };\n"
+    "  key <FK22> { [ twosuperior ] };\n"
+    "  key <FK23> { [ threesuperior ] };\n"
+    " };\n"
+    "};\n";
+
+static void keymap_make(void) {
+    void *p;
+    keymap_size = sizeof(keymap_text);                  /* (with its 0 at the end) */
+    if ((keymap_fd = c_shared_make(keymap_size)) < 0) return;
+    if (!(p = c_shared_map(keymap_fd, keymap_size))) { close(keymap_fd); keymap_fd = -1; return; }
+    memcpy(p, keymap_text, keymap_size);
+}
+
+static int listen_make(const char *path) {
+    struct { unsigned short family; char path[108]; } a;
+    int fd = (int)c_syscall(NR_SOCKET, 1 /* AF_UNIX */, 1 /* SOCK_STREAM */ | 0x800 /* NONBLOCK */ | 0x80000 /* CLOEXEC */, 0, 0, 0);
+    long len;
+    if (fd < 0) return -1;
+    memset(&a, 0, sizeof(a));
+    a.family = 1;
+    snprintf(a.path, sizeof(a.path), "%s", path);
+    len = 2 + (long)strlen(path) + 1;
+    if (c_syscall(NR_BIND, fd, (long)&a, len, 0, 0) < 0 || c_syscall(NR_LISTEN, fd, 16, 0, 0, 0) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+
+
+int main(void) {
+    c_sysinfo(&screen);
+    mkdir("/tmp", 0755);
+    mkdir(SOCKET_DIR, 0700);
+    keymap_make();
+    listen_fd = listen_make(SOCKET_PATH);
+    event_fd = c_event_fd();
+    if (listen_fd < 0 || event_fd < 0) { say("could not listen on %s", SOCKET_PATH, 0); return 1; }
+    c_keep_on_broken_pipe();
+    for (;;) {
+        PollFd p[3 + MAX_CLIENTS];
+        int n = 0, who[MAX_CLIENTS], first, xw = -1;
+        CEvent e;
+        p[n].fd = event_fd; p[n].events = POLLIN; p[n++].revents = 0;
+        p[n].fd = listen_fd; p[n].events = POLLIN; p[n++].revents = 0;
+        if (xwm_fd() >= 0) { xw = n; p[n].fd = xwm_fd(); p[n].events = POLLIN | (xwm_wants_out() ? POLLOUT : 0); p[n++].revents = 0; }
+        first = n;
+        for (int i = 0; i < MAX_CLIENTS; i++)
+            if (clients[i].used) {
+                who[n - first] = i;
+                p[n].fd = clients[i].fd;
+                p[n].events = POLLIN | (clients[i].out_n ? POLLOUT : 0);
+                p[n++].revents = 0;
+            }
+        if (c_syscall(NR_POLL, (long)p, n, -1, 0, 0) < 0) continue;
+        while (c_event(&e, 0)) window_event(&e);
+        if (xw >= 0 && (p[xw].revents & (POLLIN | POLLHUP | POLLERR))) xwm_read();
+        else if (xw >= 0 && (p[xw].revents & POLLOUT)) xwm_write();
+        if (p[1].revents & POLLIN)
+            for (;;) {
+                long fd = c_syscall(NR_ACCEPT4, listen_fd, 0, 0, 0x800 | 0x80000, 0);
+                if (fd < 0) break;
+                client_new((int)fd);
+            }
+        for (int k = first; k < n; k++) {
+            Client *c = &clients[who[k - first]];
+            if (!c->used) continue;
+            if (p[k].revents & POLLIN) client_read(c);
+            else if (p[k].revents & (POLLHUP | POLLERR)) c->gone = 1;
+        }
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            Client *c = &clients[i];
+            if (!c->used) continue;
+            if (c->out_n && !c->gone) flush(c);
+            if (c->gone) client_drop(c);
+        }
+    }
+}
+
+/* --- X11 windows (xwm.c tells) -------------------------------------------------------------------- */
+static Surface *xwayland_surface(unsigned id) {
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].used && clients[i].xwayland) return obj_data(&clients[i], id, T_SURFACE);
+    return 0;
+}
+void wl_xwindow_paired(unsigned surface, unsigned win, const char *title) {
+    Surface *s = xwayland_surface(surface);
+    if (!s) return;                                     /* (its picture comes later: window_open asks) */
+    s->xwin = win;
+    if (title[0]) wl_xwindow_title(surface, title);
+}
+void wl_xwindow_title(unsigned surface, const char *title) {
+    Surface *s = xwayland_surface(surface);
+    if (!s) return;
+    snprintf(s->title, sizeof(s->title), "%s", title);
+    if (s->open) c_window_title(&s->win, s->title);
+}

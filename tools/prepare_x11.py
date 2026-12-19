@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Wayland and X11 for Colibri's Linux programs: makes the folders two runtimes are packed from.
+
+    python3 tools/prepare_x11.py
+
+  extern.nosync/linux-dl/debian/linux-extra  -> part of Linux Base (runtimes/linux): what every Linux program
+      needs to talk to apps/wayland (libwayland-client, libxkbcommon) and the keyboard descriptions (xkb-data)
+  extern.nosync/linux-dl/debian/x11          -> the X11 runtime (runtimes/x11): Xwayland, X11's libraries and
+      xkbcomp, for programs that only speak X11 (Java Swing, older games ...). libgbm.so.1 there is ours
+      (runtimes/x11/gbm.c): the real one would bring Mesa and LLVM (some 170 MB) for 3D that Colibri has not yet.
+
+The packages come from Debian 13 (trixie), the same as Linux Base's glibc: Debian's package list is fetched over
+HTTPS and every package is checked against the SHA256 in it. FAT has no links: links become real copies."""
+import hashlib, lzma, os, re, shutil, subprocess, sys, tempfile, urllib.request
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DL = os.path.join(HERE, "extern.nosync", "linux-dl", "debian")
+MIRROR = "https://deb.debian.org/debian/"
+LLVM = "/opt/homebrew/opt/llvm/bin/"
+LLD = "/opt/homebrew/bin/ld.lld"
+GLIBC = os.path.join(HERE, "extern.nosync", "linux-dl", "glibc", "root", "usr", "lib", "x86_64-linux-gnu")
+
+WAYLAND = "libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 xkb-data libffi8".split()
+X11 = """xwayland xserver-common x11-xkb-utils x11-common libbrotli1 libbz2-1.0 libcom-err2 libdecor-0-0 libdrm-common
+libdrm2 libepoxy0 libfontenc1 libfreetype6 libgcrypt20 libgl1 libglvnd0 libglx0 libgpg-error0 libgssapi-krb5-2 libice6
+libk5crypto3 libkeyutils1 libkrb5-3 libkrb5support0 libpixman-1-0 libpng16-16t64 libsm6 libssl3t64 libtirpc-common
+libtirpc3t64 libuuid1 libx11-6 libx11-data libxau6 libxaw7 libxcb1 libxcursor1 libxcvt0 libxdmcp6 libxext6 libxfixes3
+libxfont2 libxi6 libxkbfile1 libxmu6 libxpm4 libxrandr2 libxrender1 libxshmfence1 libxss1 libxt6t64 libxtst6 libzstd1
+zlib1g""".split()
+
+
+def packages():
+    """Debian's list of packages: name -> fields"""
+    path = os.path.join(DL, "Packages.xz")
+    if not os.path.exists(path):
+        os.makedirs(DL, exist_ok=True)
+        urllib.request.urlretrieve(MIRROR + "dists/trixie/main/binary-amd64/Packages.xz", path)
+    release = urllib.request.urlopen(MIRROR + "dists/trixie/Release").read().decode()
+    digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    if not re.search(r"^ %s\s+\d+ main/binary-amd64/Packages.xz$" % digest, release, re.M):
+        sys.exit("Packages.xz does not match Debian's Release file: delete it and run again")
+    pk, cur = {}, {}
+    for line in lzma.open(path, "rt", errors="replace"):
+        if line == "\n":
+            if "Package" in cur:
+                pk[cur["Package"]] = cur
+            cur = {}
+        elif line[0] not in " \t":
+            k, _, v = line.partition(":")
+            cur[k] = v.strip()
+    return pk
+
+
+def fetch(pk, names, root):
+    """download (checked) and unpack the packages into root"""
+    os.makedirs(os.path.join(DL, "deb"), exist_ok=True)
+    for n in names:
+        p = pk[n]
+        deb = os.path.join(DL, "deb", os.path.basename(p["Filename"]))
+        if not os.path.exists(deb) or hashlib.sha256(open(deb, "rb").read()).hexdigest() != p["SHA256"]:
+            data = urllib.request.urlopen(MIRROR + p["Filename"]).read()
+            if hashlib.sha256(data).hexdigest() != p["SHA256"]:
+                sys.exit("checksum wrong: " + n)
+            open(deb, "wb").write(data)
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run(["ar", "x", deb], cwd=t, check=True)
+            data = [f for f in os.listdir(t) if f.startswith("data.tar")][0]
+            subprocess.run(["tar", "-xf", os.path.join(t, data), "-C", root], check=True)
+
+
+def copy(src, dst):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(src, dst)                                    # (follows links: FAT has none)
+
+
+def libraries(root, out, skip=()):
+    """every library once, under its "soname" (libX11.so.6, libbz2.so.1.0): the name programs ask for"""
+    lib = os.path.join(root, "usr", "lib", "x86_64-linux-gnu")
+    for n in sorted(os.listdir(lib)):
+        full = os.path.join(lib, n)
+        if ".so" not in n or os.path.islink(full) or not os.path.isfile(full):
+            continue
+        so = re.search(r"\(SONAME\)\s+Library soname: \[(.+)\]", subprocess.run([LLVM + "llvm-readelf", "-d", full],
+                       capture_output=True, text=True).stdout)
+        if so and so.group(1) not in skip:
+            copy(full, os.path.join(out, "lib", "x86_64-linux-gnu", so.group(1)))
+
+
+def licences(root, names, out):
+    for n in names:
+        c = os.path.join(root, "usr", "share", "doc", n, "copyright")
+        if os.path.exists(c):
+            copy(c, os.path.join(out, "copyright", n + ".txt"))
+
+
+def build_gbm(out):
+    obj = os.path.join(DL, "gbm.o")
+    subprocess.run([LLVM + "clang", "--target=x86_64-linux-gnu", "-O2", "-fPIC", "-ffreestanding", "-fno-stack-protector",
+                    "-c", os.path.join(HERE, "runtimes", "x11", "gbm.c"), "-o", obj], check=True)
+    subprocess.run([LLD, "-shared", "-soname", "libgbm.so.1", "-o", os.path.join(out, "lib", "x86_64-linux-gnu", "libgbm.so.1"),
+                    obj], check=True)
+    os.remove(obj)
+
+
+def main():
+    pk = packages()
+    for part, names in (("linux-extra", WAYLAND), ("x11", X11)):
+        root, out = os.path.join(DL, "root-" + part), os.path.join(DL, part)
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(root)
+        fetch(pk, names, root)
+        if part == "linux-extra":
+            libraries(root, out)
+            xkb = os.path.join(root, "usr", "share", "X11", "xkb")
+            for base, dirs, files in os.walk(xkb, followlinks=True):
+                for f in files:
+                    full = os.path.join(base, f)
+                    if os.path.exists(full):
+                        copy(full, os.path.join(out, "usr", "share", "X11", "xkb", os.path.relpath(full, xkb)))
+        else:
+            libraries(root, out, skip=("libgbm.so.1",))
+            build_gbm(out)
+            for prog in ("Xwayland", "xkbcomp"):
+                copy(os.path.join(root, "usr", "bin", prog), os.path.join(out, "usr", "bin", prog))
+            loc = os.path.join(root, "usr", "share", "X11", "locale")
+            for base, dirs, files in os.walk(loc):
+                for f in files:
+                    full = os.path.join(base, f)
+                    if os.path.exists(full):
+                        copy(full, os.path.join(out, "usr", "share", "X11", "locale", os.path.relpath(full, loc)))
+            proto = os.path.join(root, "usr", "lib", "xorg", "protocol.txt")
+            if os.path.exists(proto):
+                copy(proto, os.path.join(out, "usr", "lib", "xorg", "protocol.txt"))
+        licences(root, names, out)
+        n = sum(len(f) for _, _, f in os.walk(out))
+        size = sum(os.path.getsize(os.path.join(b, f)) for b, _, fs in os.walk(out) for f in fs)
+        print("%-12s %d files, %.1f MB -> %s" % (part, n, size / 1e6, out))
+
+
+if __name__ == "__main__":
+    main()

@@ -83,6 +83,15 @@ void c_present_changes(CWindow *win);                       /* only what changed
 /* Get an event. timeout_ms: 0 = don't wait, -1 = wait until one arrives.
    Returns 1 = event, 0 = none. */
 int c_event(CEvent *e, int timeout_ms);
+/* A file number that poll() sees readable while an event waits: a program that also waits for connections
+   or pipes (a server) waits for all of them at once, then takes the events with c_event(e, 0). */
+int c_event_fd(void);
+
+/* Services: programs that run for others (the desktop, Wayland, Xwayland ...). Each package can bring one
+   (its file service.txt, see kernel/services.c). c_service_get: the index-th one -> how many there are (<0: none
+   such). c_service_set(C_SERVICES_START / STOP / OFF / ON, name): needs sudo; the system's own cannot go off. */
+int c_service_get(int index, CService *out);
+int c_service_set(int what, const char *name);
 
 /* --- Drawing into the window ------------------------------------------------ */
 void c_clip(CWindow *win, int x, int y, int w, int h);      /* w or h = 0: whole window */

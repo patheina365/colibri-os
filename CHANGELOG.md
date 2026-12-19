@@ -14,6 +14,30 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.8.0.0 — 19.12.2026
+
+Große Version: Linux-Programme bekommen echte Fenster, und Colibri hat Dienste.
+
+- **Wayland ist fest im System:** Linux-Programme, die Wayland sprechen, bekommen echte Colibri-Fenster mit Titel,
+  Maus und Tastatur.
+- **Neue Runtime X11 (24 MB):** bringt Xwayland und die X11-Bibliotheken für ältere Programme mit. Xwayland startet
+  erst, wenn ein X11-Programm anklopft. Ein kleiner eigener Fenster-Manager gibt X11-Fenstern Titel und ✕.
+  **pygame-Fenster gehen** (über X11): Zeichnen, Text, Maus und Tasten.
+- **Dienste:** Jedes Paket kann in `service.txt` Dienste mitbringen und sagen, wann sie starten: immer, wenn eine
+  App sie braucht, oder wenn ein Programm anklopft. Schreibtisch, Leiste und Wayland sind jetzt solche Dienste.
+  Fällt einer aus, startet er neu.
+- **`services`** im Terminal zeigt alle Dienste, `sudo services start|stop|off|on NAME` steuert sie.
+  In den Einstellungen unter **Allgemein › Autostart & Dienste** gibt es dasselbe mit Schaltern.
+- **Absturz behoben:** Wer zum ersten Mal in eine Datei vom Stick schrieb (z. B. PyPCs 8-MB-Festplattenbild),
+  bekam zu wenig Platz, und der Kern kopierte die ganze Datei über fremden Speicher. Das ließ Programme und danach
+  den Kern abstürzen. PyPCs `build.py` läuft jetzt durch.
+- **Für Linux-Programme neu im Kern:** echtes `fork`, `select`, lokale Verbindungen über Namen (Unix-Sockets) mit
+  Übergabe von Dateien, `link`, `fallocate`. Ein Programm darf 128 Dateien offen haben (vorher 32).
+- **Behoben:** Python-`subprocess` mit Eingabe hing für immer. `fdopen` auf Pipes ging nicht.
+- Linux Base ist jetzt 2.1 (mit den Wayland-Bibliotheken). Bitte neu installieren.
+- GitHub-Releases haben ab jetzt englischen Text.
+- Noch nicht: Glas standardmäßig aus, Nachladen vom Stick im Hintergrund, 3D (Mesa).
+
 ## 0.7.1.0 — 19.12.2026
 
 Mittlere Version: Linux-Programme laufen viel vollständiger.

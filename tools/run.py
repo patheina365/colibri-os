@@ -66,7 +66,7 @@ def main():
     os.makedirs(BUILD, exist_ok=True)
     if os.path.exists(sock):
         os.remove(sock)
-    cmd = [QEMU, "-machine", "q35", "-m", "2G", "-cpu", "max",
+    cmd = [QEMU, "-machine", "q35", "-m", os.environ.get("COLIBRI_MEM", "2G"), "-cpu", "max",   # (COLIBRI_MEM=6G: more memory)
            # several cores: COLIBRI_CPUS=4 (each core a real thread on the Mac)
            "-smp", os.environ.get("COLIBRI_CPUS", "1")] + (["-accel", "tcg,thread=multi"] if os.environ.get("COLIBRI_CPUS", "1") != "1" else []) + [
            

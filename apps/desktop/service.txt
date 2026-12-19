@@ -1,0 +1,3 @@
+# Desktop: kept running by the system (kernel/services.c)
+name: Desktop
+start: always

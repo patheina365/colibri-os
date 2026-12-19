@@ -71,3 +71,46 @@ could not change the list
 = %s bekommt kein Netz mehr (ab der nächsten Verbindung).
 %s may use the network again.
 = %s darf wieder ins Netz.
+
+always
+= immer
+when needed
+= bei Bedarf
+on connect (%s)
+= beim Anklopfen (%s)
+No services.
+= Keine Dienste.
+service
+= Dienst
+now
+= jetzt
+starts
+= startet
+from
+= von
+running
+= läuft
+off
+= aus
+failed
+= abgestürzt
+waiting
+= wartet
+Change it with: sudo services start / stop / off / on NAME
+= Ändern mit: sudo services start / stop / off / on NAME
+only with sudo: sudo services ...
+= nur mit sudo: sudo services ...
+this one is part of the system: it cannot be stopped or switched off
+= dieser gehört zum System: er kann nicht gestoppt oder ausgeschaltet werden
+%s: no such service (see: services)
+= %s: diesen Dienst gibt es nicht (siehe: services)
+started
+= gestartet
+stopped
+= gestoppt
+off (it does not start any more)
+= aus (startet nicht mehr)
+on again
+= wieder an
+usage: services | sudo services start|stop|off|on NAME
+= Aufruf: services | sudo services start|stop|off|on NAME

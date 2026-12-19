@@ -1,0 +1,8 @@
+# Xwayland, the X11 server: it starts when an X11 program connects (where X11 programs look for display :0),
+# takes over that connection, and ends by itself when the last X11 program has gone (-terminate).
+name: Xwayland
+program: usr/bin/Xwayland
+# -ac: no X11 access list. Only programs on this PC can reach it (no network), as with Wayland.
+args: :0 -rootless -shm -terminate -ac -listenfd {fd} -listenfd {fd}
+start: knock /tmp/.X11-unix/X0
+abstract: yes

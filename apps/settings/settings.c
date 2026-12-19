@@ -153,6 +153,8 @@ static int general_action(int y, const char *text, const char *button, void (*dr
     if (c_button(&win, &ui, CX, y, 200, 32, button, 0)) panel_open(draw);
     return y + 48;
 }
+static int general_services(int y);                     /* (below: it uses the panel) */
+
 static int general(int y) {
     CSysInfo i;
     CDiskInfo d;
@@ -164,16 +166,18 @@ static int general(int y) {
                                   "Update Colibri...", update_draw);
     case 4: return general_action(y, "Erases everything of yours on this PC: users, files and settings. Colibri starts like new.",
                                   "Reset This PC...", reset_draw);
+    case 5: return general_services(y);
     }
     c_sysinfo(&i);
-    y = c_group(&win, CX, y, CW, 0, 4);
+    y = c_group(&win, CX, y, CW, 0, 5);
     snprintf(t, sizeof(t), "Colibri OS %s", i.version);
     y = nav_row(y, 0, "About This PC", t, 1, "About This PC");
     t[0] = 0;
     if (c_disk_info(&d) == 0 && d.found && d.total && d.free != ~0ull) { c_size_text(a, sizeof(a), d.free); snprintf(t, sizeof(t), c_tr("%s free"), a); }
     y = nav_row(y, 1, "Storage", t, 2, "Storage");
     y = nav_row(y, 2, "Software Update", 0, 3, "Software Update");
-    y = nav_row(y, 3, "Reset This PC", 0, 4, "Reset This PC");
+    y = nav_row(y, 3, "Autostart & Services", 0, 5, "Autostart & Services");
+    y = nav_row(y, 4, "Reset This PC", 0, 4, "Reset This PC");
     return y + 16;
 }
 
@@ -243,6 +247,67 @@ static int panel_end(int x, int y, const char *button) {
     }
     panel_msg = r < 0 ? c_sudo_text(r) : 0;
     return r >= 0;
+}
+
+/* Autostart & Services: what runs for others (kernel/services.c: each package's service.txt), and the programs
+   that start with the system (/system/autostart.txt). A service of the system itself cannot be switched off. */
+static char sv_name[32];
+static int sv_off;
+static void service_draw(void) {
+    int x, y, inner = RD_W - 56, bh = c_font_height(C_FONT_NORMAL);
+    char line[160];
+    snprintf(line, sizeof(line), c_tr(sv_off ? "Switch off %s?" : "Switch on %s again?"), sv_name);
+    panel_card(PANEL_HEAD + c_font_height(C_FONT_BOLD) + 10 + 3 * (bh + 4) + 16 + panel_end_height(), c_tr("Autostart & Services"), &x, &y);
+    c_text(&rw, x, y, line, C_FONT_BOLD, c_theme.text);
+    y += c_font_height(C_FONT_BOLD) + 10;
+    c_text_wrap(&rw, x, y, inner, c_tr(sv_off ? "It ends now and does not start again, also not after a restart, until you switch it on."
+                                              : "It starts again when it is due: at once, when needed, or when a program connects."), C_FONT_NORMAL, c_theme.text_dim);
+    y += 3 * (bh + 4) + 16;
+    if (panel_end(x, y, sv_off ? "Switch Off" : "Switch On")) {
+        if (c_service_set(sv_off ? C_SERVICES_OFF : C_SERVICES_ON, sv_name) < 0) { panel_msg = c_tr("The service could not be changed."); return; }
+        panel_close();
+    }
+}
+static int general_services(int y) {
+    CService s;
+    int n = c_service_get(0, &s), fh = c_font_height(C_FONT_NORMAL), sy, rows = 0;
+    char line[512];
+    FILE *f;
+    y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr("Services are programs that run for others: the desktop, the windows of Linux programs, X11. Each app or runtime brings its own and says when it starts."),
+                     C_FONT_NORMAL, c_theme.text_dim) + 14;
+    sy = c_group(&win, CX, y, CW, "SERVICES", n > 0 ? n : 1);
+    if (n <= 0) c_group_row(&win, CX, sy, CW, 0, "None", 0);
+    for (int i = 0; i < n && c_service_get(i, &s) >= 0; i++) {
+        int ry = sy + i * C_ROW_H, on = s.state != C_SERVICE_OFF, was = on;
+        const char *state = s.state == C_SERVICE_RUNNING ? "Running" : s.state == C_SERVICE_OFF ? "Off" : s.state == C_SERVICE_FAILED ? "Failed" : "Waiting";
+        const char *when = s.start == C_SERVICE_ALWAYS ? "Always" : s.start == C_SERVICE_NEEDED ? "When needed" : "When a program connects";
+        if (i > 0) c_fill(&win, CX + 16, ry, CW - 32, 1, c_theme.line);
+        c_text(&win, CX + 16, ry + 6, s.name, C_FONT_NORMAL, c_theme.text);
+        snprintf(line, sizeof(line), "%s · %s", c_tr(state), c_tr(when));
+        c_text(&win, CX + 16, ry + 6 + fh, line, C_FONT_NORMAL, s.state == C_SERVICE_FAILED ? C_COLOR_WARN : s.state == C_SERVICE_RUNNING ? C_COLOR_GOOD : c_theme.text_dim);
+        if (s.system) c_text_right(&win, CX + CW - 16, ry + (C_ROW_H - fh) / 2, c_tr("System"), C_FONT_NORMAL, c_theme.text_dim);
+        else if (c_switch(&win, &ui, CX + CW - 64, ry + (C_ROW_H - 28) / 2, &on) && on != was) {
+            snprintf(sv_name, sizeof(sv_name), "%s", s.name);
+            sv_off = !on;
+            panel_open(service_draw);
+        }
+    }
+    y = sy + (n > 0 ? n : 1) * C_ROW_H + 24;
+    if ((f = fopen("/system/autostart.txt", "r"))) {    /* the programs that start with the system */
+        char list[8][120];
+        while (rows < 8 && fgets(line, sizeof(line), f)) {
+            int l = (int)strlen(line);
+            while (l && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = 0;
+            if (line[0] == '/') snprintf(list[rows++], sizeof(list[0]), "%s", line);
+        }
+        fclose(f);
+        sy = c_group(&win, CX, y, CW, "PROGRAMS AT START", rows ? rows : 1);
+        if (!rows) c_group_row(&win, CX, sy, CW, 0, "None", 0);
+        for (int i = 0; i < rows; i++) c_group_row(&win, CX, sy + i * C_ROW_H, CW, i, list[i], 0);
+        y = sy + (rows ? rows : 1) * C_ROW_H + 10;
+    }
+    y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr("In the Terminal: services"), C_FONT_NORMAL, c_theme.text_dim);
+    return y + 16;
 }
 
 /* --- Update Colibri ---------------------------------------------------------------
@@ -1772,6 +1837,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && argv[1] && !strcmp(argv[1], "region")) section = S_REGION;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "privacy")) section = S_PRIVACY;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "keyboard")) section = S_KEYBOARD;
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "services")) { section = S_GENERAL; sub = 5; sub_title = "Autostart & Services"; }
     if (argc > 1 && argv[1] && !strcmp(argv[1], "appearance")) section = S_APPEARANCE;   /* from the desktop's right click */
     if (c_window_open(&win, W, H, "Settings", WINDOW_TRANSPARENT) < 0) return 1;
     draw();

@@ -170,6 +170,21 @@
 enum { C_CLIPBOARD_SET, C_CLIPBOARD_GET };      /* GET: -> the whole length, even when the room was smaller */
 #define C_CLIPBOARD_MAX     (4 << 20)
 
+#define SYS_EVENT_FD        596 /* () -> a file number that poll / epoll see readable while an event waits (SYS_EVENT) */
+
+/* Services: programs that run for others (kernel/services.c). Each package can bring one: service.txt */
+#define SYS_SERVICES        597 /* (C_SERVICES_GET, index, 0, &CService) -> how many there are; (C_SERVICES_..., 0, name, 0): sudo */
+enum { C_SERVICES_GET, C_SERVICES_START, C_SERVICES_STOP, C_SERVICES_OFF, C_SERVICES_ON };
+enum { C_SERVICE_ALWAYS, C_SERVICE_NEEDED, C_SERVICE_KNOCK };                      /* when it starts */
+enum { C_SERVICE_WAITING, C_SERVICE_RUNNING, C_SERVICE_OFF, C_SERVICE_FAILED };    /* how it is now */
+typedef struct {
+    char name[32];
+    char dir[96];               /* the package it comes with: /system/core/wayland, /system/runtimes/x11 ... */
+    char knock[100];            /* C_SERVICE_KNOCK: the name programs connect to */
+    int start, state, pid;
+    int system;                 /* part of the system itself: it cannot be switched off */
+} CService;
+
 /* types in the settings store (numbers are 8 bytes, int64) */
 #define C_PREF_BOOL     1
 #define C_PREF_INT      2

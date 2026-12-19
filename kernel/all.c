@@ -42,6 +42,7 @@
 #include "sock.c"
 #include "epoll.c"
 #include "linux.c"
+#include "services.c"
 #include "chardev.c"
 #include "shared.c"
 #include "smp.c"

@@ -10,14 +10,15 @@ Four numbers: first = the first real version, then big,
 medium, small changes. Ten small ones make a medium one.
 
 1. writes the number into VERSION and kernel/base.h
-2. saves only VERSION, base.h and CHANGELOG.md, then builds a clean copy of what is saved
+2. saves only VERSION, base.h, CHANGELOG.md and RELEASE-NOTES.md, then builds a clean copy of what is saved
    in releases.nosync/build-<version> (other sessions' half-done work stays out)
 3. zips the finished stick contents (system only) to releases.nosync/Colibri-<version>.zip;
    the apps to install (PowerBird, PageBird, CountBird, SSH, Streamer) go up as their own files
 4. makes a git commit and a tag v<version>
 5. pushes to GitHub (the repository this folder belongs to) and puts the ZIP up as a release
 
-Write the "Was ist neu" entry in CHANGELOG.md before running it.
+Write the "Was ist neu" entry in CHANGELOG.md (German, for the owner) and the same in English in
+RELEASE-NOTES.md (what GitHub shows on the release) before running it.
 tools/publish.py then puts the finished version into the public repository.
 """
 import json, pathlib, re, shutil, subprocess, sys, zipfile
@@ -33,8 +34,8 @@ def run(*cmd):
 
 
 def release_notes(v):
-    """What CHANGELOG.md says about this version."""
-    notes = (ROOT / "CHANGELOG.md").read_text().split(f"## {v}", 1)[1].split("\n## ", 1)[0]
+    """What RELEASE-NOTES.md (English) says about this version: the text of the GitHub release."""
+    notes = (ROOT / "RELEASE-NOTES.md").read_text().split(f"## {v}", 1)[1].split("\n## ", 1)[0]
     return notes.partition("\n")[2].strip() or f"Colibri {v}"
 
 
@@ -77,8 +78,9 @@ def main():
     else:
         sys.exit("usage: release.py small | medium | big | X.Y.Z.W")
     v = ".".join(str(x) for x in cur)
-    if f"## {v}" not in (ROOT / "CHANGELOG.md").read_text():
-        sys.exit(f"CHANGELOG.md has no '## {v}' entry yet")
+    for notes in ("CHANGELOG.md", "RELEASE-NOTES.md"):
+        if not (ROOT / notes).exists() or f"## {v}" not in (ROOT / notes).read_text():
+            sys.exit(f"{notes} has no '## {v}' entry yet")
 
     check_app_versions()
 
@@ -88,9 +90,9 @@ def main():
 
     # Other sessions may have half-done work in this folder: save only the
     # version files, and build from a clean copy of exactly what is saved.
-    run("git", "add", "VERSION", "kernel/base.h", "CHANGELOG.md")
+    run("git", "add", "VERSION", "kernel/base.h", "CHANGELOG.md", "RELEASE-NOTES.md")
     run("git", "commit", "-q", "-m", f"Colibri {v}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
-        "--", "VERSION", "kernel/base.h", "CHANGELOG.md")
+        "--", "VERSION", "kernel/base.h", "CHANGELOG.md", "RELEASE-NOTES.md")
     out = ROOT / "releases.nosync"
     out.mkdir(exist_ok=True)
     clean = out / f"build-{v}"

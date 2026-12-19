@@ -187,6 +187,9 @@ int c_notify(const char *text) {
     while (n && text[n] && ((unsigned char)text[n] & 0xC0) == 0x80) n--;     /* (cut between letters, not inside one) */
     return n ? (int)c_syscall(SYS_NOTIFY, (long)text, n, 0, 0, 0) : 0;
 }
+int c_event_fd(void) { return (int)c_syscall(SYS_EVENT_FD, 0, 0, 0, 0, 0); }
+int c_service_get(int index, CService *out) { return (int)c_syscall(SYS_SERVICES, C_SERVICES_GET, index, 0, (long)out, 0); }
+int c_service_set(int what, const char *name) { return (int)c_syscall(SYS_SERVICES, what, 0, (long)name, 0, 0); }
 int c_copy_text(const char *text, size_t n) { return (int)c_syscall(SYS_CLIPBOARD, C_CLIPBOARD_SET, (long)text, (long)n, 0, 0); }
 char *c_paste_text(size_t *n) {
     long all = c_syscall(SYS_CLIPBOARD, C_CLIPBOARD_GET, 0, 0, 0, 0), got;

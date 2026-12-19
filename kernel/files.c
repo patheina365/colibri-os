@@ -196,6 +196,7 @@ int node_delete(Node *k) {
     for (p = &k->parent->child; *p && *p != k; p = &(*p)->next) ;
     if (*p) *p = k->next;
     if (k->capacity) pages_free((u64)k->data, k->capacity / PAGE_SIZE);
+    k->data = 0; k->size = 0; k->capacity = 0;     /* a file still open reads nothing instead of freed memory */
     return 0;
 }
 
@@ -204,6 +205,8 @@ int node_delete(Node *k) {
 static int node_reserve(Node *k, u64 n) {
     u64 cap, pages;
     u8 *d;
+    if (n < k->size) n = k->size;       /* what is there must fit too: a file from the stick has no room of its own yet
+                                           (capacity 0), so writing 512 bytes into an 8 MB file needs room for 8 MB */
     if (n <= k->capacity) return 1;
     cap = k->capacity ? k->capacity : 4096;
     while (cap < n) cap *= 2;

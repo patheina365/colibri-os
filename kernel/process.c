@@ -42,11 +42,11 @@ enum { TS_FREE, TS_READY, TS_WAITING, TS_DEAD };
 
 struct CharOpen;
 typedef struct Sock Sock;
-typedef struct { Node *node; u64 pos; int flags; int used; Node *list; Pipe *pipe; int wend; int dev; struct CharOpen *chr; Sock *sock; struct Epoll *ep; } OpenFile;   /* pipe: one end of a pipe (wend = the write end); dev: a DEV_* device; chr: a driver's device (chardev.c); sock: a network socket (sock.c) */
+typedef struct { Node *node; u64 pos; int flags; int used; Node *list; Pipe *pipe; int wend; int dev; struct CharOpen *chr; Sock *sock; struct Epoll *ep; int events; } OpenFile;   /* pipe: one end of a pipe (wend = the write end); dev: a DEV_* device; chr: a driver's device (chardev.c); sock: a network socket (sock.c); events: readable while a window event waits (SYS_EVENT_FD) */
 enum { FDEV_NONE, FDEV_NULL, FDEV_ZERO, FDEV_RANDOM };
 #define O_NONBLOCK_ 0x800                   /* Linux O_NONBLOCK: a read/write that would wait returns -C_EAGAIN */
 
-#define MAX_FILES 32                    /* open files per program (0-2: in, out, errors) */
+#define MAX_FILES 128                   /* open files per program (0-2: in, out, errors) */
 typedef struct Process {
     int pid, state, kernel;             /* kernel = 1: runs in the kernel (ring 0) */
     char name[32];
@@ -264,6 +264,9 @@ static void chardev_unref(struct CharOpen *c);
 static i64 chardev_open(const char *path, int flags, struct CharOpen **out);
 static i64 chardev_read(struct CharOpen *c, u64 buf, u64 n);
 static i64 chardev_write(struct CharOpen *c, u64 buf, u64 n);
+static i64 chardev_rw_at(struct CharOpen *c, u64 buf, u64 n, u64 *pos, int write);
+static int chardev_seekable(struct CharOpen *c);
+static u64 chardev_size(struct CharOpen *c);
 static i64 chardev_ioctl(struct CharOpen *c, u64 cmd, u64 arg);
 static void sock_ref(Sock *s);                              /* (sock.c) */
 static void sock_unref(Sock *s);
@@ -861,6 +864,7 @@ typedef struct {
     int confined;                       /* its flags when C_SPAWN_CONFINED is among them, else 0 ... */
     u64 memory;                         /* ... with at most so many bytes */
     const char *cwd;
+    Sock *extra[2];                     /* (a service, kernel/services.c) connections it takes: its files 3, 4 */
 } StartSetup;
 
 int process_start_args(const char *path, int argc, const char *const *argv, const void *setup_) {
@@ -872,6 +876,7 @@ int process_start_args(const char *path, int argc, const char *const *argv, cons
     int i, err;
     const char *n;
     if (!node || node->is_dir) return -C_ENOENT;
+    services_needed(path);                          /* what its package needs runs first (kernel/services.c) */
     f = (u64)irq_save();
     p = proc_alloc_slot();
     if (!p) { irq_restore(f); return -C_ENOMEM; }
@@ -909,7 +914,7 @@ int process_start_args(const char *path, int argc, const char *const *argv, cons
     p->window_next = U_WINDOWS;
     signal_reset(p);
     for (i = 0; i < 3; i++) p->files[i].used = 1;   /* 0, 1, 2: input/output */
-    format(p->cwd, sizeof(p->cwd), "%s", setup && setup->cwd && setup->cwd[0] ? setup->cwd : setup ? setup->from->cwd : "/");
+    format(p->cwd, sizeof(p->cwd), "%s", setup && setup->cwd && setup->cwd[0] ? setup->cwd : setup && setup->from ? setup->from->cwd : "/");
     if (!p->cwd[0]) format(p->cwd, sizeof(p->cwd), "/");
 
     err = loader_start(p, node, path, argc, argv, &entry, &sp);
@@ -922,7 +927,14 @@ int process_start_args(const char *path, int argc, const char *const *argv, cons
         p->state = PS_FREE;
         return err == -2 ? -C_EINVAL : -C_ENOMEM;
     }
-    if (setup) {
+    for (i = 0; setup && i < 2; i++)
+        if (setup->extra[i]) {
+            memset(&p->files[3 + i], 0, sizeof(OpenFile));
+            p->files[3 + i].used = 1;
+            p->files[3 + i].sock = setup->extra[i];
+            sock_ref(setup->extra[i]);
+        }
+    if (setup && setup->from) {
         Process *from = setup->from;
         p->parent = from->pid;
         p->session = ssh_is_service(from->pid) ? 0 : session_of(from);   /* each SSH sign-in is a session of its own (sudo) */
@@ -1236,7 +1248,7 @@ static i64 sys_write(int fd, u64 buf, u64 n) {
     if (!user_ok(buf, n)) return -C_EFAULT;
     if ((o = fd_get(fd)) && o->pipe) return o->wend ? pipe_write(o->pipe, (const u8 *)buf, n) : -C_EBADF;
     if (o && o->dev) return n;                              /* /dev/null and friends swallow everything */
-    if (o && o->chr) return chardev_write(o->chr, buf, n);
+    if (o && o->chr) return chardev_rw_at(o->chr, buf, n, &o->pos, 1);
     if (o && o->sock) return sock_send(o->sock, (const u8 *)buf, n, 0, 0, 0);
     if ((fd == 1 || fd == 2) && !(o && o->node)) {        /* nothing given: into the system log */
         if (current->confined) return n;                    /* (but it could fill it: thrown away) */
@@ -1269,7 +1281,7 @@ static i64 sys_read(int fd, u64 buf, u64 n) {
     if (!user_ok(buf, n)) return -C_EFAULT;
     if ((o = fd_get(fd)) && o->pipe) return o->wend ? -C_EBADF : pipe_read(o->pipe, (u8 *)buf, n);
     if (o && o->dev) return dev_read(o->dev, buf, n);
-    if (o && o->chr) return chardev_read(o->chr, buf, n);
+    if (o && o->chr) return chardev_rw_at(o->chr, buf, n, &o->pos, 0);
     if (o && o->sock) return sock_recv(o->sock, (u8 *)buf, n, 0, 0);
     if (fd == 0 && !(o && o->node)) return 0;
     if (fd < 0 || fd >= MAX_FILES || !current->files[fd].used || !current->files[fd].node) return -C_EBADF;
@@ -1462,11 +1474,14 @@ static i64 sys_fstat(u64 a, u64 b) {
 
 /* lseek(fd, offset, whence) */
 static i64 sys_lseek(u64 a, u64 b, u64 c) {
-    if (a < 3 || a >= MAX_FILES || !current->files[a].node) return -C_EBADF;
-    if (c == 0) current->files[a].pos = b;
-    else if (c == 1) current->files[a].pos += b;
-    else if (c == 2) current->files[a].pos = current->files[a].node->size + b;
-    return current->files[a].pos;
+    OpenFile *o = a < MAX_FILES ? fd_get((int)a) : 0;
+    int memfile = o && o->chr && chardev_seekable(o->chr);     /* memory as a file (memfd) */
+    if (a < 3 && !memfile) return -C_EBADF;
+    if (!o || (!o->node && !memfile)) return o ? -29 /* ESPIPE */ : -C_EBADF;
+    if (c == 0) o->pos = b;
+    else if (c == 1) o->pos += b;
+    else if (c == 2) o->pos = (memfile ? chardev_size(o->chr) : o->node->size) + b;
+    return o->pos;
 }
 
 /* uname(utsname*): the system's name and version */
@@ -1548,7 +1563,7 @@ static i64 sys_pipe(u64 nr, u64 a, u64 b) {
         o->used = 1;
         o->pipe = pp;
         o->wend = k;
-        o->flags = (nr == SYS_PIPE2 ? (int)b : 0) & O_NONBLOCK_;
+        o->flags = (nr == SYS_PIPE2 ? (int)b : 0) & (O_NONBLOCK_ | 0x80000);   /* (and O_CLOEXEC: kept as LX_O_CLOEXEC, loader.c) */
     }
     ((int *)a)[0] = fds[0];
     ((int *)a)[1] = fds[1];
@@ -1574,7 +1589,10 @@ static i64 sys_dup(u64 nr, u64 a, u64 b) {
 static i64 sys_fcntl(u64 a, u64 b, u64 c) {
     OpenFile *o = fd_get(a);
     if (!o) return -C_EBADF;
-    if (b == 3) return o->flags & ~0x80000;         /* F_GETFL (close-at-exec is no file flag) */
+    if (b == 3) {                                   /* F_GETFL (close-at-exec is no file flag) */
+        int mode = o->pipe ? (o->wend ? C_O_WRONLY : C_O_RDONLY) : o->sock || o->chr ? C_O_RDWR : o->flags & 3;
+        return (o->flags & ~0x80000 & ~3) | mode;   /* (a pipe's end, a socket: how it may be used; fdopen asks) */
+    }
     if (b == 4) { o->flags = (o->flags & ~O_NONBLOCK_) | ((int)c & O_NONBLOCK_); return 0; }   /* F_SETFL */
     if (b == 1) return (o->flags & 0x80000) ? 1 : 0;   /* F_GETFD: FD_CLOEXEC (kept as LX_O_CLOEXEC, loader.c) */
     if (b == 2) { o->flags = c & 1 ? o->flags | 0x80000 : o->flags & ~0x80000; return 0; }   /* F_SETFD */
@@ -1959,6 +1977,7 @@ static i64 sys_spawn_ex(u64 a) {
     const char *argv[MAX_ARGS];
     int argc = 0, used = 0, fp_r;
     if (!user_ok(a, sizeof(CSpawn))) return -C_EFAULT;
+    memset(&st, 0, sizeof(st));                         /* (fields it does not set, e.g. extra, are empty) */
     sp = *(CSpawn *)a;
     if ((fp_r = fetch_path((u64)sp.path, path, sizeof(path))) <= 0) return fp_r < 0 ? -C_EACCES : -C_EFAULT;
     if (sp.argc < 0 || sp.argc > MAX_ARGS || (sp.argc && !user_ok((u64)sp.argv, sp.argc * 8ull))) return -C_EINVAL;
@@ -2246,6 +2265,21 @@ static Frame *desktop_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
     case SYS_LOCK: ret = compositor_lock(); break;
     case SYS_NOTIFY: ret = sys_notify(a, b); break;
     case SYS_CLIPBOARD: ret = a == C_CLIPBOARD_SET ? clipboard_set(b, c) : clipboard_get(b, c); break;
+    case SYS_SERVICES: {                                /* the list; start, stop, off, on (sudo) */
+        char name[32] = "";
+        if (a == C_SERVICES_GET ? !user_ok(d, sizeof(CService)) : !fetch_string(c, name, sizeof(name))) { ret = -C_EFAULT; break; }
+        ret = services_syscall((int)a, (int)b, name, (CService *)d, current->sudo_until > ticks);
+        break;
+    }
+    case SYS_EVENT_FD: {                                /* wait for windows and files (connections, pipes) at once with poll */
+        int fd = fd_free();
+        if (fd >= MAX_FILES) { ret = -C_EMFILE; break; }
+        memset(&current->files[fd], 0, sizeof(OpenFile));
+        current->files[fd].used = 1;
+        current->files[fd].events = 1;
+        ret = fd;
+        break;
+    }
     default:
         return 0;
     }

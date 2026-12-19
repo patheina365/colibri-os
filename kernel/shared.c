@@ -60,7 +60,33 @@ static i64 sh_page(CharDev *d, void *ctx, u64 off, u64 *phys, int *cache) {
     return 0;
 }
 
-static CharDev shared_dev = {.name = "memory", .close = sh_close, .mmap_page = sh_page, .resize = sh_resize, .lazy = 1};
+/* read / write like a file (a program writes a keymap into it, or a picture with pwrite) */
+static i64 sh_rw_at(CharDev *d, void *ctx, u8 *buf, u64 n, u64 pos, int write) {
+    Shared *s = (Shared *)ctx;
+    u64 done = 0;
+    if (write && pos + n > s->size) { i64 r = sh_resize(d, ctx, pos + n); if (r < 0) return r; }   /* writing on: it grows */
+    if (!write) {
+        if (pos >= s->size) return 0;
+        if (n > s->size - pos) n = s->size - pos;
+    }
+    while (done < n) {
+        u64 off = pos + done, in = off & 0xFFF, run = PAGE_SIZE - in, phys;
+        int cache;
+        if (run > n - done) run = n - done;
+        if (!write && !s->page[off / PAGE_SIZE]) memset(buf + done, 0, run);       /* never touched: zeros */
+        else {
+            if (sh_page(d, ctx, off, &phys, &cache)) break;
+            if (write) memcpy((void *)(phys + in), buf + done, run);
+            else memcpy(buf + done, (void *)(phys + in), run);
+        }
+        done += run;
+    }
+    return done ? (i64)done : (n ? -C_ENOMEM : 0);
+}
+static u64 sh_size(CharDev *d, void *ctx) { (void)d; return ((Shared *)ctx)->size; }
+
+static CharDev shared_dev = {.name = "memory", .close = sh_close, .mmap_page = sh_page, .resize = sh_resize,
+                             .rw_at = sh_rw_at, .size = sh_size, .lazy = 1};
 
 static i64 shared_new(void) {
     Shared *s;
