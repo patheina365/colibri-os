@@ -459,6 +459,27 @@ static i64 local_msg(Sock *s, int sending, u64 *m, u64 flags) {
 }
 
 /* socket and friends; 0 if it is none of these. Calls that would wait (and may) come again later */
+/* One message of sendmsg / recvmsg (msghdr at m): its first piece of data (what programs send to the network
+   is one piece); local connections take all pieces and files (local_msg) */
+static i64 one_msg(Sock *s, int send, u64 b, int flags) {
+    u64 *m = (u64 *)b, *iov;
+    u32 ip = 0;
+    u16 port = 0;
+    i64 ret;
+    if (!user_ok(b, 56)) return -C_EFAULT;
+    if (s->local) return local_msg(s, send, m, flags);
+    iov = (u64 *)m[2];
+    if (!m[3] || !user_ok((u64)iov, 16) || !user_ok(iov[0], iov[1])) return -C_EFAULT;
+    if (send) {
+        if (m[0] && (ret = read_addr(m[0], (u32)m[1], &ip, &port))) return ret;
+        return sock_send(s, (const u8 *)iov[0], iov[1], ip, port, m[0] != 0);
+    }
+    ret = sock_recv(s, (u8 *)iov[0], iov[1], &ip, &port);
+    if (ret >= 0 && m[0] && user_ok((u64)&m[1], 4)) write_addr(m[0], (u64)&m[1], ip, port);
+    if (ret >= 0) { m[5] = 0; *(int *)&m[6] = 0; }                             /* no extra data, no flags */
+    return ret;
+}
+
 static Frame *lx_sockets(Frame *f) {
     u64 nr = f->rax, a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10, e = f->r8, g = f->r9;
     i64 ret = -C_ENOSYS;
@@ -527,24 +548,24 @@ static Frame *lx_sockets(Frame *f) {
         may_wait = !(d & 0x40);
         break;
     }
-    case 46: case 47: {                                                         /* sendmsg / recvmsg(fd, msghdr, flags): the first piece */
-        u64 *m = (u64 *)b, *iov;
+    case 46: case 47:                                                           /* sendmsg / recvmsg(fd, msghdr, flags) */
         if (!(s = sock_of((int)a, &ret))) break;
-        if (!user_ok(b, 56)) { ret = -C_EFAULT; break; }
-        if (s->local) { ret = local_msg(s, nr == 46, m, c); may_wait = !(c & 0x40); break; }
-        iov = (u64 *)m[2];
-        if (!m[3] || !user_ok((u64)iov, 16) || !user_ok(iov[0], iov[1])) { ret = -C_EFAULT; break; }
-        if (nr == 46) {
-            u32 ip = 0; u16 port = 0;
-            if (m[0] && (ret = read_addr(m[0], (u32)m[1], &ip, &port))) break;
-            ret = sock_send(s, (const u8 *)iov[0], iov[1], ip, port, m[0] != 0);
-        } else {
-            u32 ip = 0; u16 port = 0;
-            ret = sock_recv(s, (u8 *)iov[0], iov[1], &ip, &port);
-            if (ret >= 0 && m[0] && user_ok((u64)&m[1], 4)) write_addr(m[0], (u64)&m[1], ip, port);
-            if (ret >= 0) { m[5] = 0; *(int *)&m[6] = 0; }                     /* no extra data, no flags */
-        }
+        ret = one_msg(s, nr == 46, b, c);
         may_wait = !(c & 0x40);
+        break;
+    case 307: case 299: {                                                       /* sendmmsg / recvmmsg(fd, mmsghdr[], n, flags, ..):
+                                                                                   several at once -- glibc asks a name server for the IPv4 and
+                                                                                   the IPv6 address together so */
+        u64 n = c < 64 ? c : 64, done = 0;
+        if (!(s = sock_of((int)a, &ret))) break;
+        if (!n || !user_ok(b, n * 64)) { ret = n ? -C_EFAULT : 0; break; }
+        for (; done < n; done++) {
+            i64 r = one_msg(s, nr == 307, b + done * 64, (int)d);
+            if (r < 0) { if (!done) ret = r; break; }                           /* (an error after the first: those that went count) */
+            *(u32 *)(b + done * 64 + 56) = (u32)r;                              /* msg_len */
+        }
+        if (done) ret = (i64)done;
+        may_wait = !done && !(d & 0x40);                                        /* (nothing yet: wait for the first) */
         break;
     }
     case 48: if ((s = sock_of((int)a, &ret))) ret = 0; break;                   /* shutdown: closing does it */

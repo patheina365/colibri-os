@@ -51,3 +51,7 @@ Duplicate
 = Duplizieren
 Set as Wallpaper
 = Als Hintergrund verwenden
+Remove from Desktop
+= Vom Schreibtisch entfernen
+Could not remove it
+= Konnte es nicht entfernen

@@ -1,0 +1,2 @@
+colibri|Colibri OS terminal (xterm-like: sdk/lib/term.c),
+	use=xterm-256color,

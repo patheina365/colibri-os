@@ -177,6 +177,8 @@ int c_scrollbar(CWindow *win, CUi *ui, int x, int y, int w, int h, long total, l
 int c_textfield(CWindow *win, CUi *ui, int id, int x, int y, int w, char *text, int max, const char *placeholder);
 /* The same for passwords: shows only dots */
 int c_password_field(CWindow *win, CUi *ui, int id, int x, int y, int w, char *text, int max, const char *placeholder);
+int c_sudo_window(const char *title, const char *text);   /* the system's password window (own window, in front): 1 = may, 3 = cancelled */
+int c_ask_window(const char *title, const char *text, const char *yes, const char *no);   /* a question in its own window (c_ask uses it for the desktop and bars) */
 
 /* Context menu (right click). Use it like this:
      static CMenu menu;

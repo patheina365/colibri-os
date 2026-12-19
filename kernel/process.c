@@ -1115,6 +1115,7 @@ int user_fault(Frame *f) {
     u64 cr2;
     const char *what = "error";
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    if (f->vector == 14 && (f->cs & 3) == 0 && fa_is((void *)cr2) && files_fault(cr2)) return 2;   /* a missing piece of a big file */
     if (current->kernel) return 0;
     if ((f->cs & 3) != 3 && !(f->vector == 14 && cr2 >= U_PROGRAM && cr2 < U_END)) return 0;
     if (f->vector == 14) {
@@ -1331,6 +1332,7 @@ static i64 sys_read(int fd, u64 buf, u64 n) {
     if (o->node->is_dir) return -C_EISDIR;
     if (o->pos >= o->node->size) return 0;
     if (n > o->node->size - o->pos) n = o->node->size - o->pos;
+    if (!node_load(o->node, o->pos, n)) return -C_EIO;   /* a big file read piece by piece: these pieces from the stick (busy: runs again) */
     memcpy((void *)buf, o->node->data + o->pos, n);
     o->pos += n;
     return n;
@@ -1432,7 +1434,7 @@ static i64 file_open(const char *path, int flags) {
     if (!node) return -C_ENOENT;
     if ((flags & C_O_DIRECTORY) && !node->is_dir) return -C_ENOTDIR;
     if (node->is_dir && (flags & 3) != C_O_RDONLY) return -C_EISDIR;
-    if (!(flags & C_O_TRUNC) && !node_ready(node)) return -C_EIO;   /* still on the stick: read it now (emptying needs no reading) */
+    if (!(flags & C_O_TRUNC) && !node_open_ready(node)) return -C_EIO;   /* (a big file: only ready to be read piece by piece) */   /* still on the stick: read it now (emptying needs no reading) */
     fd = fd_free();
     if (fd == MAX_FILES) return -C_EMFILE;
     if ((flags & C_O_TRUNC) && !node->is_dir) node_truncate(node, 0);

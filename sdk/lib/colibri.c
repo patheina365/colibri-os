@@ -850,26 +850,23 @@ int c_ask_room(CWindow *win, CUi *ui, const char *title, const char *text, const
 }
 
 int c_ask(CWindow *win, CUi *ui, const char *title, const char *text, const char *yes, const char *no) {
+    if (win->flags & (WINDOW_BACKGROUND | WINDOW_PANEL)) {     /* the desktop, a bar: its own window lies under the others */
+        int a = c_ask_window(title, text, yes, no);
+        ui->clicked = 0; ui->key = 0;
+        return a;
+    }
     return c_ask_room(win, ui, title, text, yes, no, 0, 0, 0, 0);
 }
 
+/* The sudo password: the system's own small window, in front of everything, the same for every app (dialog.c,
+   c_sudo_window) -- also for the desktop, whose own window always lies at the bottom. Called every frame like the
+   other questions, it answers at the first call: 1 = may, 3 = cancelled. */
 int c_ask_sudo(CWindow *win, CUi *ui, const char *title, const char *text) {
-    static char pw[130], note[96];
-    static int open_;
-    int rx, ry, rw, a, first = c_sudo(0, 0) == 1, ok;
-    if (!open_) { open_ = 1; pw[0] = note[0] = 0; if (c_sudo(0, 0) == 0) { open_ = 0; return 1; } }
-    a = c_ask_room(win, ui, title, text, "OK", 0, 92, &rx, &ry, &rw);
-    c_text(win, rx, ry, c_tr(first ? "Choose a sudo password (at least 4 characters):" : "The sudo password:"), C_FONT_NORMAL, c_theme.text_dim);
-    ui->focus = C_ASK_SUDO_FIELD;
-    ok = c_password_field(win, ui, C_ASK_SUDO_FIELD, rx, ry + 24, rw, pw, sizeof(pw), "Password") || a == 1;
-    if (note[0]) c_text(win, rx, ry + 68, note, C_FONT_NORMAL, C_COLOR_BAD);
-    if (ok) {
-        int r = !first ? c_sudo(pw, 0) : strlen(pw) >= 4 ? c_sudo(0, pw) : -2;
-        if (r == 0) a = 1;
-        else { a = 0; snprintf(note, sizeof(note), "%s", r == -2 ? c_tr("At least 4 characters, please.") : c_sudo_text(r)); }
-        memset(pw, 0, sizeof(pw));
-    }
-    if (a) { memset(pw, 0, sizeof(pw)); open_ = 0; ui->focus = 0; }
+    int a;
+    (void)win;
+    a = c_sudo_window(title, text);
+    ui->focus = 0;
+    ui->clicked = 0;
     return a;
 }
 
@@ -1002,30 +999,17 @@ static CColor brighten(CColor c, int by) {
 /* Buttons and fields get a little depth: a soft line below, a light edge on
    top, a thin border -- like on the Mac. */
 int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text, int style) {
-    /* Smooth edges, a little lighter at the top, a soft shadow under it; pressed: it sinks in */
+    /* The same shape language as the cards (c_row_group) and fields: flat, softly rounded, no frame, no shadow.
+       style 1: the main button, in the accent colour; 0: a quiet one in the "a bit stronger" surface colour */
     int hover = c_ui_hover(ui, x, y, w, h), pressed = hover && ui->down && pressed_inside(ui, x, y, w, h);
-    float r = h * 0.34f;
-    CColor base, top, edge, fg = style ? c_theme.accent_text : c_theme.text;
+    CColor base = style ? c_theme.accent : c_theme.surface2, fg = style ? c_theme.accent_text : c_theme.text;
     int tw;
     text = c_tr(text);
     tw = c_text_width(text, C_FONT_BOLD);
-    if (style) {
-        base = c_theme.accent;
-        top = c_mix(base, C_RGB(255, 255, 255), 40);
-        edge = C_RGBA(0, 0, 0, 0);
-    } else if (c_theme.dark) {
-        base = C_RGB(66, 68, 80); top = C_RGB(80, 82, 95); edge = C_RGBA(255, 255, 255, 26);
-    } else {
-        base = C_RGB(247, 248, 251); top = C_RGB(255, 255, 255); edge = C_RGBA(0, 0, 0, 34);
-    }
-    if (pressed) { base = brighten(base, c_theme.dark ? 18 : -18); top = base; }
-    else if (hover) { base = brighten(base, c_theme.dark ? 10 : -6); top = brighten(top, c_theme.dark ? 10 : -4); }
-    if (!pressed) {                                                         /* the shadow */
-        CColor sh = C_RGBA(0, 0, 0, c_theme.dark ? 90 : (style ? 46 : 26));
-        c_smooth_rect(win, x, y + 1, w, h, r, sh, sh, 0);
-    }
-    c_smooth_rect(win, x, y, w, h, r, top, base, edge & 0xFF000000u ? edge : 0);
-    c_text(win, x + (w - tw) / 2, y + (h - c_font_height(C_FONT_BOLD)) / 2 + pressed, text, C_FONT_BOLD, fg);
+    if (pressed) base = brighten(base, c_theme.dark ? 22 : -22);
+    else if (hover) base = brighten(base, c_theme.dark ? 12 : -10);
+    c_smooth_rect(win, x, y, w, h, 8.0f, base, base, 0);
+    c_text(win, x + (w - tw) / 2, y + (h - c_font_height(C_FONT_BOLD)) / 2, text, C_FONT_BOLD, fg);
     return ui->clicked && hover && pressed_inside(ui, x, y, w, h);
 }
 
@@ -1485,7 +1469,6 @@ int c_file_job_ask(CWindow *win, CUi *ui) {
     char t[160];
     int a;
     if (!job.paths) return 0;
-    if (!job.shown) { job.shown = 1; c_window_action(win->id, WA_ACTIVATE); }   /* (dropped from another window: the keys come here) */
     snprintf(t, sizeof(t), c_tr(job.copy ? "Copy into \xE2\x80\x9C%s\xE2\x80\x9D?" : "Move into \xE2\x80\x9C%s\xE2\x80\x9D?"), c_path_name(job.folder));
     a = c_ask_sudo(win, ui, t, "This is a folder of the system: it needs the sudo password.");
     if (a == 1) {

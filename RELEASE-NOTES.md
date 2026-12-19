@@ -72,3 +72,19 @@ A small version: the cleanliness check of 0.9.0.0 and the Nvidia hang.
 - Switches in long lists no longer slide for ever; a resting thumb no longer halves the touchpad speed.
 - Clean-up: clickable rows, picture shrinking, PNG saving, dropping files and more exist once in the SDK instead of
   in many copies. The wallpaper picker shows up to 64 pictures and notices new ones.
+
+## 0.9.1.0
+
+Big files, files over SSH, the internet for Linux programs, and a more even look.
+
+- **Big files:** files live in their own address area; the 256 MB limit is gone. Big files on the stick are read
+  piece by piece instead of whole (a 600 MB file works with 380 MB free). Moving a stick file moves only its entry.
+- **SSH copies files both ways:** SFTP (what FileZilla, Cyberduck, WinSCP and today's scp use) and the classic scp
+  protocol (`scp -O`, folders with `-r`), with the signed-in person's rights.
+- **Internet for Linux programs:** name lookups work (getaddrinfo asks for IPv4 and IPv6 at once), and HTTPS is
+  trusted through one system-wide root certificate file, `/system/certs/roots.pem`.
+- **Terminal:** `TERM=colibri` has a terminfo entry, so ncurses programs and Python's prompt get colours and history.
+- **One password window:** every app asks for the sudo password in the same small window in front, including drops
+  onto the desktop.
+- **Desktop:** an app shortcut's menu says "Remove from Desktop".
+- **Buttons:** flat and softly rounded like the cards and fields, in every app.

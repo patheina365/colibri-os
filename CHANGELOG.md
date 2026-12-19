@@ -14,6 +14,25 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.1.0 — 19.12.2026
+
+Mittlere Version: Speicher für große Dateien, Dateien über SSH, Internet für Linux-Programme und ein einheitlicheres Aussehen.
+
+- **Große Dateien:** Dateien liegen jetzt in einem eigenen Bereich, die 256-MB-Grenze ist weg. Große Dateien vom
+  Stick werden Stück für Stück gelesen statt ganz in den Speicher (eine 600-MB-Datei geht auch mit 380 MB frei).
+  Eine Stick-Datei verschieben verschiebt nur ihren Eintrag, statt sie ganz zu lesen.
+- **SSH kopiert Dateien in beide Richtungen:** SFTP (wie FileZilla, Cyberduck, WinSCP und das heutige scp es
+  nutzen) und das alte scp (`scp -O`, auch Ordner mit `-r`). Mit den Rechten der angemeldeten Person: `/system`
+  ohne sudo bleibt zu.
+- **Internet für Linux-Programme:** Python & Co. finden Internet-Namen (getaddrinfo fragt IPv4 und IPv6 auf einmal)
+  und vertrauen HTTPS-Seiten: eine Datei mit Stammzertifikaten für das ganze System (`/system/certs/roots.pem`).
+- **Terminal:** Linux-Programme wissen, was das Colibri-Terminal kann (Farben, Tasten): Pythons Eingabe mit Farben und
+  Verlauf, keine Warnungen mehr beim Start.
+- **Ein Passwort-Fenster für alle:** Das sudo-Passwort fragt ein eigenes kleines Fenster, immer vorne, in jeder App
+  gleich – auch beim Ablegen auf dem Schreibtisch (vorher lag die Frage hinter allen Fenstern).
+- **Schreibtisch:** Eine App-Verknüpfung heißt im Menü „Vom Schreibtisch entfernen“ statt „Löschen“.
+- **Knöpfe:** flach und weich gerundet wie Karten und Felder, ohne Rahmen und Schatten – in allen Apps.
+
 ## 0.9.0.1 — 19.12.2026
 
 Kleine Version: die Sauberkeits-Prüfung von 0.9.0.0 und der Nvidia-Hänger.

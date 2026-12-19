@@ -35,6 +35,8 @@ static void range_release(u64 start, u64 pages) {
     }
 }
 
+#define FA_SLOT 64                              /* the files' area: see "The files' area" below */
+#define FA_BASE ((u64)FA_SLOT << 39)
 static u64 *kpml4;
 
 static u64 *page_table_new(void) {
@@ -122,6 +124,7 @@ void memory_init(BootInfo *info) {
         for (i = 1; i < 512; i++) pt[i] = i * PAGE_SIZE | KP_PRESENT | KP_WRITE;
         pd[0] = (u64)pt | KP_PRESENT | KP_WRITE;
     }
+    kpml4[FA_SLOT] = (u64)page_table_new() | KP_PRESENT | KP_WRITE;   /* the files' area (below): every program's tables share it */
     __asm__ volatile("mov %0, %%cr3" ::"r"(kpml4) : "memory");
 }
 
@@ -215,6 +218,184 @@ void pages_free(u64 addr, u64 count) {
 
 u64 memory_total(void) { return total_pages * PAGE_SIZE; }
 u64 memory_free(void) { return free_pages * PAGE_SIZE; }
+
+/* --- The files' area ---------------------------------------------------------------
+   Every file's content lies here: one stretch of addresses for the kernel (so k->data + pos works as
+   before), but each page of it anywhere in memory. A file that grows gets pages added, and when the
+   stretch behind it is taken, the same pages move to a longer stretch -- nothing is copied and no big
+   block in one piece is ever needed (a fragmented memory could not give one). The disk drivers copy
+   through buffers of their own, so they read into and write from here like from anywhere else.
+   512 GB of addresses (one top-level entry, made at the start, so every program's page tables share
+   it). The free stretches are a sorted list. */
+#define FA_PAGES (1ull << 27)                   /* 512 GB */
+#define FA_MAX_FREE 4096
+static struct { u64 at, n; } *fa_free_list;     /* in pages from FA_BASE, sorted */
+static int fa_free_n = -1;
+
+int fa_is(const void *p) { return (u64)p >= FA_BASE && (u64)p < FA_BASE + FA_PAGES * PAGE_SIZE; }
+
+static u64 *fa_entry(u64 va, int make) {
+    u64 *t = (u64 *)(kpml4[FA_SLOT] & ~0xFFFull);
+    for (int level = 2; level > 0; level--) {
+        int i = (int)((va >> (12 + 9 * level)) & 511);
+        if (!(t[i] & KP_PRESENT)) {
+            u64 fresh;
+            if (!make || !(fresh = pages_find(1))) return 0;
+            memset((void *)fresh, 0, PAGE_SIZE);
+            t[i] = fresh | KP_PRESENT | KP_WRITE;
+        }
+        t = (u64 *)(t[i] & ~0xFFFull);
+    }
+    return &t[(va >> 12) & 511];
+}
+u64 fa_phys(const void *va) { u64 *e = fa_entry((u64)va, 0); return e && (*e & KP_PRESENT) ? (*e & ~0xFFFull) + ((u64)va & 0xFFF) : 0; }
+u64 kva_phys(const void *va) { return fa_is(va) ? fa_phys(va) : (u64)va; }     /* the rest of the kernel: address = place */
+
+static void fa_give_range(u64 at, u64 n) {      /* (with the lock) a stretch back to the list, joined with its neighbours */
+    int i = 0;
+    while (i < fa_free_n && fa_free_list[i].at < at) i++;
+    if (i > 0 && fa_free_list[i - 1].at + fa_free_list[i - 1].n == at) { fa_free_list[i - 1].n += n; at = fa_free_list[i - 1].at; n = fa_free_list[i - 1].n; i--; }
+    else if (fa_free_n < FA_MAX_FREE) {
+        memmove(&fa_free_list[i + 1], &fa_free_list[i], (u64)(fa_free_n - i) * sizeof(fa_free_list[0]));
+        fa_free_list[i].at = at; fa_free_list[i].n = n; fa_free_n++;
+    } else return;                              /* (the list is full: these addresses stay unused) */
+    if (i + 1 < fa_free_n && at + n == fa_free_list[i + 1].at) {
+        fa_free_list[i].n += fa_free_list[i + 1].n;
+        memmove(&fa_free_list[i + 1], &fa_free_list[i + 2], (u64)(fa_free_n - i - 2) * sizeof(fa_free_list[0]));
+        fa_free_n--;
+    }
+}
+static u64 fa_take_range(u64 n) {               /* (with the lock) -> first page, or ~0 */
+    if (fa_free_n < 0) {
+        if (!(fa_free_list = (void *)pages_find((FA_MAX_FREE * 16 + PAGE_SIZE - 1) / PAGE_SIZE))) return ~0ull;
+        fa_free_list[0].at = 0; fa_free_list[0].n = FA_PAGES; fa_free_n = 1;
+    }
+    for (int i = 0; i < fa_free_n; i++)
+        if (fa_free_list[i].n >= n) {
+            u64 at = fa_free_list[i].at;
+            fa_free_list[i].at += n; fa_free_list[i].n -= n;
+            if (!fa_free_list[i].n) { memmove(&fa_free_list[i], &fa_free_list[i + 1], (u64)(fa_free_n - i - 1) * sizeof(fa_free_list[0])); fa_free_n--; }
+            return at;
+        }
+    return ~0ull;
+}
+static int fa_take_at(u64 at, u64 n) {          /* (with the lock) exactly this stretch, if free */
+    for (int i = 0; i < fa_free_n; i++)
+        if (fa_free_list[i].at <= at && at + n <= fa_free_list[i].at + fa_free_list[i].n) {
+            u64 s = fa_free_list[i].at, e = s + fa_free_list[i].n;
+            memmove(&fa_free_list[i], &fa_free_list[i + 1], (u64)(fa_free_n - i - 1) * sizeof(fa_free_list[0]));
+            fa_free_n--;
+            if (at > s) fa_give_range(s, at - s);
+            if (at + n < e) fa_give_range(at + n, e - at - n);
+            return 1;
+        }
+    return 0;
+}
+/* fresh zeroed pages at pages [from, to) of the stretch at va; user: a program's (leaves the kernel's reserve). 1 = all there */
+static int fa_fill(u64 va, u64 from, u64 to, int user) {
+    for (u64 k = from; k < to; k++) {
+        u64 *e = fa_entry(va + k * PAGE_SIZE, 1), p;
+        if (!e || !(p = user ? pages_alloc_user(1) : pages_find(1))) {
+            for (u64 j = from; j < k; j++) { u64 *x = fa_entry(va + j * PAGE_SIZE, 0); pages_free(*x & ~0xFFFull, 1); *x = 0; }
+            return 0;
+        }
+        memset((void *)p, 0, PAGE_SIZE);
+        *e = p | KP_PRESENT | KP_WRITE | 0x20;      /* (marked used: the clock in fa_take_old leaves a fresh page one round) */
+    }
+    return 1;
+}
+/* (with the lock) the pages of [va, va + n pages) leave the table; their real addresses go to out (up to n),
+   to be freed only after every core forgot them. -> how many */
+static u64 fa_unmap(u64 va, u64 n, u64 *out) {
+    u64 c = 0;
+    for (u64 k = 0; k < n; k++) {
+        u64 *e = fa_entry(va + k * PAGE_SIZE, 0);
+        if (e && (*e & KP_PRESENT)) { out[c++] = *e & ~0xFFFull; *e = 0; }
+    }
+    return c;
+}
+
+void fa_drop(u8 *p, u64 from, u64 n);
+/* n pages for a file's content, zeroed. 0 = no room */
+u8 *fa_alloc(u64 n, int user) {
+    u64 f = irq_save(), at, va;
+    if (!n) n = 1;
+    if ((at = fa_take_range(n)) == ~0ull) { irq_restore(f); return 0; }
+    va = FA_BASE + at * PAGE_SIZE;
+    if (!fa_fill(va, 0, n, user)) { fa_give_range(at, n); irq_restore(f); return 0; }
+    irq_restore(f);
+    return (u8 *)va;
+}
+/* The pages [from, from + n) of a stretch go (from = 0, n = all: the whole of it) */
+void fa_free(u8 *p, u64 from, u64 n) {
+    fa_drop(p, from, n);
+    {
+        u64 f = irq_save();
+        fa_give_range(((u64)p - FA_BASE) / PAGE_SIZE + from, n);
+        irq_restore(f);
+    }
+}
+/* The pages [from, from + n) leave, the addresses stay the file's (a file read piece by piece: they come again) */
+void fa_drop(u8 *p, u64 from, u64 n) {
+    static u64 batch[512];
+    u64 f = irq_save(), va = (u64)p + from * PAGE_SIZE;
+    while (n) {
+        u64 step = n < 512 ? n : 512, c = fa_unmap(va, step, batch);
+        smp_tlb_flush(0, va, step * PAGE_SIZE);   /* (every core forgets them first: the area is in every program's tables) */
+        for (u64 i = 0; i < c; i++) pages_free(batch[i], 1);
+        va += step * PAGE_SIZE;
+        n -= step;
+    }
+    irq_restore(f);
+}
+/* Only addresses, no pages yet (a big file read from the stick piece by piece, files.c). 0 = no room */
+u8 *fa_reserve(u64 n) {
+    u64 f = irq_save(), at = fa_take_range(n ? n : 1);
+    irq_restore(f);
+    return at == ~0ull ? 0 : (u8 *)(FA_BASE + at * PAGE_SIZE);
+}
+/* Fresh zeroed pages at [from, to) (they must be missing there). 1 = all there */
+int fa_fill_pages(u8 *p, u64 from, u64 to, int user) {
+    u64 f = irq_save();
+    int r = fa_fill((u64)p, from, to, user);
+    irq_restore(f);
+    return r;
+}
+int fa_present(const void *va) { u64 *e = fa_entry((u64)va, 0); return e && (*e & KP_PRESENT); }
+/* The clock for pages read from the stick: one used lately loses the mark and stays; one without it leaves
+   the table and its real address is returned (to be freed after every core forgot it). 0 = it stays */
+u64 fa_take_old(u8 *va) {
+    u64 *e = fa_entry((u64)va, 0), p;
+    if (!e || !(*e & KP_PRESENT)) return 0;
+    if (*e & 0x20) { *e &= ~0x20ull; return 0; }
+    p = *e & ~0xFFFull;
+    *e = 0;
+    return p;
+}
+/* A file grows from old to n pages: added behind it, or the same pages move to a longer stretch.
+   -> where it is now, 0 = no room (then it is as it was) */
+u8 *fa_grow(u8 *p, u64 old, u64 n, int user) {
+    u64 f = irq_save(), at = ((u64)p - FA_BASE) / PAGE_SIZE, nat, nva;
+    if (n <= old) { irq_restore(f); return p; }
+    if (fa_take_at(at + old, n - old)) {                                 /* the stretch behind it is free */
+        if (!fa_fill((u64)p, old, n, user)) { fa_give_range(at + old, n - old); irq_restore(f); return 0; }
+        irq_restore(f);
+        return p;
+    }
+    if ((nat = fa_take_range(n)) == ~0ull) { irq_restore(f); return 0; }
+    nva = FA_BASE + nat * PAGE_SIZE;
+    if (!fa_fill(nva, old, n, user)) { fa_give_range(nat, n); irq_restore(f); return 0; }
+    for (u64 k = 0; k < old; k++) {                                      /* the same pages, at the new place */
+        u64 *from = fa_entry((u64)p + k * PAGE_SIZE, 0), *to = fa_entry(nva + k * PAGE_SIZE, 1);
+        if (!to) { irq_restore(f); return 0; }                          /* (a page table: practically never) */
+        *to = from ? *from : 0;
+        if (from) *from = 0;
+    }
+    smp_tlb_flush(0, (u64)p, old * PAGE_SIZE);
+    fa_give_range(at, old);
+    irq_restore(f);
+    return (u8 *)nva;
+}
 
 /* --- kmalloc / kfree ---------------------------------------------------------
    Pieces up to a page come from pages cut into pieces of one size (16, 32 ... 4096 bytes); kfree puts a

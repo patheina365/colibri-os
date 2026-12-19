@@ -516,6 +516,150 @@ static int copy_file(const char *from, const char *dest, int port, const char *k
     return r;
 }
 
+/* --- scp's other side: another computer copies with the old scp way -------------------------------------
+   Its scp signs in here and runs "scp -t PLACE" (files come: the sink) or "scp -f FILE..." (files go: the
+   source). The talk over input/output: "C0644 SIZE NAME\n", the bytes, a 0; "D0755 0 NAME\n" ... "E\n" for a
+   folder (with -r); "T..." times (taken, not used). Each step is answered: 0 = fine, 1/2 + text = not. */
+static int ack(void) { char z = 0; return write(1, &z, 1) == 1 ? 0 : -1; }
+static void nak(const char *fmt, const char *what) {
+    char t[400];
+    int n = snprintf(t, sizeof(t), "\001scp: ");
+    n += snprintf(t + n, sizeof(t) - n, fmt, what);
+    if (n > (int)sizeof(t) - 2) n = (int)sizeof(t) - 2;
+    t[n++] = '\n';
+    write(1, t, (size_t)n);
+}
+static int read_line(char *t, int max) {               /* up to \n; 0 = the end */
+    int n = 0;
+    while (n < max - 1) {
+        char ch;
+        if (read(0, &ch, 1) != 1) return 0;
+        if (ch == '\n') break;
+        t[n++] = ch;
+    }
+    t[n] = 0;
+    return 1;
+}
+static int got_ack(void) {                             /* the other side's answer: 0 = fine */
+    char ch, t[300];
+    if (read(0, &ch, 1) != 1) return -1;
+    if (!ch) return 0;
+    read_line(t, sizeof(t));
+    fprintf(stderr, "scp: %s\n", t);
+    return -1;
+}
+static int safe_name(const char *n) { return n[0] && strcmp(n, ".") && strcmp(n, "..") && !strchr(n, '/'); }
+
+static int sink(const char *place) {
+    char dirs[16][512], line[700];
+    int depth = 0, bad = 0;
+    full_path(place, dirs[0], sizeof(dirs[0]));
+    if (ack() < 0) return 1;
+    while (read_line(line, sizeof(line))) {
+        char path[600], *name;
+        long long size;
+        unsigned mode;
+        if (line[0] == 'T') { ack(); continue; }        /* times: Colibri sets its own */
+        if (line[0] == 'E') { if (depth) depth--; ack(); continue; }
+        {                                               /* "C0644 SIZE NAME": the mode in octal, the size, the name */
+            char *e;
+            mode = (unsigned)strtoul(line + 1, &e, 8);
+            size = *e == ' ' ? strtoll(e + 1, &name, 10) : -1;
+            if ((line[0] != 'C' && line[0] != 'D') || size < 0 || *name != ' ') { nak("not understood: %s", line); return 1; }
+            (void)mode;
+        }
+        name++;
+        if (!safe_name(name)) { nak("bad name %s", name); return 1; }
+        if (is_dir(dirs[depth]) || depth) snprintf(path, sizeof(path), "%s/%s", strcmp(dirs[depth], "/") ? dirs[depth] : "", name);
+        else snprintf(path, sizeof(path), "%s", dirs[depth]);       /* "scp file pc:/documents/new-name" */
+        if (line[0] == 'D') {
+            if (depth == 15) { nak("%s", "folders too deep"); return 1; }
+            if (!is_dir(path) && mkdir(path, 0755) < 0) { nak("cannot make the folder %s", path); return 1; }
+            snprintf(dirs[++depth], sizeof(dirs[0]), "%s", path);
+            ack();
+            continue;
+        }
+        {
+            static char buf[65536];
+            char part[620];
+            int fd;
+            snprintf(part, sizeof(part), "%s.part", path);
+            if ((fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) { nak("cannot write %s", path); bad = 1; }
+            else ack();
+            for (long long left = size; left > 0;) {    /* the bytes come anyway: read them all */
+                int n = (int)read(0, buf, (size_t)(left < (long long)sizeof(buf) ? left : (long long)sizeof(buf)));
+                if (n <= 0) { if (fd >= 0) { close(fd); unlink(part); } return 1; }
+                if (fd >= 0 && write(fd, buf, (size_t)n) != n) { close(fd); unlink(part); fd = -1; bad = 2; }
+                left -= n;
+            }
+            got_ack();                                  /* the 0 after the bytes */
+            if (fd >= 0) {
+                close(fd);
+                unlink(path);
+                if (rename(part, path) < 0) { unlink(part); nak("cannot write %s", path); bad = 1; continue; }
+                ack();
+            } else if (bad == 2) { nak("%s: the disk is full?", path); bad = 1; }
+        }
+    }
+    return bad;
+}
+
+static int send_one(const char *path, int recurse) {
+    struct stat st;
+    char head[400];
+    const char *name = last_name(path);
+    if (is_key(path)) { nak("%s is a secret key: it never leaves this PC", path); return 1; }
+    if (stat(path, &st) < 0) { nak("%s: no such file", path); return 1; }
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d;
+        struct dirent *e;
+        int bad = 0;
+        if (!recurse) { nak("%s is a folder (scp -r)", path); return 1; }
+        snprintf(head, sizeof(head), "D0755 0 %s\n", *name ? name : "root");
+        if (write(1, head, strlen(head)) < 0 || got_ack() < 0) return 1;
+        if ((d = opendir(path))) {
+            while ((e = readdir(d))) {
+                char sub[700];
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                snprintf(sub, sizeof(sub), "%s/%s", strcmp(path, "/") ? path : "", e->d_name);
+                bad |= send_one(sub, 1);
+            }
+            closedir(d);
+        }
+        if (write(1, "E\n", 2) < 0 || got_ack() < 0) return 1;
+        return bad;
+    }
+    {
+        static char buf[65536];
+        int fd = open(path, O_RDONLY);
+        long long left = st.st_size;
+        if (fd < 0) { nak("%s: cannot read it", path); return 1; }
+        snprintf(head, sizeof(head), "C0644 %lld %s\n", (long long)st.st_size, name);
+        if (write(1, head, strlen(head)) < 0 || got_ack() < 0) { close(fd); return 1; }
+        while (left > 0) {
+            int n = (int)read(fd, buf, sizeof(buf));
+            if (n <= 0) { memset(buf, 0, sizeof(buf)); n = (int)(left < (long long)sizeof(buf) ? left : (long long)sizeof(buf)); }   /* (shrank meanwhile: the size was promised) */
+            if (n > left) n = (int)left;
+            for (int at = 0; at < n;) { int w = (int)write(1, buf + at, (size_t)(n - at)); if (w <= 0) { close(fd); return 1; } at += w; }
+            left -= n;
+        }
+        close(fd);
+        ack();
+        return got_ack() < 0;
+    }
+}
+
+static int source(int argc, char **argv, int first, int recurse) {
+    int bad = 0;
+    if (got_ack() < 0) return 1;                        /* the other side is ready */
+    for (int i = first; i < argc; i++) {
+        char path[512];
+        full_path(argv[i], path, sizeof(path));
+        bad |= send_one(path, recurse);
+    }
+    return bad;
+}
+
 /* --- ssh-copy-id ---------------------------------------------------------------------------- */
 static int copy_id(const char *host, int port) {
     char key[300] = "", q[320], cmd[1000];
@@ -545,6 +689,13 @@ int main(int argc, char **argv) {
     cmd_start(argc, argv);
     is_scp = !strcmp(prog, "scp");
     is_copy = !strcmp(prog, "ssh-copy-id");
+    if (is_scp) {                                       /* the other side of another computer's scp? (-t / -f, with -r -p -d -v) */
+        int to = 0, from = 0, recurse = 0, k = 1;
+        for (; k < argc && argv[k][0] == '-' && argv[k][1]; k++)
+            for (const char *f = argv[k] + 1; *f; f++) { to |= *f == 't'; from |= *f == 'f'; recurse |= *f == 'r'; }
+        if (to && k < argc) return sink(argv[k]);
+        if (from) return source(argc, argv, k, recurse);
+    }
     for (; i < argc && argv[i][0] == '-'; i++) {
         if ((!strcmp(argv[i], "-p") || !strcmp(argv[i], "-P")) && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-i") && i + 1 < argc) keyfile = argv[++i];

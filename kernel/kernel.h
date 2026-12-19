@@ -200,6 +200,17 @@ void memory_init(BootInfo *info);
 void memory_release_boot_services(BootInfo *info);
 u64 page_alloc(void);
 u64 pages_alloc(u64 count);                 /* contiguous */
+/* memory.c: the files' area -- a file's content as one stretch of addresses, its pages anywhere */
+u8 *fa_alloc(u64 pages, int user);          /* zeroed; user: a program's file (leaves the kernel's reserve). 0 = no room */
+u8 *fa_grow(u8 *p, u64 old, u64 pages, int user);   /* -> where it is now (pages kept, not copied), 0 = no room */
+void fa_free(u8 *p, u64 from, u64 n);       /* pages [from, from + n) of it */
+int fa_is(const void *p);
+void fa_drop(u8 *p, u64 from, u64 n);       /* pages [from, from + n) go, the addresses stay */
+u8 *fa_reserve(u64 pages);                  /* only addresses (pages come with fa_fill_pages) */
+int fa_fill_pages(u8 *p, u64 from, u64 to, int user);
+int fa_present(const void *va);
+u64 fa_take_old(u8 *va);                    /* the clock: 0 = stays, else its real page (free after a TLB flush) */
+u64 kva_phys(const void *va);               /* the real address behind a kernel address (the files' area or the rest) */
 u64 pages_alloc_user(u64 count);            /* the same for a program: leaves the kernel's reserve, 0 = no room */
 u64 page_alloc_user(void);
 int memory_used_percent(void);
@@ -430,14 +441,20 @@ typedef struct Node {
     int dirty;                  /* changed: still has to be saved to the stick (fat.c) */
     int lazy;                   /* still only on the stick (more than fit at the start): node_ready reads it */
     struct FileMem *fm;         /* its pages are shown to programs (mmap): they stay while one still maps them */
+    int paged;                  /* a big file from the stick, read piece by piece (1; 2 = being read whole) */
+    u32 *chain, chain_n;        /* ... where its pieces lie on the stick */
     struct Node *parent, *child, *next;
 } Node;
 /* A file's pages that programs see through mmap (instead of a copy each). Kept as long as the file or a
    program uses them: a file that grows or goes away gets new pages, the old ones stay for the programs. */
-typedef struct FileMem { u8 *data; u64 pages, size; int refs, owned; } FileMem;
+typedef struct FileMem { u8 *data; u64 pages, size; int refs, owned; struct Node *node; } FileMem;   /* node: to fetch a missing piece (0 = none) */
 FileMem *node_share(Node *k);   /* its pages for one more program (0 = cannot: then a copy); fm_unref when done */
 void fm_unref(FileMem *fm);
 int node_ready(Node *k);        /* its content in memory (a lazy file is read from the stick now): 1 = there */
+int node_open_ready(Node *k);   /* the same when a program opens it: a big file only gets ready to be read piece by piece */
+int node_load(Node *k, u64 pos, u64 len);   /* the pieces of [pos, pos + len) are there (a big file read piece by piece). 1 = yes */
+u64 files_squeeze(u64 want);    /* memory short: pieces of big files nobody read lately go (they come again from the stick) */
+int files_fault(u64 addr);      /* the kernel touched a missing piece: fetch it (1 = there) */
 void files_init(BootInfo *info);
 int node_rename(Node *k, const char *to);   /* mv: 0 or -C_E... */
 int node_in_apps(Node *n);         /* inside /apps? (changing it needs sudo) */
@@ -454,6 +471,10 @@ int fat_format(int drive, u64 first, u64 blocks);                    /* install.
 int fat_install_copy(int drive, u64 first, int (*skip)(const char *path));   /* Colibri onto it; files copied or -1 */
 void fat_changed(Node *n);
 int fat_node_path(Node *n, char *out, int max);     /* "/desktop/a.txt" */
+int fat_move_room(Node *n);                         /* may a file still on the stick move without being read? */
+int fat_moved(Node *n, const char *from);           /* ... it did: only its entry moves at the next save. 0 = noted */
+u32 *fat_chain(const char *path, u32 *n, int *busy);   /* a file's clusters (kmalloc'd), for reading it piece by piece */
+int fat_read_span(const u32 *chain, u32 n, u64 pos, u64 len, u8 *dst, int *busy);   /* 0 = read */
 u8 *fat_read_file_now(const char *path, u64 *size, int *busy);   /* fat_read_file without waiting (*busy = 1: try again) */
 void syscall_again(void);                           /* the running system call cannot go on now: it runs again a moment later */
 int fat_deleted(Node *n);          /* 0 = it will be gone on the stick too; -1 = no room: do not delete */

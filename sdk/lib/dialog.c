@@ -390,3 +390,86 @@ int c_open_dialog(CWindow *parent, const char *title, const char *types, char *o
 int c_save_dialog(CWindow *parent, const char *title, const char *suggested, char *out, int max) {
     return run_dialog(parent, 1, title, 0, suggested, out, max);
 }
+
+/* --- The password window -------------------------------------------------------------------------
+   Every "only with the sudo password" of every app comes here: one small window of its own, in front, a lock,
+   the question, the field, Cancel and OK. Like the Open window it runs until it is answered, and the app's
+   own window waits meanwhile. 1 = may (the password was right, or none is needed now), 3 = cancelled. */
+int c_sudo_window(const char *title, const char *text) {
+    static char pw[130];
+    char note[120] = "";
+    CWindow w;
+    CUi ui;
+    CEvent e;
+    int a = 0, first = c_sudo(0, 0) == 1, H = text ? 248 : 220;
+    if (c_sudo(0, 0) == 0) return 1;                    /* allowed for a while already */
+    if (c_window_open(&w, 460, H, c_tr("Password"), WINDOW_TRANSPARENT) < 0) return 3;
+    c_window_action(w.id, WA_ACTIVATE);
+    memset(&ui, 0, sizeof(ui));
+    memset(pw, 0, sizeof(pw));
+    c_dialog_begin();
+    while (!a) {
+        int y = 24, ok;
+        c_fill(&w, 0, 0, w.w, w.h, c_theme.background);
+        c_draw_icon(&w, 24, y, 44, C_SYM_LOCK, C_ICON_TILE, C_RGB(88, 86, 214));
+        c_clip(&w, 84, 0, w.w - 104, w.h);
+        c_text(&w, 84, y + 2, c_tr(title), C_FONT_BOLD, c_theme.text);
+        if (text) c_text_wrap(&w, 84, y + 26, w.w - 108, c_tr(text), C_FONT_NORMAL, c_theme.text_dim);
+        c_clip(&w, 0, 0, 0, 0);
+        y = text ? 100 : 76;
+        c_text(&w, 24, y, c_tr(first ? "Choose a sudo password (at least 4 characters):" : "The sudo password:"), C_FONT_NORMAL, c_theme.text_dim);
+        ui.focus = C_ASK_SUDO_FIELD;
+        ok = c_password_field(&w, &ui, C_ASK_SUDO_FIELD, 24, y + 24, w.w - 48, pw, sizeof(pw), "Password");
+        if (note[0]) c_text(&w, 24, y + 66, note, C_FONT_NORMAL, C_COLOR_BAD);
+        if (c_button(&w, &ui, w.w - 124, H - 52, 100, 32, "OK", 1)) ok = 1;
+        if (c_button(&w, &ui, w.w - 236, H - 52, 100, 32, "Cancel", 0) || ui.key == K_ESC) a = 3;
+        if (ok && !a) {
+            int r = !first ? c_sudo(pw, 0) : strlen(pw) >= 4 ? c_sudo(0, pw) : -2;
+            if (r == 0) a = 1;
+            else snprintf(note, sizeof(note), "%s", r == -2 ? c_tr("At least 4 characters, please.") : c_sudo_text(r));
+            memset(pw, 0, sizeof(pw));
+        }
+        c_ui_end(&ui);
+        c_present(&w);
+        if (a) break;
+        if (!c_dialog_event(&w, &e, -1)) continue;
+        if (e.type == EV_CLOSE) { a = 3; break; }
+        c_ui_event(&ui, &e);
+    }
+    memset(pw, 0, sizeof(pw));
+    c_dialog_end();
+    c_window_close(&w);
+    return a;
+}
+
+/* A question in a small window of its own, in front: for apps whose window lies under the others (the desktop,
+   the bars -- c_ask picks this by itself). 1 = yes, 2 = no, 3 = cancelled */
+int c_ask_window(const char *title, const char *text, const char *yes, const char *no) {
+    CWindow w;
+    CUi ui;
+    CEvent e;
+    int a = 0, H = text ? 168 : 140;
+    if (c_window_open(&w, 460, H, c_tr(title), WINDOW_TRANSPARENT) < 0) return 3;
+    c_window_action(w.id, WA_ACTIVATE);
+    memset(&ui, 0, sizeof(ui));
+    c_dialog_begin();
+    while (!a) {
+        c_fill(&w, 0, 0, w.w, w.h, c_theme.background);
+        c_clip(&w, 24, 0, w.w - 48, w.h);
+        c_text(&w, 24, 24, c_tr(title), C_FONT_BOLD, c_theme.text);
+        if (text) c_text_wrap(&w, 24, 50, w.w - 48, c_tr(text), C_FONT_NORMAL, c_theme.text_dim);
+        c_clip(&w, 0, 0, 0, 0);
+        if (yes && (c_button(&w, &ui, w.w - 124, H - 52, 100, 32, yes, 1) || ui.key == K_ENTER)) a = 1;
+        else if (no && c_button(&w, &ui, w.w - 236, H - 52, 106, 32, no, 0)) a = 2;
+        else if (c_button(&w, &ui, 24, H - 52, 100, 32, "Cancel", 0) || ui.key == K_ESC) a = 3;
+        c_ui_end(&ui);
+        c_present(&w);
+        if (a) break;
+        if (!c_dialog_event(&w, &e, -1)) continue;
+        if (e.type == EV_CLOSE) { a = 3; break; }
+        c_ui_event(&ui, &e);
+    }
+    c_dialog_end();
+    c_window_close(&w);
+    return a;
+}

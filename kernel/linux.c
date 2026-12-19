@@ -42,16 +42,24 @@
 /* --- paths ------------------------------------------------------------------ */
 
 /* /lib/x, /usr/x, /etc/x ... -> LINUX_ROOT/lib/x when Colibri has no such file; or the same place in
-   another runtime that brings it (X11: /usr/bin/Xwayland, /usr/lib/x86_64-linux-gnu/libX11.so.6) */
+   another runtime that brings it (X11: /usr/bin/Xwayland, /usr/lib/x86_64-linux-gnu/libX11.so.6).
+   A few places are Colibri's own file (the shell, the root certificates in /system/certs). */
 static void linux_path(char *path, int max) {
     static const char *const roots[] = {"/lib", "/lib64", "/usr", "/etc", "/bin", "/sbin", "/opt", "/var", 0};
+    static const char *const same[][2] = {
+        {"/bin/sh", "/system/bin/sh"},                                  /* the shell (system(), popen) */
+        {"/etc/ssl/cert.pem", "/system/certs/roots.pem"},              /* the trusted root certificates (HTTPS): */
+        {"/etc/ssl/certs/ca-certificates.crt", "/system/certs/roots.pem"},   /* OpenSSL, Debian's programs, */
+        {"/etc/pki/tls/certs/ca-bundle.crt", "/system/certs/roots.pem"},     /* Fedora-built ones -- one file */
+        {"", ""}};
     char t[300];
     for (int i = 0; roots[i]; i++) {
         int n = strlen(roots[i]);
         Node *r;
         if (memcmp(path, roots[i], n) || (path[n] && path[n] != '/')) continue;
         if (node_find(path)) return;                        /* Colibri has it itself */
-        if (!strcmp(path, "/bin/sh")) { format(path, max, "/system/bin/sh"); return; }   /* the shell: Colibri's own (system(), popen) */
+        for (int k = 0; same[k][0][0]; k++)                  /* a place Linux programs look for something Colibri has itself */
+            if (!strcmp(path, same[k][0])) { format(path, max, "%s", same[k][1]); return; }
         format(t, sizeof(t), "%s%s", LINUX_ROOT, path);
         if (!node_find(t) && (r = node_find("/system/runtimes")))
             for (Node *k = r->child; k; k = k->next) {
@@ -158,7 +166,8 @@ static i64 lx_mmap(u64 addr, u64 len, u64 prot, u64 flags, int fd, u64 off) {
             return chardev_mmap(o->chr, addr, len, prot, fixed, off);
         }
         if (!o->node || o->node->is_dir) return -C_EINVAL;   /* /dev/zero etc. would come here: not needed yet */
-        if (!node_ready(o->node)) return -C_EIO;            /* (still on the stick and not readable now: never a copy of data 0) */
+        if (!node_open_ready(o->node)) return -C_EIO;       /* (still on the stick and not readable now: never a copy of data 0;
+                                                               a big file is only made ready to be read piece by piece) */
     }
     if ((flags & LX_MAP_FIXED_NOREPLACE) && addr && !vm_is_free(v, addr, addr + len)) return -C_EEXIST;
     if (o && off < o->node->size && !((flags & LX_MAP_SHARED) && (prot & 2))) {
@@ -180,6 +189,7 @@ static i64 lx_mmap(u64 addr, u64 len, u64 prot, u64 flags, int fd, u64 off) {
            writes stay in this copy: enough for reading libraries and archives */
         u64 n = o->node->size - off;
         if (n > len) n = len;
+        if (!node_load(o->node, off, n)) { vm_release(v, a, len); return -C_EIO; }   /* (a big file: these pieces from the stick) */
         if (!vm_fill(v, a, o->node->data + off, n)) { vm_release(v, a, len); return -C_ENOMEM; }
     }
     if (flags & LX_MAP_POPULATE) vm_commit(v, a, len);
@@ -691,6 +701,7 @@ static i64 lx_link(const char *from, const char *to) {
     if (n->is_dir) return -C_EPERM;
     if (node_find(to)) return -17;                                              /* EEXIST */
     if (path_locked(to)) return -C_EPERM;
+    if (!node_ready(n)) return -C_EIO;                                          /* (still on the stick, or read piece by piece) */
     if (!(t = node_create(to, 0))) return -C_ENOENT;
     if (n->size && node_write(t, 0, n->data, n->size) < 0) { node_delete(t); return -C_ENOMEM; }
     files_changed(t);

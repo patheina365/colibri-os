@@ -14,8 +14,9 @@
    read it); its fingerprint stands in Settings, compare it with what ssh shows the first time.
 
    What a signed-in person gets: the shell (bin/sh.c) or one command, with the rights of the
-   person at the PC, never more: sudo asks for the password like there. No port forwarding,
-   no agent, no X11, no sftp. Every sign-in shows a notice on the screen. */
+   person at the PC, never more: sudo asks for the password like there. Files: SFTP (bin/sftp-server.c)
+   and the old scp way (scp -t / -f, bin/ssh.c). No port forwarding, no agent, no X11.
+   Every sign-in shows a notice on the screen. */
 #include "sshproto.h"
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -428,7 +429,13 @@ static void connection_msg(Conn *c) {
             if (c->started_shell || i.bad || start_child(c, cmd[0] ? cmd : 0) < 0) { channel_reply(c, want, 0); return; }
             c->started_shell = 1;
             channel_reply(c, want, 1);
-        } else channel_reply(c, want, 0);                /* env, subsystem (sftp), x11, agent: no */
+        } else if (!strcmp(type, "subsystem")) {         /* "sftp": files the way today's programs copy (bin/sftp-server.c) */
+            char name[40];
+            si_text(&i, name, sizeof(name));
+            if (c->started_shell || i.bad || strcmp(name, "sftp") || start_child(c, "sftp-server") < 0) { channel_reply(c, want, 0); return; }
+            c->started_shell = 1;
+            channel_reply(c, want, 1);
+        } else channel_reply(c, want, 0);                /* env, x11, agent: no */
         return;
     }
     case SSH_MSG_CHANNEL_DATA: {

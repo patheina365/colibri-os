@@ -65,6 +65,7 @@
 #define C_E2BIG     7   /* too many arguments */
 #define C_ENOTEMPTY 39
 #define C_ENOSPC    28
+#define C_EFBIG     27  /* the file would be too big (the stick's FAT32: 4 GB - 1 byte) */
 #define C_ENOSYS    38
 #define C_ENETUNREACH 101
 #define C_ECONNRESET  104

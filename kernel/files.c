@@ -167,10 +167,14 @@ static int node_ready_all(Node *k) {
 
 /* rename / move (mv). A file there already is replaced; a folder there is not. */
 int node_rename(Node *k, const char *to) {
-    if (!node_ready_all(k)) return -C_EIO;             /* (on the stick under its old name -- a folder's files too: read before it moves) */
-    char dir[256];
+    /* A file still on the stick (not read yet, or read piece by piece) moves without being read: only its entry
+       moves at the next save (fat.c, fat_moved). Anything else is read first and saved anew at its new place. */
+    int moves = !k->is_dir && (k->lazy || k->paged) && fat_move_room(k);
+    char dir[256], from[256];
     int i, last = -1, n;
-    Node *p, *there = node_find(to);
+    Node *p, *there;
+    if (!moves && !node_ready_all(k)) return -C_EIO;   /* (on the stick under its old name -- a folder's files too: read before it moves) */
+    there = node_find(to);
     if (!k->parent) return -C_EINVAL;
     if (there == k) return 0;
     if (there && (there->is_dir || k->is_dir)) return -C_EEXIST;
@@ -182,8 +186,9 @@ int node_rename(Node *k, const char *to) {
     while (to[last + 1 + n] && to[last + 1 + n] != '/') n++;
     if (!n || n > 255) return -C_EINVAL;
     for (Node *q = p; q; q = q->parent) if (q == k) return -C_EINVAL;     /* not into itself */
+    fat_node_path(k, from, sizeof(from));
     if (there && node_delete(there) < 0) return -C_EBUSY;
-    if (fat_deleted(k) < 0) return -C_ENOMEM;          /* away from the old place on the stick (a folder with all in it); no room to note it: nothing moves */
+    if (!moves && fat_deleted(k) < 0) return -C_ENOMEM;   /* away from the old place on the stick (a folder with all in it); no room to note it: nothing moves */
     {
         Node **pp;
         for (pp = &k->parent->child; *pp && *pp != k; pp = &(*pp)->next) ;
@@ -193,13 +198,14 @@ int node_rename(Node *k, const char *to) {
     memcpy(k->name, to + last + 1, n);
     k->name[n] = 0;
     node_link(p, k);
+    if (moves) { fat_moved(k, from); return 0; }       /* (its content stays on the stick, untouched; the room was looked at above, with the lock) */
     node_all_changed(k);
     return 0;
 }
 
 /* --- Pages shared with programs (mmap) --------------------------------------------- */
 FileMem *node_share(Node *k) {
-    if (!k || k->is_dir || !node_ready(k) || !k->size || ((u64)k->data & 0xFFF)) return 0;   /* (only whole pages can be shown) */
+    if (!k || k->is_dir || (!k->paged && !node_ready(k)) || !k->size || ((u64)k->data & 0xFFF)) return 0;   /* (only whole pages can be shown) */
     if (!k->fm) {
         FileMem *fm = kmalloc(sizeof(FileMem));
         if (!fm) return 0;
@@ -207,22 +213,32 @@ FileMem *node_share(Node *k) {
         fm->pages = k->capacity ? k->capacity / PAGE_SIZE : (k->size + PAGE_SIZE - 1) / PAGE_SIZE;
         fm->owned = k->capacity != 0;
         fm->refs = 1;                                   /* the file's own */
+        fm->node = k;                                   /* (a big file read piece by piece: vm.c fetches what is missing) */
         k->fm = fm;
     }
     k->fm->size = k->size;
-    if (k->size & 0xFFF) memset(k->data + k->size, 0, PAGE_SIZE - (k->size & 0xFFF));   /* programs see zeros behind the end */
+    if ((k->size & 0xFFF) && (!k->paged || fa_present(k->data + (k->size & ~0xFFFull))))
+        memset(k->data + k->size, 0, PAGE_SIZE - (k->size & 0xFFF));   /* programs see zeros behind the end */
     k->fm->refs++;
     return k->fm;
 }
+/* A file's content goes: in the files' area (memory.c) or, from the start, where the firmware put it */
+static void content_free(u8 *d, u64 pages) {
+    if (fa_is(d)) fa_free(d, 0, pages);
+    else pages_free((u64)d, pages);
+}
 void fm_unref(FileMem *fm) {
     if (!fm || --fm->refs) return;
-    if (fm->owned) pages_free((u64)fm->data, fm->pages);
+    if (fm->owned) content_free(fm->data, fm->pages);
     kfree(fm);
 }
 /* The file lets go of its pages (it grows into new ones, or goes): programs that map them keep them */
+static void paged_forget(Node *k);
 static void node_drop_data(Node *k) {
-    if (k->fm) { fm_unref(k->fm); k->fm = 0; }
-    else if (k->capacity) pages_free((u64)k->data, k->capacity / PAGE_SIZE);
+    if (k->paged && k->fm) node_ready(k);          /* programs keep its pages: all of them, then (else they would miss pieces) */
+    if (k->paged) paged_forget(k);
+    if (k->fm) { k->fm->node = 0; fm_unref(k->fm); k->fm = 0; }
+    else if (k->capacity) content_free(k->data, k->capacity / PAGE_SIZE);
 }
 
 int node_delete(Node *k) {
@@ -247,20 +263,23 @@ static int node_reserve(Node *k, u64 n) {
     if (n < k->size) n = k->size;       /* what is there must fit too: a file from the stick has no room of its own yet
                                            (capacity 0), so writing 512 bytes into an 8 MB file needs room for 8 MB */
     if (n <= k->capacity) return 1;
-    cap = k->capacity ? k->capacity : 4096;
-    while (cap < n) cap *= 2;
-    pages = (cap + PAGE_SIZE - 1) / PAGE_SIZE;
-    d = (u8 *)(running_program() ? pages_alloc_user(pages) : pages_alloc(pages));   /* a program's file leaves the reserve alone */
-    if (!d) return 0;
-    if (k->size) memcpy(d, k->data, k->size);
-    node_drop_data(k);
+    pages = (n + PAGE_SIZE - 1) / PAGE_SIZE;
+    pages += pages / 8 < 2048 ? pages / 8 : 2048;       /* a little room to grow (the area adds pages: no doubling needed) */
+    cap = k->capacity / PAGE_SIZE;
+    if (cap && fa_is(k->data) && !k->fm) {              /* its own pages in the files' area: just more of them */
+        if (!(d = fa_grow(k->data, cap, pages, running_program()))) return 0;
+    } else {                                            /* from the start (the firmware's place) or shown to programs: anew */
+        if (!(d = fa_alloc(pages, running_program()))) return 0;   /* (a program's file leaves the kernel's reserve alone) */
+        if (k->size) memcpy(d, k->data, k->size);
+        node_drop_data(k);
+    }
     k->data = d;
     k->capacity = pages * PAGE_SIZE;
     return 1;
 }
 
 int node_write(Node *k, u64 pos, const u8 *src, u64 n) {
-    if (pos + n > 256ull * 1024 * 1024) return -C_ENOMEM;
+    if (pos + n > 0xFFFFFFFFull) return -C_EFBIG;       /* the stick's FAT32 keeps a file up to 4 GB - 1 byte */
     if (!node_ready(k)) return -C_EIO;
     if (!node_reserve(k, pos + n)) return -C_ENOMEM;
     if (pos > k->size) memset(k->data + k->size, 0, pos - k->size);
@@ -272,12 +291,130 @@ int node_write(Node *k, u64 pos, const u8 *src, u64 n) {
 
 void node_truncate(Node *k, u64 size) {
     if (k->lazy && !size) { k->lazy = 0; k->data = 0; k->capacity = 0; }    /* emptied before it was read: nothing to read */
+    if (k->paged && !size) { node_drop_data(k); k->data = 0; k->capacity = 0; }   /* a big file read piece by piece, emptied */
+    else if (k->paged && size < k->size && !node_ready(k)) return;              /* (cut: it is saved whole, so all of it first) */
     else if (!node_ready(k)) return;                   /* (shortened: read first, or the reading would bring the old size back) */
     if (size < k->size) { k->size = size; files_changed(k); }
 }
 
 /* A file that stayed on the stick at the start, because more was there than fit into memory
    then (boot.c): read it now, the first time somebody opens or starts it. 1 = its content is there */
+/* --- Big files from the stick, piece by piece ---------------------------------------------------
+   A file of 2 MB or more that stayed on the stick at the start is not read whole when a program opens it:
+   it gets its addresses in the files' area (memory.c) and the list of its clusters, and a piece comes
+   only when somebody reads it (node_load: sys_read, a program's mapping in vm.c) -- a 2 GB film plays
+   with only what is being watched in memory. Pieces nobody read lately may go again when memory is
+   short (files_squeeze); they come back from the stick. Writing to it, renaming it or starting it as a
+   program reads it whole first (paged_whole), and from then on it is an ordinary file. */
+#define PAGED_MIN (2u << 20)
+#define PAGED_AHEAD 32                              /* pages read ahead of a reader (128 KB) */
+#define PAGED_MAX 256
+static Node *paged[PAGED_MAX];
+static int paged_n;
+
+static void paged_forget(Node *k) {
+    for (int i = 0; i < paged_n; i++) if (paged[i] == k) { paged[i] = paged[--paged_n]; break; }
+    kfree(k->chain);
+    k->chain = 0; k->chain_n = 0; k->paged = 0;
+}
+/* Ready to be read piece by piece: its clusters and its addresses. 0 = not now (busy: the call runs again) */
+static int paged_start(Node *k) {
+    char path[600];
+    u32 n = 0, *chain;
+    u64 pages = (k->size + PAGE_SIZE - 1) / PAGE_SIZE, fl;
+    int busy = 0;
+    u8 *va;
+    if (paged_n >= PAGED_MAX) return node_ready(k);                 /* (many open at once: this one whole) */
+    fl = irq_save(); fat_node_path(k, path, sizeof(path)); irq_restore(fl);
+    if (!(chain = fat_chain(path, &n, &busy))) { if (busy) syscall_again(); return 0; }
+    if (!(va = fa_reserve(pages))) { kfree(chain); return 0; }
+    fl = irq_save();
+    if (!k->lazy) { irq_restore(fl); kfree(chain); fa_free(va, 0, pages); return 1; }   /* (somebody else was quicker) */
+    k->data = va; k->capacity = pages * PAGE_SIZE; k->chain = chain; k->chain_n = n;
+    k->paged = 1; k->lazy = 0;
+    paged[paged_n++] = k;
+    irq_restore(fl);
+    klog("%s: read piece by piece (%lu MB)", path, k->size >> 20);
+    return 1;
+}
+int node_open_ready(Node *k) {
+    if (k && k->paged) return 1;                    /* (opened before: already read piece by piece) */
+    if (k && !k->is_dir && k->lazy && k->size >= PAGED_MIN && running_program()) return paged_start(k);
+    return node_ready(k);
+}
+/* The pieces of [pos, pos + len) -- and a little ahead -- from the stick. 1 = there */
+int node_load(Node *k, u64 pos, u64 len) {
+    u64 total, p, end;
+    if (!k || !k->paged) return 1;
+    total = (k->size + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (pos >= k->size) return 1;
+    if (len > k->size - pos) len = k->size - pos;
+    p = pos / PAGE_SIZE;
+    end = (pos + len + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (k->paged == 1 && end + PAGED_AHEAD < total) end += PAGED_AHEAD; else if (k->paged == 1) end = total;
+    while (p < end) {
+        u64 a, b;
+        int busy = 0;
+        while (p < end && fa_present(k->data + p * PAGE_SIZE)) p++;
+        if (p >= end) break;
+        a = p;
+        while (p < end && p - a < 256 && !fa_present(k->data + p * PAGE_SIZE)) p++;   /* a run of missing pieces: one read */
+        b = p;
+        if (!fa_fill_pages(k->data, a, b, running_program())) return 0;
+        if (fat_read_span(k->chain, k->chain_n, a * PAGE_SIZE, (b * PAGE_SIZE < k->size ? b * PAGE_SIZE : k->size) - a * PAGE_SIZE,
+                          k->data + a * PAGE_SIZE, &busy) < 0) {
+            fa_drop(k->data, a, b - a);
+            if (busy) syscall_again();
+            return 0;
+        }
+    }
+    return 1;
+}
+/* The rest of it, then it is an ordinary file */
+static int paged_whole(Node *k) {
+    int r;
+    k->paged = 2;                                   /* (files_squeeze leaves it alone meanwhile) */
+    r = node_load(k, 0, k->size);
+    if (!r) { k->paged = 1; return 0; }
+    paged_forget(k);
+    return 1;
+}
+/* Memory short: pieces of big files nobody read lately go (programs that map such a file got copies: vm.c) */
+u64 files_squeeze(u64 want) {
+    static u64 out[512];
+    u64 n = 0;
+    if (want > 512) want = 512;
+    for (int i = 0; i < paged_n && n < want; i++) {
+        Node *k = paged[i];
+        u64 pages = (k->size + PAGE_SIZE - 1) / PAGE_SIZE;
+        if (k->paged != 1) continue;
+        for (u64 p = 0; p < pages && n < want; p++) {
+            u64 phys = fa_take_old(k->data + p * PAGE_SIZE);
+            if (phys) out[n++] = phys;
+        }
+    }
+    if (n) {
+        smp_tlb_flush(0, 0, 0);                     /* every core forgets them first */
+        for (u64 i = 0; i < n; i++) pages_free(out[i], 1);
+    }
+    return n;
+}
+/* The kernel itself touched a missing piece (every reader should have called node_load first: this is
+   only the net under it). The stick may be busy and a fault may not wait: then the piece reads as zeros,
+   and the log says so. 1 = there */
+int files_fault(u64 addr) {
+    for (int i = 0; i < paged_n; i++) {
+        Node *k = paged[i];
+        if (addr >= (u64)k->data && addr < (u64)k->data + k->capacity) {
+            u64 at = (addr - (u64)k->data) & ~0xFFFull;
+            if (node_load(k, at, 1)) return 1;
+            klog("Files: a piece of a big file was missing and the stick was busy -- it reads as zeros");
+            return fa_fill_pages(k->data, at / PAGE_SIZE, at / PAGE_SIZE + 1, 0);
+        }
+    }
+    return 0;
+}
+
 /* (Called from system calls, which hold the kernel lock, from the kernel loop, and from drivers' workers,
    which do not hold it: the file's fields are only looked at and changed under the lock, and reading the
    stick in between may give the lock away -- devlock_take, smp.c. A Node is never freed (only unlinked;
@@ -288,6 +425,7 @@ int node_ready(Node *k) {
     u64 size = 0, t0 = time_ms(), fl;
     int busy = 0, program = running_program();
     if (!k || k->is_dir) return 1;
+    if (k->paged) return paged_whole(k);           /* a big file read piece by piece: the rest of it now */
     fl = irq_save();
     if (!k->lazy) { irq_restore(fl); return 1; }
     fat_node_path(k, path, sizeof(path));
@@ -297,7 +435,7 @@ int node_ready(Node *k) {
     if (!d) { klog("%s could not be read from the stick", path); return 0; }
     if (size & 0xFFF) memset(d + size, 0, PAGE_SIZE - (size & 0xFFF));          /* nothing old behind the end */
     fl = irq_save();
-    if (!k->lazy) { irq_restore(fl); pages_free((u64)d, size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1); return 1; }   /* (somebody else was quicker) */
+    if (!k->lazy) { irq_restore(fl); content_free(d, size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1); return 1; }   /* (somebody else was quicker) */
     k->data = d;
     k->size = size;
     k->capacity = (size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1) * PAGE_SIZE;

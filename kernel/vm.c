@@ -316,7 +316,15 @@ static int vm_file_page(Vm *v, VmRegion *r, u64 addr) {
     if (!(e = pt_entry(v->pml4, addr & ~0xFFFull, 1))) return 3;
     if (*e & PTE_PRESENT) return 1;
     if (*e & PTE_ZIP) return vm_unzip(v, e, addr);           /* (its own copy, packed meanwhile) */
-    *e = ((u64)r->fm->data + at) | ((vm_pte_bits(r->prot) & ~PTE_OWNED) & ~PTE_WRITE);
+    if (r->fm->node && r->fm->node->paged) {      /* a big file read piece by piece: this piece from the stick (busy: the program waits) */
+        u64 p;                                      /* -- as a copy of its own: the file's pieces may go again when memory is short */
+        if (!node_load(r->fm->node, at, PAGE_SIZE) || !(p = page_alloc_user())) return 3;
+        memcpy((void *)p, r->fm->data + at, PAGE_SIZE);
+        *e = p | vm_pte_bits(r->prot);
+        v->pages++;
+        return 1;
+    }
+    *e = kva_phys(r->fm->data + at) | ((vm_pte_bits(r->prot) & ~PTE_OWNED) & ~PTE_WRITE);   /* (the files' area: its real page) */
     return 1;
 }
 /* The first write to a file's page in a private mapping: the program gets its own copy */
@@ -516,6 +524,8 @@ u64 memory_squeeze(u64 want) {
     int nf = 0, big = -1;
     u64 freed = 0, most = 0;
     if (want > SQUEEZE_MAX) want = SQUEEZE_MAX;
+    if ((freed = files_squeeze(want)) >= want) return freed;     /* first what comes back from the stick anyway */
+    want -= freed;
     sq_n = 0;
     for (int k = 0; k < MAX_PROCS; k++) {
         Process *p = &procs[k];

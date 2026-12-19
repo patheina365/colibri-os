@@ -486,9 +486,12 @@ out:
 
 /* a whole file into fresh pages (file_pages(size) of them); 0 = not there or not readable */
 static u64 file_pages(u64 size) { return size ? (size + PAGE_SIZE - 1) / PAGE_SIZE : 1; }
+static const char *stick_path(const char *path);
 static int find_path(const char *path, Found *f) {
     const char *name;
-    u32 dirc = dir_for(path, 0, &name);
+    u32 dirc;
+    path = stick_path(path);                          /* (moved, but not saved yet: still at its old place) */
+    dirc = dir_for(path, 0, &name);
     Dir d;
     int there;
     if (!dirc || !*name || dir_load(&d, dirc) < 0) return 0;
@@ -496,13 +499,18 @@ static int find_path(const char *path, Found *f) {
     dir_free(&d);
     return there;
 }
-static u8 *read_file(const char *path, u64 *size) {
+/* A whole file into fresh memory: area 0 = pages in one piece (the updater), 1 = the files' area
+   (memory.c: a file's content, its pages anywhere). 0 = not there or not readable */
+static u8 *read_file_to(const char *path, u64 *size, int area) {
     Found f;
     u8 *data;
     u32 c, count, i = 0;
+    u64 have, need;
     if (!find_path(path, &f) || f.is_dir) return 0;
     count = (u32)(((u64)f.size + vol.cluster_bytes - 1) / vol.cluster_bytes);
-    data = (u8 *)pages_alloc(file_pages((u64)count * vol.cluster_bytes));   /* whole clusters are read */
+    have = file_pages((u64)count * vol.cluster_bytes);   /* whole clusters are read */
+    need = file_pages(f.size);
+    data = area ? fa_alloc(have, running_program()) : (u8 *)pages_alloc(have);
     if (!data) return 0;
     for (c = f.cluster; i < count && !is_end(c); ) {
         u32 run = 1, next;
@@ -512,14 +520,16 @@ static u8 *read_file(const char *path, u64 *size) {
         i += run;
         c = next;
     }
-    if (i < count) { pages_free((u64)data, file_pages((u64)count * vol.cluster_bytes)); return 0; }
-    {   /* give back the pages behind the end of the file */
-        u64 have = file_pages((u64)count * vol.cluster_bytes), need = file_pages(f.size);
-        if (have > need) pages_free((u64)data + need * PAGE_SIZE, have - need);
+    if (i < count) { if (area) fa_free(data, 0, have); else pages_free((u64)data, have); return 0; }
+    if (have > need) {                                    /* give back the pages behind the end of the file */
+        if (area) fa_free(data, need, have - need);
+        else pages_free((u64)data + need * PAGE_SIZE, have - need);
     }
+    if (f.size & 0xFFF) memset(data + f.size, 0, PAGE_SIZE - (f.size & 0xFFF));   /* nothing old behind the end */
     *size = f.size;
     return data;
 }
+static u8 *read_file(const char *path, u64 *size) { return read_file_to(path, size, 0); }
 
 /* is there room for this many more clusters? (counted in the table itself, not the note about it) */
 static int vol_has_room(u64 need) {
@@ -675,6 +685,86 @@ void fat_changed(Node *n) {
 static int fat_take(void);
 static void fat_give(void);
 
+/* --- Moved files ---------------------------------------------------------------------------
+   A file still on the stick (not read at the start, or read piece by piece) moves without its content
+   being read: at the next save only its entry moves to the new folder and name (move_path); until then
+   it is read from its old place (stick_path). A 2 GB film moves at once, with no memory needed. */
+#define MOVES_MAX 64
+static struct { char from[256], to[256]; } moves[MOVES_MAX];
+static int moves_n;
+static const char *stick_path(const char *path) {     /* (with the lock or in a save) */
+    for (int i = 0; i < moves_n; i++) if (!strcmp(moves[i].to, path)) return moves[i].from;
+    return path;
+}
+/* May n move this way now? (else the caller reads it and saves it anew, as with any file) */
+int fat_move_room(Node *n) { return fat_on && moves_n < MOVES_MAX && !in_tmp(n); }
+/* n is at its new place now; from: where it was. 0 = noted */
+int fat_moved(Node *n, const char *from) {
+    char to[256];
+    u64 f;
+    int i;
+    if (!fat_on || in_tmp(n)) return -1;
+    node_path(n, to, sizeof(to));
+    f = irq_save();
+    for (i = 0; i < gone_count; i++)                  /* it replaces a file there: move_path takes that one away */
+        if (!strcmp(gone[i], to)) { memmove(gone[i], gone[i + 1], (u64)(gone_count - i - 1) * sizeof(gone[0])); gone_count--; i--; }
+    for (i = 0; i < moves_n; i++) if (!strcmp(moves[i].to, from)) break;   /* moved before: from where it really is */
+    if (i == moves_n) {
+        if (moves_n >= MOVES_MAX) { irq_restore(f); return -1; }
+        format(moves[i].from, sizeof(moves[i].from), "%s", from);
+        moves_n++;
+    }
+    format(moves[i].to, sizeof(moves[i].to), "%s", to);
+    if (!strcmp(moves[i].from, moves[i].to)) { moves[i] = moves[--moves_n]; }   /* back where it was */
+    changes = 1;
+    last_change = time_ms();
+    irq_restore(f);
+    return 0;
+}
+/* On the stick: the entry of from goes to to (the clusters stay where they are). Never on the stick: nothing to do */
+static int move_path(const char *from, const char *to) {
+    const char *fname, *tname;
+    u32 fd = dir_for(from, 0, &fname), td;
+    Dir a, b;
+    Found f, t;
+    int r = 0;
+    if (!fd || !*fname) return 0;
+    if (!(td = dir_for(to, 1, &tname)) || !*tname) return -1;
+    if (dir_load(&a, fd) < 0) return -1;
+    if (!dir_find(&a, fname, &f) || f.is_dir) { dir_free(&a); return 0; }
+    if (td == fd) {                                   /* the same folder: one copy of it */
+        if (dir_find(&a, tname, &t) && t.entry != f.entry) {
+            if (t.is_dir) { dir_free(&a); return -1; }
+            for (int k = t.first_slot; k <= t.entry; k++) dir_entry(&a, k)->name[0] = ENTRY_GONE;
+            r |= dir_save(&a, t.first_slot, t.entry);
+            chain_free(t.cluster);
+        }
+        if (dir_add(&a, tname, ATTR_CHANGED, f.cluster, f.size) < 0) r = -1;
+        else {
+            for (int k = f.first_slot; k <= f.entry; k++) dir_entry(&a, k)->name[0] = ENTRY_GONE;
+            r |= dir_save(&a, f.first_slot, f.entry);
+        }
+    } else {
+        if (dir_load(&b, td) < 0) { dir_free(&a); return -1; }
+        if (dir_find(&b, tname, &t)) {                /* a file there before: it goes */
+            if (t.is_dir) { dir_free(&b); dir_free(&a); return -1; }
+            for (int k = t.first_slot; k <= t.entry; k++) dir_entry(&b, k)->name[0] = ENTRY_GONE;
+            r |= dir_save(&b, t.first_slot, t.entry);
+            chain_free(t.cluster);
+        }
+        if (dir_add(&b, tname, ATTR_CHANGED, f.cluster, f.size) < 0) r = -1;   /* the new entry first ... */
+        else if (win_flush() < 0 || drive_flush(vol.disk) < 0) r = -1;
+        else {                                        /* ... then the old one goes (a power cut between: two names, no loss) */
+            for (int k = f.first_slot; k <= f.entry; k++) dir_entry(&a, k)->name[0] = ENTRY_GONE;
+            r |= dir_save(&a, f.first_slot, f.entry);
+        }
+        dir_free(&b);
+    }
+    dir_free(&a);
+    r |= win_flush();
+    return r;
+}
+
 /* Something was deleted: remember it until the next save. Deleting a folder on the
    stick takes all inside it along, so what is inside need not be remembered too. When
    the list is full (a reset deletes hundreds of files), it gets twice the room --
@@ -689,8 +779,10 @@ int fat_deleted(Node *n) {
     int len, r = 0;
     if (!fat_on || in_tmp(n)) return 0;
     node_path(n, p, sizeof(p));
-    len = (int)strlen(p);
     f = irq_save();
+    for (int i = 0; i < moves_n; i++)                      /* moved, not saved yet: it is still at its old place */
+        if (!strcmp(moves[i].to, p)) { format(p, sizeof(p), "%s", moves[i].from); moves[i] = moves[--moves_n]; break; }
+    len = (int)strlen(p);
     for (int i = 0; i < gone_count; i++)                   /* inside this folder: covered */
         if (!memcmp(gone[i], p, len) && gone[i][len] == '/') {
             memmove(gone[i], gone[i + 1], (u64)(gone_count - i - 1) * sizeof(gone[0]));
@@ -761,7 +853,7 @@ static int snapshot(const char *path, u8 *copy, u64 size) {
     for (u64 at = 0; at < size; at += 256 * 1024) {
         u64 n = size - at < 256 * 1024 ? size - at : 256 * 1024, f = irq_save();
         Node *k = node_find(path);
-        int ok = k && !k->is_dir && !k->lazy && k->size == size;   /* (still on the stick: no content here to copy) */
+        int ok = k && !k->is_dir && !k->lazy && !k->paged && k->size == size;   /* (still on the stick: no content here to copy) */
         if (ok) memcpy(copy + at, k->data + at, n);
         irq_restore(f);
         if (!ok) return 0;
@@ -850,6 +942,18 @@ int fat_flush(void) {
     changes = 0;
     if (fat_progress && !irq_enabled()) { fp_done = 0; fp_total = gone_count + count_dirty(node_root()); }
     irq_restore(f);
+    for (;;) {                                          /* moves first: a deleted folder must not take a file that moved out of it */
+        char from[256], to[256];
+        f = irq_save();
+        if (!moves_n) { irq_restore(f); break; }
+        memcpy(from, moves[0].from, sizeof(from));
+        memcpy(to, moves[0].to, sizeof(to));
+        irq_restore(f);
+        if (move_path(from, to) < 0) { r = -1; klog("Stick: could not move %s", from); break; }   /* (stays noted: next time) */
+        f = irq_save();
+        if (moves_n && !strcmp(moves[0].to, to)) moves[0] = moves[--moves_n];   /* (not changed meanwhile: done) */
+        irq_restore(f);
+    }
     for (;;) {
         char path[256];
         f = irq_save();
@@ -945,9 +1049,60 @@ u8 *fat_read_file(const char *path, u64 *size) {
         if (!fat_on || i >= 500) return 0;
         worker_sleep(20);
     }
-    data = read_file(path, size);
+    data = read_file_to(path, size, 1);
     fat_give();
     return data;
+}
+
+/* --- A big file piece by piece (files.c: read only where somebody reads) ------------------------- */
+/* Take the stick: in a system call only if free now (*busy = 1: try again a moment later), never giving the
+   kernel lock away; elsewhere it waits */
+static int span_take(int *busy) {
+    *busy = 0;
+    if (!fat_on) return 0;
+    if (running_program()) {
+        if (!fat_take()) { *busy = 1; return 0; }
+        kernel_lock_keep(1);
+        return 1;
+    }
+    return fat_take_wait();
+}
+static void span_give(void) { if (running_program()) kernel_lock_keep(0); fat_give(); }
+
+/* The clusters of a file, in order. -> a kmalloc'd list (*n of them), 0 = not there (or *busy) */
+u32 *fat_chain(const char *path, u32 *n, int *busy) {
+    Found f;
+    u32 *chain = 0, count, c, i = 0;
+    if (!span_take(busy)) return 0;
+    if (find_path(path, &f) && !f.is_dir && f.size) {
+        count = (u32)(((u64)f.size + vol.cluster_bytes - 1) / vol.cluster_bytes);
+        if ((chain = kmalloc((u64)count * 4))) {
+            for (c = f.cluster; i < count && !is_end(c); i++, c = fat_get(c)) chain[i] = c;
+            if (i < count) { kfree(chain); chain = 0; }
+            else *n = count;
+        }
+    }
+    span_give();
+    return chain;
+}
+/* len bytes of the file from pos (a whole number of sectors in: pos is a page's start) into dst, whose pages
+   reach to the end of the last sector. 0 = fine, -1 = could not read (or *busy) */
+int fat_read_span(const u32 *chain, u32 n, u64 pos, u64 len, u8 *dst, int *busy) {
+    int r = 0;
+    if (!span_take(busy)) return -1;
+    while (len) {
+        u32 ci = (u32)(pos / vol.cluster_bytes), off = (u32)(pos % vol.cluster_bytes), run = 1;
+        u64 bytes;
+        if (ci >= n) { r = -1; break; }
+        while (ci + run < n && chain[ci + run] == chain[ci] + run && run < 64) run++;     /* clusters side by side: one read */
+        bytes = (u64)run * vol.cluster_bytes - off;
+        if (bytes > len) bytes = len;
+        guard_pet();
+        if (rd(cluster_sector(chain[ci]) + off / vol.bps, (u32)((bytes + vol.bps - 1) / vol.bps), dst) < 0) { r = -1; break; }
+        dst += bytes; pos += bytes; len -= bytes;
+    }
+    span_give();
+    return r;
 }
 
 /* The same, for a system call: it may not sleep here. *busy = 1: the stick is in use right now (the
@@ -960,7 +1115,7 @@ u8 *fat_read_file_now(const char *path, u64 *size, int *busy) {
     if (!fat_on) return 0;
     if (!fat_take()) { *busy = 1; return 0; }
     kernel_lock_keep(1);
-    data = read_file(path, size);
+    data = read_file_to(path, size, 1);
     kernel_lock_keep(0);
     fat_give();
     return data;
@@ -1124,7 +1279,7 @@ static int copy_tree(Node *n, char *path, int len, int (*skip)(const char *path)
             const char *last;
             format(p2, sizeof(p2), "%s/x", path);
             if (!dir_for(p2, 1, &last) || copy_tree(k, path, l, skip, done, home) < 0) return -1;
-        } else if (k->lazy ? copy_lazy(path, home) < 0 : write_file(path, k->data, k->size) < 0) {
+        } else if (k->lazy || k->paged ? copy_lazy(path, home) < 0 : write_file(path, k->data, k->size) < 0) {   /* (read piece by piece: unchanged, from the stick) */
             klog("Install: could not copy %s", path);
             return -1;
         }

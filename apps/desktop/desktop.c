@@ -428,7 +428,7 @@ static int draw_menu(void) {                         /* 1 = something was chosen
         int file = stat(p, &st) == 0 && S_ISREG(st.st_mode) && !c_is_app_file(p) && !c_shortcut_app(p, app, sizeof(app));
         int pic = file && c_is_picture(p);
         const char *it[] = {"Open", file ? "Open With ..." : "!Open With ...", "Rename", "-", "Copy", "Duplicate",
-                            pic ? "Set as Wallpaper" : "!Set as Wallpaper", "-", "Delete"};
+                            pic ? "Set as Wallpaper" : "!Set as Wallpaper", "-", items[menu_on].shortcut ? "Remove from Desktop" : "Delete"};
         switch ((k = c_menu(&win, &ui, &menu, it, 9))) {
         case 0: open_item(menu_on); break;
         case 1: snprintf(with, sizeof(with), "%s", p); break;
@@ -436,7 +436,13 @@ static int draw_menu(void) {                         /* 1 = something was chosen
         case 4: copy_item(menu_on); break;
         case 5: duplicate_item(menu_on); break;
         case 6: c_copy_into(p, "/system/wallpapers", 0, 0); break;   /* (with the password) */
-        case 8: deleting = menu_on; break;
+        case 8:
+            if (items[menu_on].shortcut) {               /* only the shortcut: the app stays, nothing to ask */
+                if (c_remove_all(p) < 0) c_notify("Could not remove it");
+                selected = -1;
+                scan();
+            } else deleting = menu_on;
+            break;
         }
     } else {
         const char *it[] = {"New Folder", "New Text File", "Paste", "-", "Open Desktop in Files", "Change Wallpaper ..."};
