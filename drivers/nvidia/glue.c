@@ -856,6 +856,9 @@ void *colibri_alloc(NvU64 size) { return mem_get(size); }
 void colibri_free(void *p) { mem_put(p); }
 int colibri_vfmt(char *o, int max, const char *f, va_list va) { return vfmt(o, max, f, va); }
 void colibri_say(const char *line) { say("%s", line); }
+/* card memory the processor only writes, in long rows (the picture): write-combining, like the firmware's screen.
+   Uncached, every 4 bytes would be a trip of its own over PCIe */
+void colibri_map_write_combining(NvU64 addr, NvU64 size) { C->map(addr & ~0xFFFull, (size + (addr & 0xFFF) + 0xFFF) & ~0xFFFull, 1); }
 NvU64 colibri_now_ns(void) { return C->time_ns(); }
 void colibri_wait_us(NvU64 us) { if (us) C->delay_us(us); irq_poll(); }
 void colibri_between(void) {                 /* nobody is in the core right now: do what waited */

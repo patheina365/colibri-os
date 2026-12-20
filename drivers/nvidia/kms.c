@@ -25,6 +25,7 @@ int colibri_vfmt(char *out, int max, const char *f, va_list va);
 void colibri_say(const char *line);
 NvU64 colibri_now_ns(void);
 void colibri_wait_us(NvU64 us);              /* busy wait; the card's interrupts are still served */
+void colibri_map_write_combining(NvU64 addr, NvU64 size);   /* (physical = virtual) for the picture: fast writes */
 void colibri_between(void);                  /* between two calls: the core's own queued work and timers */
 int colibri_gpu(nv_gpu_info_t *info);        /* the card stage 1 found: 1 = there is one */
 int colibri_gpu_open(void);                  /* stage 2 (if it has not run yet): 1 = the card runs */
@@ -470,7 +471,7 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
     nvkms_memset(&mp, 0, sizeof mp);
     mp.layout = NvKmsSurfaceMemoryLayoutPitch;
     mp.type = NVKMS_KAPI_ALLOCATION_TYPE_SCANOUT;
-    mp.size = (NvU64)pitch * h;
+    mp.size = ((NvU64)pitch * h + 0x1FFFFF) & ~0x1FFFFFull;  /* whole 2 MB blocks: the processor maps it in those (write-combining) */
     mp.useVideoMemory = NV_TRUE;
     mp.noDisplayCaching = NV_TRUE;                          /* the processor writes into it while it is shown (like
                                                                nvidia-drm's dumb buffers): without, the display engine
@@ -480,6 +481,9 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
     if (!kapi.mapMemory(device, show_mem, NVKMS_KAPI_MAPPING_TYPE_KERNEL, &cpu) || !cpu) {
         kms_say("  the picture's memory cannot be reached from the processor"); goto out;
     }
+    if (!((NvU64)(NvUPtr)cpu & 0x1FFFFF))                       /* the processor writes the whole picture each time: fast; */
+        colibri_map_write_combining((NvU64)(NvUPtr)cpu, mp.size);   /* (only whole blocks of its own, nothing else in them) */
+    else kms_say("  (the picture does not start on a 2 MB block: it stays uncached, slower)");
     {                                                         /* does what the processor writes arrive? (one look, logged) */
         volatile NvU32 *px = (volatile NvU32 *)cpu;
         NvU32 back;

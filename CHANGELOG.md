@@ -14,6 +14,15 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.3.4 — 20.12.2026
+
+- **Glas deutlich schneller auf großen Bildschirmen:** Auf feinen Bildschirmen (ab 2560 × 1440) wird das
+  Glas auf einem Achtel statt einem Viertel gerechnet (gleiches Aussehen, ein Viertel der Arbeit), die Tönung
+  auf dem kleinen Bild, und beim Vergrößern wird jede Zeile nur einmal gemischt. Im Test-PC mit 2560 × 1600:
+  260 ms → 100 ms für einen ganzen Bildschirm Glas (auf deinem PC etwa 36 → 14 ms).
+- **Nvidia: das Bild im Kartenspeicher wird schnell geschrieben** (write-combining wie das Firmware-Bild statt
+  jedes Pixel einzeln über PCIe).
+
 ## 0.9.3.3 — 20.12.2026
 
 - **Nvidia: das Bild über die Karte ist sichtbar** (seit 0.9.3.1), aber Rot und Blau waren vertauscht: Colibri

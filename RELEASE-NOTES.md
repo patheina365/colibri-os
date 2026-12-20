@@ -181,3 +181,11 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 
 - **Nvidia: the picture through the card is visible** (since 0.9.3.1), but red and blue were swapped: Colibri gave
   the card's picture memory the wrong colour order. Fixed.
+
+## 0.9.3.4
+
+- **Glass much faster on big screens:** on fine screens (from 2560 x 1440) the glass is worked out on an eighth
+  instead of a quarter (same look, a quarter of the work), tinted on the small picture, and each row is mixed only
+  once when scaling up. In the emulator at 2560 x 1600: 260 ms -> 100 ms for a whole screen of glass.
+- **Nvidia: the picture in the card's memory is written fast** (write-combining like the firmware's screen instead
+  of uncached).
