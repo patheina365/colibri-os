@@ -498,7 +498,11 @@ int fat_moved(Node *n, const char *from);           /* ... it did: only its entr
 u32 *fat_chain(const char *path, u32 *n, int *busy);   /* a file's clusters (kmalloc'd), for reading it piece by piece */
 int fat_read_span(const u32 *chain, u32 n, u64 pos, u64 len, u8 *dst, int *busy);   /* 0 = read */
 u8 *fat_read_file_now(const char *path, u64 *size, int *busy);   /* fat_read_file without waiting (*busy = 1: try again) */
+void process_name_now(char *out, int max);         /* the running program's name (smp.c's lock report) */
+extern int bkl_call[];
+void smp_lock_call(int *call, char *prog, int max);
 void syscall_again(void);                           /* the running system call cannot go on now: it runs again a moment later */
+void syscall_again_soon(void);                      /* the same, but at once after the others ran (a long job in steps) */
 int fat_deleted(Node *n);          /* 0 = it will be gone on the stick too; -1 = no room: do not delete */
 void fat_save_background(void);    /* on the stick soon, without waiting (fat.c) */
 int fat_flush(void);               /* save everything now; 0 = ok */

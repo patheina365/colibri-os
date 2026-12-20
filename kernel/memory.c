@@ -140,15 +140,22 @@ void memory_release_boot_services(BootInfo *info) {
 u64 page_alloc(void) { return pages_alloc(1); }
 
 /* n contiguous pages (safe from every core and the drivers' workers: takes the kernel lock) */
+/* count pages in a row. Whole words of the map at once where they are all used or all free: a big
+   request (the saving's copy of a 150 MB file) looked at each of millions of pages one by one, with the
+   kernel lock held -- over half a second in which nothing else ran */
 static u64 pages_find(u64 count) {
-    u64 p, run = 0, start = 0;
-    for (p = search_start; p < bitmap_pages; p++) {
-        if (count == 1 && page_bitmap[p >> 6] == ~0ull) { p |= 63; run = 0; continue; }
-        if (page_is_used(p)) { run = 0; continue; }
+    u64 p = search_start, run = 0, start = 0;
+    while (p < bitmap_pages) {
+        u64 w = page_bitmap[p >> 6];
+        if (!(p & 63) && p + 64 <= bitmap_pages) {
+            if (w == ~0ull) { run = 0; p += 64; continue; }             /* 64 used */
+            if (!w && run + 64 < count) { if (!run) start = p; run += 64; p += 64; continue; }   /* 64 free, more needed */
+        }
+        if (page_is_used(p)) { run = 0; p++; continue; }
         if (run == 0) start = p;
+        p++;
         if (++run == count) {
-            u64 k;
-            for (k = start; k < start + count; k++) page_mark_used(k);
+            for (u64 k = start; k < start + count; k++) page_mark_used(k);
             free_pages -= count;
             if (count == 1) search_start = start;
             return start * PAGE_SIZE;

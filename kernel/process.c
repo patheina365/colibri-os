@@ -2425,19 +2425,23 @@ static Frame *syscall_work(Frame *f);
    node_ready -> syscall_again) waits a moment and runs again. The mark is the calling thread's own, so
    several cores never mix up whose call it was. */
 void syscall_again(void) { if (cur) cur->again = 1; }
+void syscall_again_soon(void) { if (cur) cur->again = 2; }   /* (not waiting for anything: the others run once, then it goes on) */
+void process_name_now(char *out, int max) { format(out, max, "%s", current ? current->name : "kernel"); }
 Frame *syscall_dispatch(Frame *f) {
     u64 nr = f->rax, rip = f->rip;
     Thread *me = cur;
     Frame *r;
     if (me) me->again = 0;
+    bkl_call[this_cpu()->id] = (int)nr + 1;             /* (smp.c: which call held the kernel lock long; 0 = none) */
     r = syscall_work(f);
     if (me && me->again) {
+        int soon = me->again == 2;
         me->again = 0;
         if (r == f && cur == me) {                      /* (it went on to another thread meanwhile: leave it) */
             f->rip = rip - 2;                           /* "syscall" is 2 bytes */
             f->rax = nr;
-            me->wake = ticks + 10;
-            me->state = TS_WAITING;
+            if (soon) me->state = TS_READY;             /* (only let the others run once: it goes on at once) */
+            else { me->wake = ticks + 10; me->state = TS_WAITING; }
             return schedule(f);
         }
     }

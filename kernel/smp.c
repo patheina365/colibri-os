@@ -52,6 +52,9 @@ static void smp_poll(Cpu *c) {
    its hardware while holding the lock shows up here: everyone else waits too. */
 static u64 bkl_since[MAX_CPUS], bkl_held_max, bkl_wait_max;
 static void *bkl_from[MAX_CPUS], *bkl_held_where;
+int bkl_call[MAX_CPUS];                                  /* the system call each core is in + 1 (process.c), 0 = none */
+static int bkl_held_call = -1;
+static char bkl_held_prog[32];
 
 __attribute__((noinline)) void bkl_take(void) {
     Cpu *c = this_cpu();
@@ -72,12 +75,17 @@ void bkl_drop(void) {
     u64 held;
     if (!c->holds) return;
     held = rdtsc() - bkl_since[c->id];
-    if (held > bkl_held_max) { bkl_held_max = held; bkl_held_where = bkl_from[c->id]; }
+    if (held > bkl_held_max) {                                /* (which call, which program: guard.c's report) */
+        bkl_held_max = held; bkl_held_where = bkl_from[c->id]; bkl_held_call = bkl_call[c->id] - 1;
+        process_name_now(bkl_held_prog, sizeof(bkl_held_prog));
+    }
+    bkl_call[c->id] = 0;
     c->holds = 0;
     __atomic_store_n(&bkl, 0, __ATOMIC_RELEASE);
 }
 
 /* (with the lock) the numbers since the last call, in microseconds; then from 0 again */
+void smp_lock_call(int *call, char *prog, int max) { *call = bkl_held_call; format(prog, max, "%s", bkl_held_prog); bkl_held_call = -1; bkl_held_prog[0] = 0; }
 void smp_lock_stats(u64 *held_us, u64 *wait_us, void **where) {
     u64 per_us = tsc_per_ms / 1000 ? tsc_per_ms / 1000 : 1;
     *held_us = bkl_held_max / per_us;

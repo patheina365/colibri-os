@@ -14,7 +14,8 @@
 #include "kernel.h"
 
 #define HELPERS_MAX 7
-#define HELPER_AWAKE_MS 2
+#define HELPER_AWAKE_MS 40                  /* (a helper takes a moment to wake: kept up between the pictures of
+                                               an animation, asleep as soon as nothing is drawn) */
 
 typedef struct {
     GfxPart fn;

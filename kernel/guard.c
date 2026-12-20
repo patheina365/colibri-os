@@ -756,10 +756,14 @@ static void lock_report(void) {
     char w[100];
     if (!smp_lock_on || time_ms() < next) return;
     next = time_ms() + 10000;
+    int call;
+    char prog[32];
     smp_lock_stats(&held, &waited, &where);
+    smp_lock_call(&call, prog, sizeof(prog));
     if (held < 20000 && waited < 20000) return;
     where_text((u64)where, w, sizeof(w));
-    klog("Lock: held up to %lu ms (taken in %s), a core waited up to %lu ms", held / 1000, w, waited / 1000);
+    if (call >= 0) klog("Lock: held up to %lu ms (system call %d of %s), a core waited up to %lu ms", held / 1000, call, prog, waited / 1000);
+    else klog("Lock: held up to %lu ms (taken in %s), a core waited up to %lu ms", held / 1000, w, waited / 1000);
 }
 
 void guard_heartbeat(void) {

@@ -14,6 +14,20 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.6.1 — 20.12.2026
+
+- **Kein Hängen mehr nach dem Start (Grundursache):** Liest ein Programm eine Datei, die noch auf dem Stick
+  liegt, hielt der Kern dabei alles an – Bildschirm, Maus, auch die Notfall-Konsole. Bei großen Dateien
+  (Firefox' 150-MB-Bibliothek) Sekunden. Jetzt liest ein Aufruf höchstens 256 KB am Stück; das Programm
+  macht gleich danach weiter, die anderen laufen dazwischen. Dateien ab 512 KB werden stückweise gelesen.
+- **Speicher-Suche 64-mal schneller:** Große Speicher-Anforderungen (die Kopie beim Speichern einer großen
+  Datei) prüften Millionen Seiten einzeln, mit gesperrtem Kern – über eine halbe Sekunde Stillstand.
+- **Speichern lässt Lesen dazwischen:** Eine lange Speicher-Runde (nach dem Installieren der Runtimes
+  Minuten) gibt den Stick alle 50 ms kurz frei.
+- **Bildschirm-Helfer** bleiben 40 ms nach einem Bild wach (vorher 2 ms in 0.9.6.0: zu kurz, dann rechnete
+  der Hauptkern das Glas wieder allein).
+- **Protokoll:** „Lock: held …“ nennt jetzt den Systemaufruf und das Programm, das den Kern so lange hielt.
+
 ## 0.9.6.0 — 20.12.2026
 
 - **Ton: jeder Ausgang wählbar.** Colibri schaut beim Start alle Soundchips durch (auch HDMI über die

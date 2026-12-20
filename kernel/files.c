@@ -330,9 +330,9 @@ void node_truncate(Node *k, u64 size) {
    with only what is being watched in memory. Pieces nobody read lately may go again when memory is
    short (files_squeeze); they come back from the stick. Writing to it, renaming it or starting it as a
    program reads it whole first (paged_whole), and from then on it is an ordinary file. */
-#define PAGED_MIN (2u << 20)
+#define PAGED_MIN (512u << 10)                      /* (bigger ones piece by piece: a whole read holds the kernel lock) */
 #define PAGED_AHEAD 32                              /* pages read ahead of a reader (128 KB) */
-#define PAGED_MAX 256
+#define PAGED_MAX 1024
 static Node *paged[PAGED_MAX];
 static int paged_n;
 
@@ -367,8 +367,14 @@ int node_open_ready(Node *k) {
     return node_ready(k);
 }
 /* The pieces of [pos, pos + len) -- and a little ahead -- from the stick. 1 = there */
+/* In a system call the stick is read with the kernel lock held: everything else -- the screen, the mouse,
+   the emergency console -- stands still meanwhile. So a program gets at most NODE_LOAD_STEP pages a call
+   (256 KB: a few ms on a real stick); for more its call runs again a moment later (syscall_again) and goes on
+   where it stopped, and the rest of Colibri runs in between. (A 150 MB library at once was seconds.) */
+#define NODE_LOAD_STEP 64
 int node_load(Node *k, u64 pos, u64 len) {
-    u64 total, p, end;
+    u64 total, p, end, read = 0;
+    int program = running_program();
     if (!k || !k->paged) return 1;
     total = (k->size + PAGE_SIZE - 1) / PAGE_SIZE;
     if (pos >= k->size) return 1;
@@ -381,9 +387,11 @@ int node_load(Node *k, u64 pos, u64 len) {
         int busy = 0;
         while (p < end && fa_present(k->data + p * PAGE_SIZE)) p++;
         if (p >= end) break;
+        if (program && read >= NODE_LOAD_STEP) { syscall_again_soon(); return 0; }   /* (the rest: at once, after the others ran) */
         a = p;
-        while (p < end && p - a < 256 && !fa_present(k->data + p * PAGE_SIZE)) p++;   /* a run of missing pieces: one read */
+        while (p < end && p - a < (program ? NODE_LOAD_STEP : 256) && !fa_present(k->data + p * PAGE_SIZE)) p++;   /* a run of missing pieces: one read */
         b = p;
+        read += b - a;
         if (!fa_fill_pages(k->data, a, b, running_program())) return 0;
         if (fat_read_span(k->chain, k->chain_n, a * PAGE_SIZE, (b * PAGE_SIZE < k->size ? b * PAGE_SIZE : k->size) - a * PAGE_SIZE,
                           k->data + a * PAGE_SIZE, &busy) < 0) {

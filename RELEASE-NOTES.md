@@ -271,3 +271,13 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **The Wi-Fi switch slides** in the top bar too (`c_wifi_power` in the SDK).
 - **Screen helpers sleep** when there is nothing to draw instead of holding the cores.
 - **Birdwatcher:** a program's own processes (Firefox: one per website) are one row, "Firefox (8)".
+
+## 0.9.6.1
+
+- **No more stalls after start (the root cause):** a program reading a file still on the stick held the kernel
+  lock all along -- screen, mouse and emergency console stood still, for seconds with big files. A call now
+  reads at most 256 KB and goes on right after the others ran; files from 512 KB on are read piece by piece.
+- **Page search 64 times faster** for big requests (it checked millions of pages one by one, lock held).
+- **Saving lets readers in** every 50 ms during a long round.
+- **Screen helpers** stay up 40 ms after a picture (2 ms was too short).
+- **Log:** "Lock: held ..." names the system call and the program.

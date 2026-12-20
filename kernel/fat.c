@@ -683,6 +683,7 @@ void fat_changed(Node *n) {
 }
 
 static int fat_take(void);
+static int fat_take_wait(void);
 static void fat_give(void);
 
 /* --- Moved files ---------------------------------------------------------------------------
@@ -868,6 +869,7 @@ static int snapshot(const char *path, u8 *copy, u64 size) {
    (fat_save_soon) writes without it. */
 static int flush_changed(void) {
     int r = 0;
+    u64 held_since = time_ms();
     {
         u64 f = irq_save();
         fat_round = 1;
@@ -913,6 +915,14 @@ static int flush_changed(void) {
             f = irq_save();
             if ((k = node_find(path)) != 0 && !k->dirty) k->dirty = 2;   /* (still there, not changed again meanwhile) */
             irq_restore(f);
+        }
+        if (irq_enabled() && time_ms() - held_since > 50) {    /* (the saving worker) a long round -- after installing
+                                                                   the runtimes: minutes -- lets programs read in between:
+                                                                   who waits for the stick gets it for a moment */
+            fat_give();
+            worker_sleep(4);
+            while (!fat_take_wait()) {}                    /* (it is ours again before going on: fat_flush gives it back) */
+            held_since = time_ms();
         }
     }
     {
