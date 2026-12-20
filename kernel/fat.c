@@ -1048,14 +1048,20 @@ void fat_save_log(void) {
     fat_flush();
 }
 
-/* from the kernel loop: after 20 seconds, then at most once a minute when it grew
+/* from the kernel loop: after 20 seconds, then at most every 10 seconds when it grew
    (the normal saving takes it to the stick a second later). The first one is also
    kept as the start's log: the newest 16 KB soon no longer reach back to it. */
 static void log_to_stick(void) {
     static u64 next = 20000, saved;
+    static int kept;
+    if (!kept && fat_on) {                              /* the start before's log, before this start's replaces it */
+        Node *old = node_find(LOG_FILE);
+        kept = 1;
+        if (old && !old->is_dir && old->size && node_ready(old)) node_put(LOG_BEFORE_FILE, old->data, old->size);
+    }
     if (time_ms() < next || klog_size() == saved) return;
     if (!saved) write_log(BOOT_LOG_FILE);
-    next = time_ms() + 60000;
+    next = time_ms() + 10000;                           /* (every 10 s: after a sudden restart little is missing) */
     saved = klog_size();
     write_log(LOG_FILE);
 }

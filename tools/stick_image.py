@@ -4,7 +4,7 @@ saving to the stick in QEMU:
 
     python3 tools/stick_image.py /path/stick.img
     COLIBRI_DISK=/path/stick.img python3 tools/run.py script.txt
-    python3 tools/stick_image.py --big /path/stick.img      # 2.3 GB, 32 KB clusters (like a real stick)
+    python3 tools/stick_image.py --big /path/stick.img      # 2.3 GB (STICK_MB=6000: bigger), 32 KB clusters (like a real stick)
     python3 tools/stick_image.py --check /path/stick.img    # macOS disk check + list files
 
 Uses macOS hdiutil (mounts the image for a moment, not visible in Finder)."""
@@ -31,7 +31,7 @@ def make(img, big=False):
     """big: 2.3 GB with 32 KB clusters like a real stick -- reads of 32 KB at once"""
     with tempfile.TemporaryDirectory() as tmp:
         dmg = os.path.join(tmp, "s.dmg")
-        run("hdiutil", "create", "-size", "2300m" if big else "200m", "-fs", "MS-DOS FAT32", "-volname", "COLTEST",
+        run("hdiutil", "create", "-size", (os.environ.get("STICK_MB", "2300") + "m") if big else "200m", "-fs", "MS-DOS FAT32", "-volname", "COLTEST",
             "-layout", "MBRSPUD", dmg)
         if big:
             disk, part, _ = attach(dmg, False)

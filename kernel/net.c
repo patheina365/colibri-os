@@ -618,7 +618,14 @@ static void dns_tick(void) {
 #define TCP_MAX 24
 #define TCP_HALF_MAX 6              /* connections others are still opening: never all places */
 #define TCP_HALF_PER_SRC 3
-#define TCP_BUF 65536
+/* How much may be on the way: the receive ring per connection is 1 MB, told to the other side with a
+   window scale (RFC 7323; 64 KB without it allowed only a few MB/s from far servers). Segments that come
+   out of order are kept at their place in the ring (up to TCP_OOO gaps) and taken in when the hole is
+   filled -- dropping them made every lost packet in the WiFi cost the whole window again. */
+#define TCP_RBUF (1u << 20)
+#define TCP_SBUF (256u << 10)
+#define TCP_RSHIFT 5                /* our window scale: 1 MB >> 5 fits the 16-bit field */
+#define TCP_OOO 8
 enum { TCP_FIN = 1, TCP_SYN = 2, TCP_RST = 4, TCP_PSH = 8, TCP_ACK = 16 };
 enum { T_FREE, T_SYN_SENT, T_OPEN, T_CLOSED, T_RESET, T_SYN_RCVD };
 typedef struct {
@@ -633,23 +640,28 @@ typedef struct {
     u64 rto_at; u32 rto; int tries;
     u64 born, quiet_since;
     u32 last_wnd;
+    u8 ws_offer;                       /* our SYN / SYN-ACK says the window scale */
+    u8 snd_shift, rcv_shift;           /* agreed scales (0 = none): theirs for peer_wnd, ours for what we tell */
+    struct { u32 start, end; } ooo[TCP_OOO];   /* data kept beyond a hole, in sequence numbers */
+    int nooo;
 } Tcp;
 static Tcp tcps[TCP_MAX];
 static u16 next_port = 49152;
 
 static void tcp_seg(Tcp *c, int flags, u32 seq, const u8 *data, int len) {
     u8 *t = frame_out + 34;
-    int hl = flags & TCP_SYN ? 24 : 20;
-    u32 free = TCP_BUF - c->rlen;
-    if (free > 65535) free = 65535;
+    int syn = flags & TCP_SYN, hl = syn ? (c->ws_offer ? 28 : 24) : 20;
+    u32 free = TCP_RBUF - c->rlen, told = syn ? free : free >> c->rcv_shift;   /* (a SYN's window is never scaled) */
+    if (told > 65535) told = 65535;
     put16(t, c->lport); put16(t + 2, c->rport);
     put32(t + 4, seq); put32(t + 8, (flags & TCP_ACK) ? c->rcv_nxt : 0);
     t[12] = (u8)((hl / 4) << 4); t[13] = (u8)flags;
-    put16(t + 14, (u16)free); put16(t + 16, 0); put16(t + 18, 0);
-    if (hl == 24) { t[20] = 2; t[21] = 4; put16(t + 22, 1460); }   /* MSS */
+    put16(t + 14, (u16)told); put16(t + 16, 0); put16(t + 18, 0);
+    if (syn) { t[20] = 2; t[21] = 4; put16(t + 22, 1460); }        /* MSS */
+    if (syn && c->ws_offer) { t[24] = 1; t[25] = 3; t[26] = 3; t[27] = TCP_RSHIFT; }   /* NOP, window scale */
     if (len) memcpy(t + hl, data, len);
     put16(t + 16, csum_l4(my_ip, c->rip, 6, t, hl + len));
-    c->last_wnd = free;
+    c->last_wnd = syn ? told : told << c->rcv_shift;
     ip_send(c->rip, 6, hl + len);
 }
 static void tcp_ack(Tcp *c) { tcp_seg(c, TCP_ACK, c->nxt, 0, 0); }
@@ -679,6 +691,49 @@ static void tcp_free(Tcp *c) {
     u8 *s = c->sbuf, *r = c->rbuf;
     memset(c, 0, sizeof(*c));
     c->sbuf = s; c->rbuf = r;                           /* buffers stay for the next one */
+}
+static int tcp_ws_of(const u8 *t, int hl) {             /* the window scale option of their SYN, -1 = none */
+    for (int o = 20; o + 1 < hl; ) {
+        int k = t[o];
+        if (k == 0) break;
+        if (k == 1) { o++; continue; }
+        if (t[o + 1] < 2) break;
+        if (k == 3 && t[o + 1] == 3 && o + 3 <= hl) return t[o + 2] > 14 ? 14 : t[o + 2];
+        o += t[o + 1];
+    }
+    return -1;
+}
+/* bytes into the receive ring at a distance from where the unread ones end (in two pieces round its end) */
+static void ring_put(Tcp *c, u32 at, const u8 *d, u32 n) {
+    u32 pos = (c->rhead + c->rlen + at) % TCP_RBUF, first = TCP_RBUF - pos < n ? TCP_RBUF - pos : n;
+    memcpy(c->rbuf + pos, d, first);
+    if (n > first) memcpy(c->rbuf, d + first, n - first);
+}
+/* what was kept beyond a hole now joins on: the hole is filled */
+static void ooo_join(Tcp *c) {
+    for (int again = 1; again; ) {
+        again = 0;
+        for (int i = 0; i < c->nooo; i++) {
+            if ((int)(c->ooo[i].start - c->rcv_nxt) > 0) continue;            /* still beyond a hole */
+            if ((int)(c->ooo[i].end - c->rcv_nxt) > 0) {
+                u32 more = c->ooo[i].end - c->rcv_nxt;
+                c->rlen += more; c->rcv_nxt += more;
+            }
+            c->ooo[i] = c->ooo[--c->nooo];
+            again = 1;
+            break;
+        }
+    }
+}
+static void ooo_keep(Tcp *c, u32 seq, u32 n) {
+    u32 end = seq + n;
+    for (int i = 0; i < c->nooo; i++)                   /* touches a kept piece: make it one */
+        if ((int)(seq - c->ooo[i].end) <= 0 && (int)(end - c->ooo[i].start) >= 0) {
+            if ((int)(seq - c->ooo[i].start) < 0) c->ooo[i].start = seq;
+            if ((int)(end - c->ooo[i].end) > 0) c->ooo[i].end = end;
+            return;
+        }
+    if (c->nooo < TCP_OOO) { c->ooo[c->nooo].start = seq; c->ooo[c->nooo].end = end; c->nooo++; }
 }
 static u16 tcp_mss_of(const u8 *t, int hl) {            /* the MSS option of the other side's SYN */
     u16 mss = 536;
@@ -713,7 +768,7 @@ static void tcp_in(u32 src, u8 *t, int len) {
     c->quiet_since = ticks;
     if (flags & TCP_RST) {                                 /* RST: only with the right numbers, a guessed one is ignored */
         if (c->state == T_SYN_SENT ? ((flags & TCP_ACK) && ack == c->nxt) : seq == c->rcv_nxt) c->state = T_RESET;
-        else if (c->state != T_SYN_SENT && seq - c->rcv_nxt < TCP_BUF) tcp_ack(c);      /* close: say where we are */
+        else if (c->state != T_SYN_SENT && seq - c->rcv_nxt < TCP_RBUF) tcp_ack(c);     /* close: say where we are */
         return;
     }
     if (c->state == T_SYN_RCVD) {                       /* someone connects to us: the third step */
@@ -728,6 +783,11 @@ static void tcp_in(u32 src, u8 *t, int len) {
         c->rcv_nxt = seq + 1;
         c->peer_wnd = c_be16(t + 14);
         c->mss = tcp_mss_of(t, hl);
+        {   /* both said a window scale: from now on the windows are scaled */
+            int ws = tcp_ws_of(t, hl);
+            c->snd_shift = ws >= 0 ? (u8)ws : 0;
+            c->rcv_shift = ws >= 0 ? TCP_RSHIFT : 0;
+        }
         c->state = T_OPEN; c->tries = 0; c->rto = 1000; c->rto_at = 0;
         tcp_ack(c);
         tcp_output(c);
@@ -745,17 +805,27 @@ static void tcp_in(u32 src, u8 *t, int len) {
             c->tries = 0; c->rto = 1000;
             c->rto_at = c->una == c->nxt ? 0 : ticks + c->rto;
         }
-        c->peer_wnd = c_be16(t + 14);
+        c->peer_wnd = (u32)c_be16(t + 14) << c->snd_shift;
     }
     if (dlen > 0 || (flags & TCP_FIN)) {
-        if (seq == c->rcv_nxt && !c->fin_in) {
-            u32 room = TCP_BUF - c->rlen, n = (u32)dlen;
+        int off = (int)(seq - c->rcv_nxt);
+        const u8 *d = t + hl;
+        u32 n = (u32)dlen;
+        if (off < 0 && (int)n + off > 0) { d -= off; n += off; seq = c->rcv_nxt; off = 0; }   /* sent again, partly new */
+        if (off == 0 && !c->fin_in) {
+            u32 room = TCP_RBUF - c->rlen;
             if (n > room) n = room;
-            for (u32 k = 0; k < n; k++) c->rbuf[(c->rhead + c->rlen + k) % TCP_BUF] = t[hl + k];
+            ring_put(c, 0, d, n);
             c->rlen += n; c->rcv_nxt += n;
-            if ((flags & TCP_FIN) && n == (u32)dlen) { c->rcv_nxt++; c->fin_in = 1; }
+            ooo_join(c);
+            if ((flags & TCP_FIN) && n == (u32)(dlen - (int)(d - (t + hl))) && !c->nooo) { c->rcv_nxt++; c->fin_in = 1; }
+        } else if (off > 0 && n && !(flags & TCP_FIN) && !c->fin_in && (u32)off < TCP_RBUF - c->rlen) {
+            u32 room = TCP_RBUF - c->rlen - (u32)off;    /* beyond a hole: keep it at its place */
+            if (n > room) n = room;
+            ring_put(c, (u32)off, d, n);
+            ooo_keep(c, seq, n);
         }
-        tcp_ack(c);                                     /* (also repeats the ack for out-of-order) */
+        tcp_ack(c);                                     /* (repeats the ack when out of order: the sender fills the hole) */
     }
     tcp_output(c);
 }
@@ -790,14 +860,14 @@ static void tcp_tick(void) {
             c->nxt = c->una; c->fin_out = 0;
             tcp_output(c);
         }
-        if (c->state == T_OPEN && c->last_wnd < 4096 && TCP_BUF - c->rlen >= 16384) tcp_ack(c);   /* window opened again */
+        if (c->state == T_OPEN && c->last_wnd < 4096 && TCP_RBUF - c->rlen >= 16384) tcp_ack(c);  /* window opened again */
     }
 }
 
 /* A connection's send and receive buffers (kept for the next connection in this place). 1 = there */
 static int tcp_buffers(Tcp *c) {
-    if (!c->sbuf) c->sbuf = kmalloc(TCP_BUF);
-    if (!c->rbuf) c->rbuf = kmalloc(TCP_BUF);
+    if (!c->sbuf) c->sbuf = kmalloc(TCP_SBUF);
+    if (!c->rbuf) c->rbuf = kmalloc(TCP_RBUF);
     return c->sbuf && c->rbuf;
 }
 
@@ -816,6 +886,7 @@ int net_tcp_open(int pid, u32 ip, int port) {
     c->rto = 1000; c->rto_at = ticks + 1000; c->tries = 0;
     c->born = c->quiet_since = ticks;
     c->mss = 536;
+    c->ws_offer = 1;
     tcp_seg(c, TCP_SYN, c->iss, 0, 0);                     /* SYN */
     return (int)(c - tcps);
 }
@@ -838,7 +909,7 @@ int net_tcp_send(int pid, int h, const u8 *data, int len) {
     if (!c) return -C_EBADF;
     if (c->state == T_RESET) return -C_ECONNRESET;
     if (c->state != T_OPEN || c->closing) return -C_ENOTCONN;
-    room = TCP_BUF - c->slen;
+    room = TCP_SBUF - c->slen;
     if ((u32)len > room) len = (int)room;
     memcpy(c->sbuf + c->slen, data, len);
     c->slen += len;
@@ -856,9 +927,13 @@ int net_tcp_recv(int pid, int h, u8 *out, int max) {
         return 0;
     }
     n = (int)c->rlen < max ? (int)c->rlen : max;
-    for (int k = 0; k < n; k++) out[k] = c->rbuf[(c->rhead + k) % TCP_BUF];
-    c->rhead = (c->rhead + n) % TCP_BUF; c->rlen -= n;
-    if (c->last_wnd < 8192 && TCP_BUF - c->rlen >= 16384) tcp_ack(c);   /* tell: room again */
+    {
+        u32 first = TCP_RBUF - c->rhead < (u32)n ? TCP_RBUF - c->rhead : (u32)n;
+        memcpy(out, c->rbuf + c->rhead, first);
+        if ((u32)n > first) memcpy(out + first, c->rbuf, n - first);
+    }
+    c->rhead = (c->rhead + n) % TCP_RBUF; c->rlen -= n;
+    if (c->last_wnd < TCP_RBUF / 4 && TCP_RBUF - c->rlen >= TCP_RBUF / 2) tcp_ack(c);   /* tell: room again */
     return n;
 }
 /* for poll: 1 = bytes to read, -1 = the other side finished or reset, 0 = nothing yet */
@@ -945,6 +1020,12 @@ static void tcp_knock(u32 src, const u8 *t, int hl, u16 sport, u16 dport, u32 se
     c->iss = (u32)random_u64();
     c->una = c->iss; c->nxt = c->iss + 1; c->rcv_nxt = seq + 1;
     c->peer_wnd = c_be16(t + 14); c->mss = tcp_mss_of(t, hl);
+    {   /* they said a window scale: ours too in the answer, both from now on */
+        int ws = tcp_ws_of(t, hl);
+        c->ws_offer = ws >= 0;
+        c->snd_shift = ws >= 0 ? (u8)ws : 0;
+        c->rcv_shift = ws >= 0 ? TCP_RSHIFT : 0;
+    }
     c->rto = 1000; c->rto_at = ticks + 1000;
     c->born = c->quiet_since = ticks;
     tcp_seg(c, TCP_SYN | TCP_ACK, c->iss, 0, 0);                     /* SYN + ACK */

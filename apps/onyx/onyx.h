@@ -20,7 +20,7 @@
 #include <colibri.h>
 
 #define ONYX_DIR "/documents/Onyx"
-#define ONYX_VERSION "1.2"
+#define ONYX_VERSION "1.3"
 #define ONYX_AGENT "Onyx/" ONYX_VERSION " (Colibri OS; Minecraft launcher)"
 
 /* --- Instances --------------------------------------------------------------- */
@@ -53,6 +53,7 @@ typedef struct {
     char path[300];                        /* where it goes */
     char hash[130];                        /* hex: sha1 / sha256 / sha512 (by length), "" = none */
     long long size;                        /* expected bytes (for the progress bar), 0 = unknown */
+    char label[80];                        /* what people see while it comes ("" = the file's name) */
 } Job;
 void dl_clear(void);
 void dl_add(const char *url, const char *path, const char *hash, long long size);   /* skipped when the file is there and right */
@@ -62,6 +63,8 @@ int dl_total(void);                        /* jobs in this round */
 int dl_done(void);
 long long dl_bytes_total(void), dl_bytes_done(void);
 const char *dl_error(void);                /* "" = fine */
+void dl_label_last(const char *label);     /* a readable name for the file just queued (an asset's own name) */
+int dl_now(char *out, int max);            /* the biggest file coming right now, how far: 0 = none */
 char *fetch_now(const char *url, size_t *n, char *err, int errmax);   /* one small file, waiting (with the window drawn) */
 char *post_now(const char *url, const char *body, const char *type, const char *headers, int *status, size_t *n, char *err, int errmax);
 extern void (*while_waiting)(void);        /* onyx.c draws the window meanwhile */

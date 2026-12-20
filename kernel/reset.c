@@ -42,7 +42,7 @@ static void reset_empty(Node *dir) {
 
 /* The files that belong to the person, not to Colibri (the installer leaves them behind too) */
 const char *const personal_files[] = {PREFS_FILE, PREFS_BACKUP, OLD_KEY_FILE, USERS_FILE, WIFI_FILE,
-                                      LOG_FILE, BOOT_LOG_FILE, NV_REPORT_FILE, C_SSH_KEY_FILE, C_SSH_PRINT_FILE, C_SSH_LIST_FILE, 0};
+                                      LOG_FILE, BOOT_LOG_FILE, LOG_BEFORE_FILE, NV_REPORT_FILE, C_SSH_KEY_FILE, C_SSH_PRINT_FILE, C_SSH_LIST_FILE, 0};
 
 void system_reset(void) {
     static const char *dirs[] = {"/documents", "/downloads", "/desktop", "/users", "/apps", "/system/crashes"};

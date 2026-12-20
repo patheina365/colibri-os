@@ -383,6 +383,7 @@ static void draw_hero(int x, int y, int w, int h) {
         c_size_text(b, sizeof(b), (unsigned long long)total);
         snprintf(line, sizeof(line), c_tr("%d of %d files  \xC2\xB7  %s of %s"), dl_done(), dl_total(), a, b);
         c_text_fit(&win, tx, by + 46, tw, line, C_FONT_NORMAL, C_RGBA(255, 255, 255, 150));
+        if (dl_now(line, sizeof(line))) c_text_fit(&win, tx, by + 46 + c_font_height(C_FONT_NORMAL) + 4, tw, line, C_FONT_NORMAL, C_RGBA(255, 255, 255, 120));
     } else if (busy && page == P_PLAY && busy_text[0]) {   /* getting ready (lists, Java) */
         c_text_fit(&win, tx, by, tw, busy_text, C_FONT_BOLD, C_RGB(255, 255, 255));
         c_progress(&win, tx, by + 30, tw, 0, 0);
@@ -761,6 +762,37 @@ static void java_versions(char *out, int max) {
     if (!n) snprintf(out, max, "%s", c_tr("none yet (Onyx asks for it when a game needs it)"));
 }
 
+/* How to get the app ID, step by step: Microsoft signs people in only for programs it knows (each has an ID,
+   like an ID card), and for Minecraft Mojang has to allow that ID too. Every launcher has gone this way. */
+static int id_guide(int x, int y, int w) {
+    static const char *const steps[] = {
+        "Your own directory at Microsoft: a private account (@icloud.com, @outlook.com ...) has none. Make a free Azure "
+        "account at azure.microsoft.com/free with the same Microsoft account. Microsoft asks for a phone number and a credit "
+        "card to check it is you; it costs nothing. This makes your own directory.",
+        "Open portal.azure.com and sign in. Check at the top right that your directory is shown (\"Default Directory\"), "
+        "not \"Microsoft Services\". If not: the gear, then \"Directories + subscriptions\", and switch.",
+        "Type \"App registrations\" into the search field at the top and open it. Click \"New registration\".",
+        "Name: Onyx. Supported account types: \"Personal Microsoft accounts only\". Click \"Register\".",
+        "On the left, open \"Authentication\". At the bottom (or on its tab \"Settings\"), switch \"Allow public client "
+        "flows\" to Yes and save.",
+        "On the left, open \"Overview\". Copy the \"Application (client) ID\", put it in above and press Save.",
+        "Ask Mojang to allow the ID for Minecraft: fill in the form at aka.ms/mce-reviewappid (the ID and the name Onyx). "
+        "The answer comes by e-mail and can take a few days.",
+    };
+    int fh = c_font_height(C_FONT_NORMAL), nw = c_text_width("7.", C_FONT_BOLD) + 10;
+    y += c_text_wrap(&win, x + 4, y, w - 8, c_tr("Why: Microsoft signs people in only for programs it knows, and Mojang has to allow them "
+                                                  "for Minecraft. That needs an app ID, once. How to get one:"), C_FONT_NORMAL, c_theme.text_dim) + 10;
+    for (int i = 0; i < (int)(sizeof(steps) / sizeof(steps[0])); i++) {
+        char num[8];
+        snprintf(num, sizeof(num), "%d.", i + 1);
+        c_text(&win, x + 4, y, num, C_FONT_BOLD, c_theme.text);
+        y += c_text_wrap(&win, x + 4 + nw, y, w - 8 - nw, c_tr(steps[i]), C_FONT_NORMAL, c_theme.text) + 6;
+    }
+    (void)fh;
+    return y + 4 + c_text_wrap(&win, x + 4, y + 4, w - 8, c_tr("Until Mojang says yes: play alone with an offline name (Accounts)."),
+                               C_FONT_NORMAL, c_theme.text_dim);
+}
+
 static int draw_settings(int x, int y, int w) {
     Instance *in = current();
     int sy, fh = c_font_height(C_FONT_NORMAL), lw, cx;
@@ -796,9 +828,7 @@ static int draw_settings(int x, int y, int w) {
         }
     }
     y = sy + C_ROW_H + 8;
-    y += c_text_wrap(&win, x + 4, y, w - 8, c_tr("Microsoft only lets registered apps sign people in: register one (free) at portal.azure.com as a public client, "
-                                                  "and Mojang has to allow it for Minecraft. Until then, offline names work for playing alone."),
-                     C_FONT_NORMAL, c_theme.text_dim) + 24;
+    y = id_guide(x, y, w) + 24;
     sy = c_group(&win, x, y, w, "ONYX", 3);
     c_group_row(&win, x, sy, w, 0, labels[4], ONYX_DIR);
     java_versions(java, sizeof(java));

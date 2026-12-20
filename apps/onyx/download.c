@@ -56,7 +56,32 @@ void dl_add(const char *url, const char *path, const char *hash, long long size)
     snprintf(j->path, sizeof(j->path), "%s", path);
     snprintf(j->hash, sizeof(j->hash), "%s", hash ? hash : "");
     j->size = size;
+    j->label[0] = 0;
     bytes_total += size;
+}
+
+void dl_label_last(const char *label) { if (job_n) snprintf(jobs[job_n - 1].label, sizeof(jobs[job_n - 1].label), "%s", label); }
+
+/* the biggest of the files coming now and how far it is: "aria_math.ogg  ·  3.1 of 8.4 MB" (a few small ones
+   come and go too fast to read) */
+int dl_now(char *out, int max) {
+    int best = -1;
+    long long got, total = 0;
+    char a[32], b[32];
+    for (int k = 0; k < AT_ONCE; k++)
+        if (run[k].f && (best < 0 || jobs[run[k].job].size > jobs[run[best].job].size)) best = k;
+    if (best < 0) return 0;
+    got = c_fetch_progress(run[best].f, &total);
+    if (total <= 0) total = jobs[run[best].job].size;
+    c_size_text(a, sizeof(a), (unsigned long long)(got > 0 ? got : 0));
+    c_size_text(b, sizeof(b), (unsigned long long)(total > 0 ? total : 0));
+    {
+        const Job *j = &jobs[run[best].job];
+        const char *name = j->label[0] ? c_path_name(j->label) : c_path_name(j->path);
+        if (total > 0) snprintf(out, max, c_tr("Now: %s  \xC2\xB7  %s of %s"), name, a, b);
+        else snprintf(out, max, c_tr("Now: %s"), name);
+    }
+    return 1;
 }
 
 static int save(const Job *j, const char *data, size_t n) {

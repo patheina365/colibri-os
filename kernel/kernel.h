@@ -516,6 +516,7 @@ void fat_save_log(void);           /* the log onto the stick now (before a risky
 #define WIFI_FILE "/system/wifi.txt"        /* the saved network */
 #define LOG_FILE "/system/log.txt"          /* the log on the stick: read it on another computer */
 #define BOOT_LOG_FILE "/system/boot-log.txt"  /* the first 20 seconds, kept until the next start */
+#define LOG_BEFORE_FILE "/system/log-before.txt"  /* the log of the start before (after a sudden restart: what came last) */
 #define NV_REPORT_FILE "/system/nvidia-report.txt"   /* "sudo gpu nvidia": the whole answer */
 #define ONE_CORE_FILE "/system/onecore.txt"   /* on the stick: start with one core only (the way out of a restart loop) */
 void fat_service(void);            /* from the kernel loop */

@@ -80,6 +80,7 @@ static CJson *version_json(const char *id, char *err, int max) {
 int game_java_needed(const Instance *in) {
     char err[200];
     CJson *v = version_json(in->version, err, sizeof(err));
+    if (!v && !mc_version_count && game_load_versions(err, sizeof(err)) == 0) v = version_json(in->version, err, sizeof(err));   /* (the list was not read yet) */
     int major = (int)c_json_num(c_json_path(v, "javaVersion.majorVersion"), 0);
     c_json_free(v);
     return major;
@@ -234,6 +235,7 @@ static int queue_assets(const CJson *v, char *err, int max) {
         snprintf(path, sizeof(path), ONYX_DIR "/assets/objects/%.2s/%s", hash, hash);
         snprintf(url, sizeof(url), ASSET_URL "%.2s/%s", hash, hash);
         dl_add(url, path, hash, (long long)c_json_num(c_json_get(o, "size"), 0));
+        dl_label_last(c_json_key(objects, i));          /* "minecraft/sounds/music/game/aria_math.ogg", not its checksum */
     }
     c_json_free(index);
     return 0;

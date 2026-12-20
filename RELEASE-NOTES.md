@@ -324,3 +324,12 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 
 - **Firefox loads faster:** its page cache is in memory (256 MB) instead of on the stick or drive, and it notes
   the open tabs every minute instead of every 15 seconds. Firefox runtime 153.9.0esr-3.
+
+## 0.9.8.2
+
+- **Much faster internet:** a 1 MB receive window per connection with window scaling (it was 64 KB), and segments that
+  arrive out of order are kept instead of dropped. Every program gains: Onyx, Firefox, pip.
+- **Onyx 1.3:** a step-by-step guide for the Microsoft app ID; the file coming right now is shown under the bar;
+  `onyx play` no longer crashes on a new instance.
+- After a sudden restart, the log of the start before is kept as `/system/log-before.txt`; the log is saved every
+  10 seconds.

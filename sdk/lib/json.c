@@ -194,6 +194,7 @@ const char *c_json_key(const CJson *o, int i) { return o && o->type == C_JSON_OB
 /* "downloads.client.url", "libraries.3.name": names and positions, split by dots */
 const CJson *c_json_path(const CJson *o, const char *path) {
     char part[128];
+    if (!o) return &none;                               /* (like c_json_get: nothing in, nothing out) */
     while (path && *path) {
         int n = 0;
         while (*path && *path != '.' && n < (int)sizeof(part) - 1) part[n++] = *path++;

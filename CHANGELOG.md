@@ -14,6 +14,18 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.8.2 — 21.12.2026
+
+- **Internet viel schneller:** Colibri ließ pro Verbindung nur 64 KB „unterwegs“ zu und musste dann warten – bei
+  Servern im Internet nur ein paar MB/s. Jetzt sind es 1 MB (mit „Fensterskalierung“ wie bei Windows/macOS), und
+  Pakete, die in falscher Reihenfolge ankommen (im WLAN häufig), werden aufgehoben statt weggeworfen. Hilft
+  Onyx, Firefox, pip – allen.
+- **Onyx 1.3:** Anleitung für die App-ID Schritt für Schritt (eigenes Microsoft-Verzeichnis, Azure, Mojang); beim
+  Laden steht unter dem Balken, welche Datei gerade kommt und wie weit sie ist. `onyx play` im Terminal stürzte
+  beim ersten Start ab (fragte nach Java, bevor Mojangs Liste gelesen war) – behoben.
+- **Nach einem plötzlichen Neustart:** Das Protokoll des Starts davor bleibt als `/system/log-before.txt`
+  erhalten, und das Protokoll wird alle 10 Sekunden gespeichert statt jede Minute.
+
 ## 0.9.8.1 — 20.12.2026
 
 - **Firefox lädt schneller:** Sein Seiten-Zwischenspeicher liegt jetzt im Arbeitsspeicher (256 MB) statt auf dem

@@ -84,8 +84,24 @@ Make an instance to begin: a Minecraft version, with mods or without.
 = Leg eine Instanz an, um loszulegen: eine Minecraft-Version, mit oder ohne Mods.
 Memory for the game
 = Arbeitsspeicher für das Spiel
-Microsoft only lets registered apps sign people in: register one (free) at portal.azure.com as a public client, and Mojang has to allow it for Minecraft. Until then, offline names work for playing alone.
-= Microsoft lässt nur angemeldete Apps Leute anmelden: Registriere eine (kostenlos) auf portal.azure.com als öffentlichen Client, und Mojang muss sie für Minecraft freischalten. Bis dahin gehen Offline-Namen zum Alleinspielen.
+Why: Microsoft signs people in only for programs it knows, and Mojang has to allow them for Minecraft. That needs an app ID, once. How to get one:
+= Warum: Microsoft meldet Leute nur bei Programmen an, die es kennt, und Mojang muss sie für Minecraft freischalten. Dafür braucht es einmal eine App-ID. So bekommst du sie:
+Your own directory at Microsoft: a private account (@icloud.com, @outlook.com ...) has none. Make a free Azure account at azure.microsoft.com/free with the same Microsoft account. Microsoft asks for a phone number and a credit card to check it is you; it costs nothing. This makes your own directory.
+= Ein eigenes Verzeichnis bei Microsoft: Ein Privatkonto (@icloud.com, @outlook.com …) hat keins. Lege mit demselben Microsoft-Konto ein kostenloses Azure-Konto an: azure.microsoft.com/free. Microsoft fragt dabei nach Telefonnummer und Kreditkarte, um zu prüfen, dass du es bist; es kostet nichts. Dabei entsteht dein eigenes Verzeichnis.
+Open portal.azure.com and sign in. Check at the top right that your directory is shown ("Default Directory"), not "Microsoft Services". If not: the gear, then "Directories + subscriptions", and switch.
+= Öffne portal.azure.com und melde dich an. Prüfe oben rechts, dass dein Verzeichnis angezeigt wird („Standardverzeichnis“), nicht „Microsoft Services“. Sonst: Zahnrad, dann „Verzeichnisse + Abonnements“, und wechseln.
+Type "App registrations" into the search field at the top and open it. Click "New registration".
+= Gib oben ins Suchfeld „App-Registrierungen“ ein und öffne es. Klicke auf „Neue Registrierung“.
+Name: Onyx. Supported account types: "Personal Microsoft accounts only". Click "Register".
+= Name: Onyx. Unterstützte Kontotypen: „Nur persönliche Microsoft-Konten“. Klicke auf „Registrieren“.
+On the left, open "Authentication". At the bottom (or on its tab "Settings"), switch "Allow public client flows" to Yes and save.
+= Öffne links „Authentifizierung“. Ganz unten (oder auf dem Reiter „Einstellungen“) stellst du „Öffentliche Clientflows zulassen“ auf Ja und speicherst.
+On the left, open "Overview". Copy the "Application (client) ID", put it in above and press Save.
+= Öffne links „Übersicht“. Kopiere die „Anwendungs-ID (Client)“, füge sie oben ein und drücke Speichern.
+Ask Mojang to allow the ID for Minecraft: fill in the form at aka.ms/mce-reviewappid (the ID and the name Onyx). The answer comes by e-mail and can take a few days.
+= Bitte Mojang, die ID für Minecraft freizuschalten: Fülle das Formular auf aka.ms/mce-reviewappid aus (die ID und den Namen Onyx). Die Antwort kommt per E-Mail und kann ein paar Tage dauern.
+Until Mojang says yes: play alone with an offline name (Accounts).
+= Bis Mojang zusagt: allein spielen mit einem Offline-Namen (Konten).
 Microsoft said no
 = Microsoft hat abgelehnt
 Microsoft said no: %.150s
@@ -358,3 +374,7 @@ The game has ended
 = Das Spiel ist beendet
 The game's files could not be loaded
 = Die Dateien des Spiels konnten nicht geladen werden
+Now: %s  ·  %s of %s
+= Gerade: %s  ·  %s von %s
+Now: %s
+= Gerade: %s
