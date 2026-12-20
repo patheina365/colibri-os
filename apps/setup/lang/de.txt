@@ -260,3 +260,8 @@ Choose a Wallpaper
 = Wähle einen Hintergrund
 You can change it any time in Settings.
 = Du kannst ihn jederzeit in den Einstellungen ändern.
+
+Install Colibri fresh on %s (%s)
+= Colibri neu installieren auf %s (%s)
+The Colibri there is erased with its accounts and files. Windows stays.
+= Das Colibri dort wird mit Konten und Dateien gelöscht. Windows bleibt.

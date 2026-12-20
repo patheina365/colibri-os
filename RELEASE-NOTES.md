@@ -300,3 +300,8 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   German texts with nothing sticking out.
 - **SDK for all apps:** a large dialog card, an OK card, a progress bar for unknown sizes, a message line,
   shortening long text with "...", greyed-out buttons, toolbar buttons sized to their text; question cards wrap.
+
+## 0.9.7.1
+
+- **Install Colibri fresh on a drive that has it already:** the setup from the stick offers it; only Colibri's own
+  part is made new, Windows and every other part stay as they are.

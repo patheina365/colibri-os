@@ -6,6 +6,7 @@
      windows  the Windows parts (start part, reserved, data, recovery) become Colibri
      free     a piece of the drive that is in no part: as much as the slider says
      empty    a drive with no parts at all: a new table, then as much as the slider says
+     colibri  a Colibri put there before (its part, named "Colibri"): made new, fresh as from the stick
    Every other part stays exactly as it is: while installing, Colibri may write only
    the two copies of the part table and its own new part (drive_allow, disk.c).
 
@@ -13,8 +14,8 @@
    where it is: 1 the part table, 2 a fresh FAT32, 3 copy Colibri, 4 a note on the
    stick for the PC's boot menu (boot.c does that at the next start from the stick). */
 
-enum { IN_LINUX, IN_WINDOWS, IN_FREE, IN_EMPTY };
-static const char *const in_kinds[] = {"linux", "windows", "free", "empty"};
+enum { IN_LINUX, IN_WINDOWS, IN_FREE, IN_EMPTY, IN_COLIBRI };
+static const char *const in_kinds[] = {"linux", "windows", "free", "empty", "colibri"};
 
 typedef struct {
     int kind, drive;
@@ -115,6 +116,15 @@ static void in_scan(void) {
         char what[200];
         if (!dr || dr->write_all || !dr->write) continue;              /* sticks are not choices; read-only drives neither */
         if (gpt_load(d, &g, in_buf)) {
+            for (u32 i = 0; i < g.head.count && i < 32; i++) {     /* a Colibri from before: exactly its own part */
+                static const char nm[] = "Colibri";
+                int k = 0;
+                if (!gpt_is(&g, i, T_EFI)) continue;
+                while (nm[k] && g.ents[i].name[k] == (u16)nm[k]) k++;
+                if (nm[k] || g.ents[i].name[k]) continue;
+                in_describe(&g, 1u << i, what, sizeof(what));
+                in_add(IN_COLIBRI, d, g.ents[i].first, g.ents[i].last, 1u << i, what);
+            }
             if (in_group(&g, linux_t, 0, &set, &lo, &hi)) { in_describe(&g, set, what, sizeof(what)); in_add(IN_LINUX, d, lo, hi, set, what); }
             if (in_group(&g, win_t, 1, &set, &lo, &hi)) {
                 int has_data = 0;

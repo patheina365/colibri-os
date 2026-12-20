@@ -14,6 +14,13 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.7.1 — 20.12.2026
+
+- **Colibri auf der SSD frisch neu installieren:** Die Einrichtung vom Stick bietet jetzt „Colibri neu
+  installieren auf …“ an, wenn auf einer Platte schon ein Colibri liegt. Nur dessen eigener Bereich wird neu
+  gemacht (formatiert und frisch bespielt, mit allen mitgelieferten Runtimes); Windows und alle anderen Bereiche
+  bleiben, wie sie sind (im Test-PC geprüft: kein Byte in den Windows-Bereichen geändert).
+
 ## 0.9.7.0 — 20.12.2026
 
 - **Onyx 1.2:** aufgebaut wie die Einstellungen (Seitenleiste, Gruppen, Instanzen als Liste), jede Frage als

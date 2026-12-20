@@ -803,6 +803,9 @@ static void disk_head(int i, char *head, int hmax, char *sub, int smax) {
     } else if (!strcmp(dk[i].kind, "windows")) {
         snprintf(head, hmax, c_tr("Replace Windows on %s (%s)"), dk[i].drive_name, size);
         snprintf(sub, smax, "%s", c_tr("Windows and everything in it is erased."));
+    } else if (!strcmp(dk[i].kind, "colibri")) {
+        snprintf(head, hmax, c_tr("Install Colibri fresh on %s (%s)"), dk[i].drive_name, size);
+        snprintf(sub, smax, "%s", c_tr("The Colibri there is erased with its accounts and files. Windows stays."));
     } else if (!strcmp(dk[i].kind, "free")) {
         snprintf(head, hmax, c_tr("Use free space on %s"), dk[i].drive_name);
         snprintf(sub, smax, c_tr("Up to %s that no part uses -- you choose how much."), size);
@@ -850,7 +853,7 @@ static void disk_confirm(void) {
     int x = card_x + PAD, w = CARD_W - 2 * PAD, y = card_y + 112;
     disk_head(dk_pick, head, sizeof(head), sub, sizeof(sub));
     disk_title("Erase and install?", head);
-    if (!strcmp(dk[dk_pick].kind, "linux") || !strcmp(dk[dk_pick].kind, "windows")) {
+    if (!strcmp(dk[dk_pick].kind, "linux") || !strcmp(dk[dk_pick].kind, "windows") || !strcmp(dk[dk_pick].kind, "colibri")) {
         c_text(&win, x, y, c_tr("These parts are erased and become Colibri:"), C_FONT_BOLD, c_theme.text);
         y += 26 + c_text_wrap(&win, x, y + 26, w, dk[dk_pick].parts, C_FONT_NORMAL, C_COLOR_BAD);
         c_text(&win, x, y + 14, sub, C_FONT_NORMAL, c_theme.text_dim);
