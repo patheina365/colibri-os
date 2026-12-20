@@ -14,6 +14,16 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.3.8 — 20.12.2026
+
+- **Nvidia-Vulkan, zweiter Schritt:** Nvidias Linux-Teile fragen zuerst, ob der Treiber läuft
+  (`/sys/module/nvidia/initstate`) und lesen Infos zur Karte (`/proc/driver/nvidia/gpus/…`). Die gibt es jetzt,
+  solange eine Nvidia-Karte läuft. `stat` und `access` kennen jetzt auch die `/proc`- und `/sys`-Dateien.
+  Fehlgeschlagene Aufträge an die Karte landen im Protokoll.
+- **Linux Base 2.5:** dazu die Verteiler für OpenGL/EGL (libglvnd) und Vulkan, die ein Programm an den Treiber
+  seiner Grafikkarte weiterreichen, sowie `vulkaninfo` und `vkcube` zum Ausprobieren.
+- `/proc/self/comm` (der Name des Programms) für Linux-Programme.
+
 ## 0.9.3.7 — 20.12.2026
 
 - **Firefox startet wieder:** Linux Base 2.4 enthält jetzt die C++-Bibliothek, glib und zlib (2.3 war ohne

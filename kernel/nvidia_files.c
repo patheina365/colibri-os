@@ -121,7 +121,9 @@ static i64 nvf_ioctl(CharDev *d, void *ctx, u64 cmd, u64 arg) {
     }
     if (nvf_req.state == 2 && nvf_req.owner == o && nvf_req.thread == cur) {   /* our answer: back to the program */
         int ret = nvf_req.ret;
+        static int told;
         if (nvf_req.size && !vm_poke(current->vm, nvf_req.user, nvf_req.buf, nvf_req.size)) ret = -C_EFAULT;
+        if (ret < 0 && told < 60) { told++; klog("Nvidia: %s's request %u (%u bytes) failed: %d", current->name, nvf_req.cmd, nvf_req.size, ret); }
         kfree(nvf_req.buf);
         nvf_req.buf = 0;
         nvf_req.state = 0;
@@ -191,3 +193,7 @@ static u64 nvf_proc(const char *name, char *out, u64 max) {
 }
 static u64 proc_nvidia_version(char *out, u64 max) { return nvf_proc("version", out, max); }
 static u64 proc_nvidia_params(char *out, u64 max) { return nvf_proc("params", out, max); }
+static u64 proc_nvidia_numa(char *out, u64 max) { return nvf_proc("numa", out, max); }
+static u64 proc_nvidia_info(char *out, u64 max) { return nvf_proc("information", out, max); }
+/* /sys/module/nvidia/initstate: "live" once the card runs (Nvidia's libraries look here first) */
+static u64 proc_nvidia_initstate(char *out, u64 max) { return nvf_ready && max > 5 ? (u64)format(out, (int)max, "live\n") : 0; }

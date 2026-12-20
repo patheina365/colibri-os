@@ -211,3 +211,12 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   Firefox and GTK now need Linux Base 2.4 or newer.
 - **Installer:** accepts file names with + @ , = (e.g. `libstdc++.so.6`). The build checks every file name
   beforehand, so no package fails only when it is installed.
+
+## 0.9.3.8
+
+- **Nvidia Vulkan, step two:** Nvidia's Linux libraries first ask whether the driver runs
+  (`/sys/module/nvidia/initstate`) and read about the card (`/proc/driver/nvidia/gpus/...`); these exist while an
+  Nvidia card runs. `stat` and `access` know the `/proc` and `/sys` files now. Failed requests to the card are logged.
+- **Linux Base 2.5:** with the OpenGL/EGL (libglvnd) and Vulkan loaders, which hand a program to its graphics
+  card's driver, plus `vulkaninfo` and `vkcube`.
+- `/proc/self/comm` for Linux programs.

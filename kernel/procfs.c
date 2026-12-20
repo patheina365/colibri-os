@@ -174,6 +174,11 @@ static u64 proc_mountinfo(char *out, u64 max) {
 }
 
 /* --- the table ------------------------------------------------------------------------------ */
+/* comm: the program's name (what pthread_setname_np and prctl show) */
+static u64 proc_comm(char *out, u64 max) { u64 n = 0; PUT("%s\n", current->name); return n; }
+/* the memory "block" Linux onlines at once (Nvidia's libraries ask; the usual 128 MB) */
+static u64 proc_memory_block(char *out, u64 max) { u64 n = 0; PUT("8000000\n"); return n; }
+
 static const struct ProcFile {
     const char *path;                   /* "pid/<file>" = about the program asking; else below /proc */
     u64 (*write)(char *out, u64 max);
@@ -194,12 +199,52 @@ static const struct ProcFile {
     {"filesystems", proc_filesystems, 0},
     {"mounts", proc_mounts, 0},
     {"colibri/machine-id", proc_machine_id, 0},
+    {"pid/comm", proc_comm, 0},
     {"driver/nvidia/version", proc_nvidia_version, 0},           /* (nvidia_files.c: once the card runs) */
-    {"driver/nvidia/params", proc_nvidia_params, 0},                  /* (/etc/machine-id leads here: linux.c) */
+    {"driver/nvidia/params", proc_nvidia_params, 0},
+    {"driver/nvidia/gpus/*/numa_status", proc_nvidia_numa, 0},   /* (* is one name: the card's PCI address) */
+    {"driver/nvidia/gpus/*/information", proc_nvidia_info, 0},
+    {"/sys/module/nvidia/initstate", proc_nvidia_initstate, 0},
+    {"/sys/devices/system/memory/block_size_bytes", proc_memory_block, 0},                  /* (/etc/machine-id leads here: linux.c) */
     {"/sys/devices/system/cpu/possible", proc_cpus, 0},           /* (whole paths: outside /proc) */
     {"/sys/devices/system/cpu/present", proc_cpus, 0},
     {"/sys/devices/system/cpu/online", proc_cpus, 0},
     {0, 0, 0}};
+
+/* a table path with a star: the star stands for one name without a slash (the card's PCI address) */
+static int proc_match(const char *pat, const char *s) {
+    for (;;) {
+        if (*pat == '*') { pat++; while (*s && *s != '/') s++; continue; }
+        if (*pat != *s) return 0;
+        if (!*pat) return 1;
+        pat++; s++;
+    }
+}
+
+/* Is there such a /proc or /sys file (stat, access)? Only the computer's files and the program's own --
+   and only if it has something to say now (/sys/module/nvidia/initstate only while an Nvidia card runs) */
+static int proc_has(const struct ProcFile *f) {
+    char *t;
+    u64 n;
+    if (f->sink) return 1;
+    if (!(t = (char *)kmalloc(4096))) return 1;
+    n = f->write(t, 4096);
+    kfree(t);
+    return n > 0;
+}
+static int proc_known(const char *path) {
+    const struct ProcFile *f;
+    char key[96];
+    if (!memcmp(path, "/sys/", 5)) {
+        for (f = proc_files; f->path; f++) if (proc_match(f->path, path)) return proc_has(f);
+        return 0;
+    }
+    if (memcmp(path, "/proc/", 6)) return 0;
+    if (!memcmp(path + 6, "self/", 5)) format(key, sizeof(key), "pid/%s", path + 11);
+    else format(key, sizeof(key), "%s", path + 6);
+    for (f = proc_files; f->path; f++) if (proc_match(f->path, key)) return proc_has(f);
+    return 0;
+}
 
 /* Logged once: what programs ask for that is not there yet */
 static void proc_missing(const char *path) {
@@ -241,7 +286,7 @@ static i64 proc_open(const char *path, int flags) {
     int fd, self = 0;
     u64 max;
     if (!memcmp(path, "/sys/", 5)) {                            /* /sys: whole paths in the table */
-        for (f = proc_files; f->path && strcmp(f->path, path); f++) {}
+        for (f = proc_files; f->path && !proc_match(f->path, path); f++) {}
         if (!f->path) { proc_missing(path); return -C_ENOENT; }
         goto found;
     }
@@ -267,7 +312,7 @@ static i64 proc_open(const char *path, int flags) {
         return n < 0 || *rest ? -C_ENOENT : proc_fd(n, flags);
     }
     format(key, sizeof(key), "%s%s", self ? "pid/" : "", rest);
-    for (f = proc_files; f->path && strcmp(f->path, key); f++) {}
+    for (f = proc_files; f->path && !proc_match(f->path, key); f++) {}
     if (!f->path) { proc_missing(path); return -C_ENOENT; }
 found:
     if ((flags & 3) != C_O_RDONLY && !f->sink) return -C_EACCES;

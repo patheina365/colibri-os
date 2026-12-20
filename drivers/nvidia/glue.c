@@ -1039,6 +1039,12 @@ static nvb_u32 SYSV proc_text(const char *name, char *out, nvb_u32 max) {
     if (name[0] == 'v')                               /* "version" */
         return (nvb_u32)os_snprintf(out, max, "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  %s  Release Build  (colibri)\n"
                                               "GCC version:  (Colibri OS)\n", NV_VERSION_STRING);
+    if (name[0] == 'n')                               /* "numa" */
+        return (nvb_u32)os_snprintf(out, max, "disabled\n");
+    if (name[0] == 'i' && irq_nv)                     /* "information" */
+        return (nvb_u32)os_snprintf(out, max, "Model: \t\t NVIDIA GPU\nIRQ:   \t\t %u\nBus Location: \t %04x:%02x:%02x.%x\n"
+                                              "Device Minor: \t 0\nBus Type: \t PCIe\n", irq_nv->interrupt_line,
+                                    irq_nv->pci_info.domain, irq_nv->pci_info.bus, irq_nv->pci_info.slot, irq_nv->pci_info.function);
     if (name[0] == 'p')                               /* "params" */
         return (nvb_u32)os_snprintf(out, max, "ResmanDebugLevel: 4294967295\nModifyDeviceFiles: 0\nDeviceFileUID: 0\n"
                                               "DeviceFileGID: 0\nDeviceFileMode: 438\nEnableGpuFirmware: 18\n");

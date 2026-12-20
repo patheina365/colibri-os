@@ -154,6 +154,7 @@ static int chardev_poll(struct CharOpen *c, int want);
 static i64 chardev_resize(struct CharOpen *c, u64 size);
 static i64 shared_new(void);                                    /* shared.c */
 
+static int proc_known(const char *path);                       /* procfs.c */
 static void stat_fill(Node *node, OpenFile *o, u64 b) {
     memset((void *)b, 0, 144);
     *(u64 *)(b + 0) = 1;                                    /* st_dev */
@@ -176,7 +177,12 @@ static i64 linux_stat(const char *path, u64 buf) {
     Node *n = node_find(path);
     CharDev *d = n ? 0 : chardev_find(path);
     if (!user_ok(buf, 144)) return -C_EFAULT;
-    if (!n && !d && !dev_kind(path)) return -C_ENOENT;
+    if (!n && !d && !dev_kind(path)) {
+        if (!proc_known(path)) return -C_ENOENT;
+        stat_fill(0, 0, buf);                                   /* a /proc or /sys file: written when it is opened */
+        *(u32 *)(buf + 24) = 0100444;
+        return 0;
+    }
     stat_fill(n, 0, buf);
     if (d) *(u64 *)(buf + 40) = chardev_rdev(d);
     return 0;
@@ -902,7 +908,7 @@ static Frame *lx_files(Frame *f) {
     case 21: case 269: case 439:                                                    /* access, faccessat, faccessat2 */
         r = nr == 21 ? fetch_path(a, path, sizeof(path)) : at_path((int)a, b, path, sizeof(path));
         if (r <= 0) { ret = path_err(r); break; }
-        ret = node_find(path) || chardev_find(path) || dev_kind(path) ? 0 : -C_ENOENT;
+        ret = node_find(path) || chardev_find(path) || dev_kind(path) || proc_known(path) ? 0 : -C_ENOENT;
         break;
     case SYS_READLINK: case 267: ret = lx_readlink(nr, a, b, c, d); break;          /* readlink, readlinkat */
     case 17: case 18: ret = lx_pread_write(nr, a, b, c, d); break;                  /* pread64, pwrite64(fd, buf, n, pos) */
