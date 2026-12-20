@@ -38,11 +38,14 @@ def out(*cmd, cwd=ROOT):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def find_private(name, data, words):
-    """The private words in this file, also inside a ZIP."""
+def find_private(name, data, words, runtime_words=None):
+    """The private words in this file, also inside a ZIP. runtime_words: for the runtime packages in it
+    (COLIBRI/SYSTEM/PACKAGES, the ones every Colibri has): checked like the runtimes themselves, see main()"""
     if data[:4] == b"PK\x03\x04":
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            return [hit for n in z.namelist() for hit in find_private(f"{name}: {n}", z.read(n), words)]
+            return [hit for n in z.namelist()
+                    for hit in find_private(f"{name}: {n}", z.read(n),
+                                            runtime_words if runtime_words is not None and "/SYSTEM/PACKAGES/" in n else words)]
     # only where a word begins: "ProtocolInterface" is nobody's name
     return [f"{name} contains {w!r}" for w in words
             if re.search(rb"(?<![a-z])" + re.escape(w.encode()), name.encode() + b"\n" + data, re.I)]
@@ -219,7 +222,7 @@ def main():
             if m.isfile():
                 hits += find_private(m.name, t.extractfile(m).read(), words)
     for d in downloads:
-        hits += find_private(d.name, d.read_bytes(), words)
+        hits += find_private(d.name, d.read_bytes(), words, words[:1] + words[2:])
     for d in runtimes:          # Java, Python ...: other people's unchanged builds. Their credits name other
         hits += find_private(d.name, d.read_bytes(), words[:1] + words[2:])   # people with the same first name:
                                 # the address and the home folder are looked for, not the bare name

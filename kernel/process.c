@@ -278,6 +278,12 @@ static Process *proc_find(int pid) {
     return 0;
 }
 
+/* The kernel's own trust for a program it started itself: sudo for ms (services.c: the packages Colibri brings) */
+void process_allow_sudo(int pid, u64 ms) {
+    Process *p = proc_find(pid);
+    if (p) p->sudo_until = ticks + ms;
+}
+
 /* Programs that ended: their exit code waits here until the starter asks (wait4) */
 static struct { int pid, parent, code; } exits[32];
 static int exits_next;

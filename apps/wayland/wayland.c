@@ -45,7 +45,7 @@ typedef struct { void *name; unsigned namelen; IoVec *iov; unsigned long iovlen;
 /* --- Objects -------------------------------------------------------------------------------------- */
 enum { T_NONE, T_DISPLAY, T_REGISTRY, T_CALLBACK, T_COMPOSITOR, T_SURFACE, T_REGION, T_SHM, T_POOL, T_BUFFER,
        T_SEAT, T_POINTER, T_KEYBOARD, T_TOUCH, T_OUTPUT, T_XDG_WM, T_POSITIONER, T_XDG_SURFACE, T_TOPLEVEL, T_POPUP,
-       T_DECO_MGR, T_DECO, T_SUBCOMP, T_SUBSURFACE, T_DATA_MGR, T_DATA_SOURCE, T_DATA_DEVICE };
+       T_DECO_MGR, T_DECO, T_SUBCOMP, T_SUBSURFACE, T_DATA_MGR, T_DATA_SOURCE, T_DATA_DEVICE, T_VIEWPORTER, T_VIEWPORT };
 
 static const struct { const char *name; int type, version; } globals[] = {
     {"wl_compositor", T_COMPOSITOR, 5},
@@ -56,6 +56,7 @@ static const struct { const char *name; int type, version; } globals[] = {
     {"zxdg_decoration_manager_v1", T_DECO_MGR, 1},
     {"wl_subcompositor", T_SUBCOMP, 1},
     {"wl_data_device_manager", T_DATA_MGR, 3},
+    {"wp_viewporter", T_VIEWPORTER, 1},
 };
 #define GLOBALS ((int)(sizeof(globals) / sizeof(globals[0])))
 
@@ -86,6 +87,7 @@ typedef struct Surface {
     struct Surface *kids[16];           /* its own subsurfaces, bottom first */
     int nkids;
     int geo_x, geo_y, geo_w, geo_h;     /* xdg window geometry: the part that is the window (no shadow around); w 0 = all */
+    int view_w, view_h, pend_view_w, pend_view_h;   /* wp_viewport: the size its picture is shown at (0: the buffer's own) */
     uint32_t *cur_px;                   /* a pointer surface: its picture (copied: the buffer goes back at once) */
     int cur_w, cur_h;
 } Surface;
@@ -272,10 +274,27 @@ static void configure(Surface *s, int w, int h) {
 }
 
 /* The picture of buffer b into the window (nearest pixel when the scales differ) */
+/* The size a surface's picture is shown at, in points: what its viewport says, else the buffer by its scale */
+static int pic_w(Surface *s, Buffer *b) { return s->view_w > 0 ? s->view_w : b->w / (s->scale > 0 ? s->scale : 1); }
+static int pic_h(Surface *s, Buffer *b) { return s->view_h > 0 ? s->view_h : b->h / (s->scale > 0 ? s->scale : 1); }
+
 static void draw_buffer(Surface *s, Buffer *b) {
     CWindow *w = &s->win;
-    int bs = s->scale > 0 ? s->scale : 1;
+    int bs = s->scale > 0 ? s->scale : 1, lw = pic_w(s, b), lh = pic_h(s, b);
     if (!b->pool || !b->pool->map || (size_t)b->off + (size_t)b->stride * (size_t)b->h > b->pool->size) return;
+    if (lw < 1 || lh < 1) return;
+    if (s->view_w > 0) {                                /* a viewport: the buffer stretched to its size (rare: the slow way) */
+        for (int y = 0; y < w->ph; y++) {
+            long sy = ((long)y + (long)s->geo_y * w->scale) * b->h / ((long)lh * w->scale);
+            uint32_t *dst = w->pixels + (size_t)y * w->pw;
+            const uint32_t *src = (const uint32_t *)(b->pool->map + b->off + (size_t)(sy < b->h ? sy : b->h - 1) * b->stride);
+            for (int x = 0; x < w->pw; x++) {
+                long sx = ((long)x + (long)s->geo_x * w->scale) * b->w / ((long)lw * w->scale);
+                dst[x] = sy < b->h && sx < b->w ? src[sx] | 0xFF000000u : 0xFF000000u;
+            }
+        }
+        return;
+    }
     int gx = s->geo_x * bs, gy = s->geo_y * bs;         /* (the window geometry: the shadow around it stays out) */
     for (int y = 0; y < w->ph; y++) {
         int sy = y * bs / w->scale + gy;
@@ -298,14 +317,15 @@ static void draw_buffer(Surface *s, Buffer *b) {
    (ARGB8888: premultiplied, as Wayland says), or as it is (XRGB8888) */
 static void blend_buffer(Surface *root, Surface *k, Buffer *b, int x, int y) {
     CWindow *w = &root->win;
-    int bs = k->scale > 0 ? k->scale : 1, ws = w->scale, alpha = b->format == 0;
-    int x0 = x * ws, y0 = y * ws, x1 = x0 + b->w * ws / bs, y1 = y0 + b->h * ws / bs;
+    int ws = w->scale, alpha = b->format == 0, lw = pic_w(k, b), lh = pic_h(k, b);   /* (its size in points: a viewport's, or by its scale) */
+    int x0 = x * ws, y0 = y * ws, x1 = x0 + lw * ws, y1 = y0 + lh * ws;
     if (!b->pool || !b->pool->map || (size_t)b->off + (size_t)b->stride * (size_t)b->h > b->pool->size) return;
+    if (lw < 1 || lh < 1) return;
     for (int Y = y0 < 0 ? 0 : y0; Y < y1 && Y < w->ph; Y++) {
-        const uint32_t *src = (const uint32_t *)(b->pool->map + b->off + (size_t)((Y - y0) * bs / ws) * b->stride);
+        const uint32_t *src = (const uint32_t *)(b->pool->map + b->off + (size_t)((long)(Y - y0) * b->h / (y1 - y0)) * b->stride);
         uint32_t *dst = w->pixels + (size_t)Y * w->pw;
         for (int X = x0 < 0 ? 0 : x0; X < x1 && X < w->pw; X++) {
-            uint32_t p = src[(X - x0) * bs / ws], a = p >> 24;
+            uint32_t p = src[(long)(X - x0) * b->w / (x1 - x0)], a = p >> 24;
             if (!alpha || a == 255) dst[X] = p | 0xFF000000u;
             else if (a) {
                 uint32_t d = dst[X], na = 255 - a;
@@ -388,15 +408,15 @@ static void release(Buffer *b) {
 
 static void commit(Surface *s) {
     Buffer *b = s->pending;
-    int bs;
     if (s->attached) s->scale = s->pending_scale;
-    bs = s->scale > 0 ? s->scale : 1;
+    s->view_w = s->pend_view_w;                         /* (a viewport's size counts from this commit on) */
+    s->view_h = s->pend_view_h;
     if (s->role == ROLE_TOPLEVEL && !s->configured) {   /* the first commit: tell it its size (0, 0: its own choice) */
         s->configured = 1;
         configure(s, 0, 0);
     }
     if (s->attached && b && (s->role == ROLE_TOPLEVEL || (s->role == ROLE_NONE && s->c->xwayland))) {
-        int w = s->geo_w > 0 ? s->geo_w : b->w / bs, h = s->geo_h > 0 ? s->geo_h : b->h / bs;
+        int w = s->geo_w > 0 ? s->geo_w : pic_w(s, b), h = s->geo_h > 0 ? s->geo_h : pic_h(s, b);
         if (w < 1) w = 1;
         if (h < 1) h = 1;
         if (!s->open) window_open(s, w, h);
@@ -462,8 +482,9 @@ static void bound(Client *c, unsigned id, int type, int version) {
         if (c->noutputs < 8) c->outputs[c->noutputs++] = id;
         w_begin(c, id, 0); w_i32(0); w_i32(0); w_i32(screen.screen_w * 254 / 960); w_i32(screen.screen_h * 254 / 960);
         w_i32(0); w_str("Colibri"); w_str("Screen"); w_i32(0); w_end();                           /* geometry */
-        w_begin(c, id, 1); w_u32(3); w_i32(screen.screen_w); w_i32(screen.screen_h); w_i32(60000); w_end();   /* mode */
-        if (version >= 2) { w_begin(c, id, 3); w_i32(1); w_end(); }                                 /* scale */
+        w_begin(c, id, 1); w_u32(3); w_i32(screen.screen_w * c_scale()); w_i32(screen.screen_h * c_scale()); w_i32(60000); w_end();   /* mode: real pixels */
+        if (version >= 2) { w_begin(c, id, 3); w_i32(c_scale()); w_end(); }   /* scale: 2 on a fine screen -- programs draw twice
+                                                                                  as fine (set_buffer_scale), not blown up and blurry */
         if (version >= 4) {
             w_begin(c, id, 4); w_str("COLIBRI-1"); w_end();
             w_begin(c, id, 5); w_str("Colibri screen"); w_end();
@@ -726,6 +747,26 @@ static void request(Client *c, unsigned id, int op, R *r) {
             list[at] = s;
             memcpy(p->kids, list, sizeof(Surface *) * (size_t)(k + 1));
         }                                               /* set_sync / set_desync: every commit is drawn at once */
+        break;
+    }
+    case T_VIEWPORTER:
+        if (op == 0) delete_id(c, id);
+        else if (op == 1) {                             /* get_viewport(id, surface): it says the size the picture is shown at */
+            unsigned nid = r_u32(r), sid = r_u32(r);
+            if (!obj_data(c, sid, T_SURFACE)) { protocol_error(c, id, 0, "no such surface"); return; }
+            obj_new(c, nid, T_VIEWPORT, 1, (void *)(uintptr_t)sid);    /* (the surface by its id: it may go first) */
+        }
+        break;
+    case T_VIEWPORT: {
+        Surface *s = obj_data(c, (unsigned)(uintptr_t)o->data, T_SURFACE);
+        if (op == 0) {                                  /* destroy: the buffer's own size again */
+            if (s) s->pend_view_w = s->pend_view_h = 0;
+            delete_id(c, id);
+        } else if (op == 2 && s) {                      /* set_destination(w, h); -1, -1: none */
+            int w = r_i32(r), h = r_i32(r);
+            s->pend_view_w = w > 0 ? w : 0;
+            s->pend_view_h = h > 0 ? h : 0;
+        }                                               /* set_source (a part of the buffer): the whole one is shown */
         break;
     }
     case T_DATA_SOURCE:

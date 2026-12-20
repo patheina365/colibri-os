@@ -117,7 +117,10 @@ def make_package(manifest, app_id, folder, dst, kind=0):
         table += struct.pack("<104sQQII", rel.encode(), start + len(data), len(content), zlib.crc32(content), 0)
         data += content
     def text(key, n):
-        return info.get(key, "").encode()[:n - 1].ljust(n, b"\0")
+        t = info.get(key, "").encode()
+        if len(t) > n - 1:              # (the installer would show it cut off in the middle of a word)
+            sys.exit(f"{app_id}: its {key} is {len(t)} bytes, at most {n - 1} fit in a package -- write it shorter")
+        return t.ljust(n, b"\0")
     body = table + data
     header = (b"COLIBPKG" + struct.pack("<IIII", 2 if kind else 1, len(files), zlib.crc32(body), kind) + app_id.encode().ljust(32, b"\0")
               + text("name", 48) + text("version", 16) + text("author", 48) + text("description", 256)
@@ -403,6 +406,27 @@ def build_runtimes():
         f.write("source %s\n" % RUNTIME_SOURCE)
         for rid, info, size in offered:
             f.write("%s %s %s %d\n" % (rid, info.get("family", rid), info["version"], size))
+    # The runtimes every Colibri has ("preinstalled": true in runtime.json): their packages on the stick, in
+    # /system/packages; after switch-on Colibri puts in what is missing or older (kernel/services.c, the
+    # installer's --system). Only signed ones: unsigned, the installer would leave them out anyway.
+    keep = os.path.join(STICK, "COLIBRI", "SYSTEM", "PACKAGES")
+    os.makedirs(keep, exist_ok=True)
+    wanted = set()
+    for rid, info, size in offered:
+        if not info.get("preinstalled"):
+            continue
+        src = os.path.join(out, rid.upper() + ".COLIBRI")
+        if not (signing_ok() and signing.check(src) == 0):
+            print("  Runtime    %-14s not preinstalled: the package is not signed" % rid)
+            continue
+        wanted.add(rid.upper() + ".COLIBRI")
+        dst = os.path.join(keep, rid.upper() + ".COLIBRI")
+        if not os.path.exists(dst) or os.path.getmtime(dst) < os.path.getmtime(src) or os.path.getsize(dst) != os.path.getsize(src):
+            shutil.copyfile(src, dst)
+    for n in os.listdir(keep):                          # (one no longer preinstalled goes)
+        if n not in wanted:
+            os.remove(os.path.join(keep, n))
+    print("  Preinstalled: %s" % (", ".join(sorted(w[:-8].lower() for w in wanted)) or "none"))
 
 
 def build_commands(sdk):

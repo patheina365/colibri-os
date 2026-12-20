@@ -235,3 +235,17 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **The mouse no longer disappears over X11 windows** (Xwayland says "no pointer of its own" for every X11 window).
 - **Programs can set their own mouse pointer** (SDK: `c_cursor_image`): Colibri shows it over their window's
   content, the usual arrow elsewhere. Linux programs (Wayland and X11) get this by themselves.
+
+## 0.9.5.0
+
+- **Runtimes always included:** Linux Base, Sound, GTK, Python, Firefox, Java 21 and Java 25 come on the stick;
+  after setup Colibri puts in what is missing or older by itself (only packages Colibri signed; each runtime
+  says so with `"preinstalled": true`). Java 8, Java 17 and X11 are still downloaded when a program needs them.
+- **X11 is now only the X server for older programs:** the X11 client libraries and common drawing libraries
+  (FreeType, libpng, pixman ...) moved into Linux Base 2.6, so Firefox and GTK no longer need X11. Four
+  libraries that were there twice are gone.
+- **Firefox sharp and the right size:** Linux programs are told the real screen scale, and Colibri's Wayland
+  now has wp_viewporter, which Firefox uses for its page picture.
+- **Installer:** the window grows with its content; long texts wrap; the status line no longer sits under the
+  buttons. The build refuses package texts that would be cut off.
+- **Dock size:** the slider in Settings works now (taken when the mouse lets go).

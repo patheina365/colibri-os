@@ -30,7 +30,7 @@
 #include <unistd.h>
 
 #define W 620
-#define H 530                  /* (room for "Opens" and a note) */
+static int H = 530;            /* grows to fit the introduction (intro_height) */
 #define SIDE 180
 
 /* --- The package ------------------------------------------------------------ */
@@ -363,47 +363,54 @@ static void draw_steps(void) {
     if (icon) c_image(&win, (SIDE - 80) / 2, H - 120, 80, 80, icon);
 }
 
-static void draw_intro(int x, int w) {
+/* The introduction from y 34 down; to 0: only measured. Returns where it ends */
+static int intro_text(CWindow *to, int x, int w) {
     char size[32], line[200];
     int y = 34;
-    c_text(&win, x, y, head->name, C_FONT_LARGE, c_theme.text);
+    if (to) c_text(to, x, y, head->name, C_FONT_LARGE, c_theme.text);
     y += 40;
-    if (subtitle[0]) { c_text(&win, x, y - 6, subtitle, C_FONT_NORMAL, c_theme.text); y += 22; }   /* what it is */
+    if (subtitle[0]) { if (to) c_text(to, x, y - 6, subtitle, C_FONT_NORMAL, c_theme.text); y += 22; }   /* what it is */
     snprintf(line, sizeof(line), c_tr("Version %s  ·  by %s"), head->version, head->author[0] ? head->author : c_tr("unknown"));
-    c_text(&win, x, y, line, C_FONT_NORMAL, c_theme.text_dim);
-    y += 26;
-    y += c_text_wrap(&win, x, y, w, c_tr(signature == C_SIGNED_COLIBRI ? "\xE2\x9C\x93 Checked by Colibri: unchanged since it was made."
-                                                                     : "Not signed: only install it if you trust the source."),
+    y += c_text_wrap(to, x, y, w, line, C_FONT_NORMAL, c_theme.text_dim) + 6;
+    y += c_text_wrap(to, x, y, w, c_tr(signature == C_SIGNED_COLIBRI ? "\xE2\x9C\x93 Checked by Colibri: unchanged since it was made."
+                                                                   : "Not signed: only install it if you trust the source."),
                      C_FONT_NORMAL, signature == C_SIGNED_COLIBRI ? C_COLOR_GOOD : C_COLOR_WARN) + 14;
-    y += c_text_wrap(&win, x, y, w, head->description, C_FONT_NORMAL, c_theme.text) + 18;
+    y += c_text_wrap(to, x, y, w, head->description, C_FONT_NORMAL, c_theme.text) + 18;
     c_size_text(size, sizeof(size), head->size);
     {
-        int rows = opens[0] ? 5 : 4;
-        y = c_group(&win, x, y, w, 0, rows);
-        c_group_row(&win, x, y, w, 0, "Kind", c_tr(runtime ? "Runtime (for other programs)" : "App"));
-        c_group_row(&win, x, y + C_ROW_H, w, 1, "Size", size);
-        c_group_row(&win, x, y + 2 * C_ROW_H, w, 2, "Goes to", app_dir);
-        snprintf(line, sizeof(line), "%u", head->files);
-        c_group_row(&win, x, y + 3 * C_ROW_H, w, 3, "Files", line);
-        if (opens[0]) c_group_row(&win, x, y + 4 * C_ROW_H, w, 4, "Opens", opens);   /* (an app already there keeps them; Settings, Default Apps) */
-        y += rows * C_ROW_H + 18;
+        int rows = opens[0] ? 5 : 4, gy = y;
+        if (to) {
+            gy = c_group(to, x, y, w, 0, rows);
+            c_group_row(to, x, gy, w, 0, "Kind", c_tr(runtime ? "Runtime (for other programs)" : "App"));
+            c_group_row(to, x, gy + C_ROW_H, w, 1, "Size", size);
+            c_group_row(to, x, gy + 2 * C_ROW_H, w, 2, "Goes to", app_dir);
+            snprintf(line, sizeof(line), "%u", head->files);
+            c_group_row(to, x, gy + 3 * C_ROW_H, w, 3, "Files", line);
+            if (opens[0]) c_group_row(to, x, gy + 4 * C_ROW_H, w, 4, "Opens", opens);   /* (an app already there keeps them; Settings, Default Apps) */
+        }
+        y = gy + rows * C_ROW_H + 18;
     }
     if (missing[0]) {
         snprintf(line, sizeof(line), c_tr("Needs first: %s. Install that runtime, then this package."), missing);
-        y += c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, C_RGB(230, 70, 70)) + 8;
+        y += c_text_wrap(to, x, y, w, line, C_FONT_NORMAL, C_RGB(230, 70, 70)) + 8;
     }
     if (clash[0]) {
         snprintf(line, sizeof(line), c_tr("Its command \"%s\" already belongs to Colibri or another app, so it cannot be installed."), clash);
-        y += c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, C_RGB(230, 70, 70)) + 8;
+        y += c_text_wrap(to, x, y, w, line, C_FONT_NORMAL, C_RGB(230, 70, 70)) + 8;
     }
-    if (needed_by[0]) {         /* one short note: the buttons are close below */
+    if (needed_by[0]) {
         snprintf(line, sizeof(line), c_tr("Installed. %s needs it, so it cannot be removed."), needed_by);
-        c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, c_theme.accent);
+        y += c_text_wrap(to, x, y, w, line, C_FONT_NORMAL, c_theme.accent);
     } else if (installed) {
         if (installed_version[0]) snprintf(line, sizeof(line), c_tr("Version %s is installed already -- it will be replaced."), installed_version);
         else snprintf(line, sizeof(line), c_tr("%s is installed already -- it will be replaced."), head->name);
-        c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, c_theme.accent);
+        y += c_text_wrap(to, x, y, w, line, C_FONT_NORMAL, c_theme.accent);
     }
+    return y;
+}
+
+static void draw_intro(int x, int w) {
+    intro_text(&win, x, w);
     const char *main_label = installed ? "Reinstall" : "Install";
     int mw = c_button_width(main_label, 120), cw = c_button_width("Cancel", 100);
     if (installed && !needed_by[0] && c_button(&win, &ui, x, H - 56, c_button_width("Uninstall", 120), 34, "Uninstall", 0)) go_password(1);
@@ -627,9 +634,56 @@ static void draw(void) {
     else draw_problem(x, w);
 }
 
+/* --system DIR: the packages Colibri brings along (build.py: "preinstalled": true), put in without asking when
+   one is missing or older. Only packages Colibri signed; the kernel starts this once after switch-on, with the
+   right to write /system (kernel/services.c). A package that needs another one waits for the next round. */
+static void forget_package(void) {
+    free(pkg);
+    free(icon);
+    pkg = 0; head = 0; icon = 0; pkg_size = 0; files = 0;
+    installed = runtime = file_index = uninstalling = 0;
+    missing[0] = clash[0] = needed_by[0] = installed_version[0] = opens[0] = subtitle[0] = problem[0] = saved[0] = 0;
+    step = S_INTRO;
+}
+
+static int install_system_packages(const char *dir) {
+    char names[400], done_names[400] = "";
+    int ok = 0, progress = 1;
+    for (int round = 0; round < 8 && progress; round++) {
+        DIR *d = opendir(dir);
+        struct dirent *e;
+        progress = 0;
+        while (d && (e = readdir(d))) {
+            char path[300];
+            size_t n = strlen(e->d_name);
+            if (n < 9 || strcasecmp(e->d_name + n - 8, ".colibri")) continue;
+            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+            forget_package();
+            if (load_package(path) < 0) { printf("Packages: %s: %s\n", e->d_name, problem); continue; }
+            if (signature != C_SIGNED_COLIBRI) { printf("Packages: %s is not signed by Colibri: left out\n", e->d_name); continue; }
+            if (installed && installed_version[0] && c_version_compare(installed_version, head->version) >= 0) continue;
+            if (missing[0]) continue;                   /* (what it needs comes in this round: the next one) */
+            while (step != S_DONE && step != S_PROBLEM) work();
+            if (step == S_PROBLEM) { printf("Packages: %s: %s\n", head->name, problem); continue; }
+            printf("Packages: %s %s put in\n", head->name, head->version);
+            add_name(done_names, sizeof(done_names), head->name);
+            ok++;
+            progress = 1;
+        }
+        if (d) closedir(d);
+    }
+    forget_package();
+    if (ok) {
+        snprintf(names, sizeof(names), c_tr("Ready to use: %s"), done_names);
+        c_notify(names);
+    }
+    return ok;
+}
+
 int main(int argc, char **argv) {
     CEvent e;
     char title[80];
+    if (argc >= 3 && !strcmp(argv[1], "--system")) { install_system_packages(argv[2]); return 0; }
     if (argc >= 3 && !strcmp(argv[1], "--need")) start_need(argv[2]);         /* a program needs a runtime */
     else {
         if (argc < 2) snprintf(problem, sizeof(problem), "%s", c_tr("Open a .colibri package to install it (double-click it in Files or on the desktop)."));
@@ -639,6 +693,10 @@ int main(int argc, char **argv) {
     else if (need_text[0]) snprintf(title, sizeof(title), c_tr("Install %s"), need_text);
 
     else snprintf(title, sizeof(title), "Installer");
+    if (head) {                 /* tall enough for all of the introduction and the buttons below it */
+        int need = intro_text(0, SIDE + 32, W - SIDE - 56) + 24 + 56;
+        if (need > H) H = need > 820 ? 820 : need;
+    }
     if (c_window_open(&win, W, H, title, WINDOW_TRANSPARENT) < 0) return 1;
     for (;;) {
         int wait = step == S_WORK ? 0 : step == S_LOADING ? 50 : unsigned_asked ? 250 : -1;      /* (the question's button wakes after a second) */

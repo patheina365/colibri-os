@@ -109,7 +109,7 @@ int c_text(CWindow *win, int x, int y, const char *text, int font, CColor color)
 int c_text_width(const char *text, int font);
 int c_text_right(CWindow *win, int right, int y, const char *text, int font, CColor color);  /* ends at x = right */
 int c_font_height(int font);
-/* Text that wraps at width w. Returns the height used */
+/* Text that wraps at width w. Returns the height used; win 0 only measures it */
 int c_text_wrap(CWindow *win, int x, int y, int w, const char *text, int font, CColor color);
 
 /* Copy and paste between programs. n bytes of text (at most C_CLIPBOARD_MAX) */

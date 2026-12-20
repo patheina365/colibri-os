@@ -8,5 +8,6 @@
   "needs": [
     "linux"
   ],
-  "family": "java"
+  "family": "java",
+  "preinstalled": true
 }

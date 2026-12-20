@@ -2,7 +2,7 @@
   "name": "Python",
   "group": "Runtimes",
   "version": "3.13.18-4",
-  "author": "Python Software Foundation (CPython), build by python-build-standalone",
+  "author": "Python Software Foundation",
   "description": "Python 3.13 for scripts and programs written in Python: python3 and python in the Terminal, pip for packages (python3 -m pip install --user NAME). Official CPython for Linux (glibc), running on Colibri's Linux layer.",
   "folder": "extern.nosync/linux-dl/python/colibri",
   "needs": [
@@ -10,5 +10,6 @@
   ],
   "aliases": {
     "python": "python3"
-  }
+  },
+  "preinstalled": true
 }

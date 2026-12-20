@@ -788,7 +788,7 @@ int c_text_wrap(CWindow *win, int x, int y, int w, const char *t, int font, CCol
         if (t[n] && t[n] != '\n' && last_space > 0) n = last_space;
         memcpy(line, t, n);
         line[n] = 0;
-        c_text(win, x, cy, line, font, color);
+        if (win) c_text(win, x, cy, line, font, color);
         cy += lh;
         t += n;
         if (*t == ' ' || *t == '\n') t++;

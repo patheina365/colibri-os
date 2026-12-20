@@ -1,9 +1,9 @@
 {
   "name": "Linux Base",
   "group": "Runtimes",
-  "version": "2.5",
-  "author": "glibc (LGPL), Wayland and libxkbcommon (MIT), xkb-data (MIT), glib (LGPL), libstdc++ (GPL with runtime exception), zlib, libglvnd and the Vulkan loader (MIT/Apache)",
-  "description": "What Linux programs need to start: glibc 2.41 from Debian, the C library almost every Linux program is built for (Java, Python, graphics drivers ...), what they need for windows: Wayland's library and the keyboard descriptions (xkb), and small building blocks many programs share, once for all: the C++ library, glib and zlib -- and the loaders for OpenGL/EGL (libglvnd) and Vulkan, which hand a program to its graphics card's own driver (vulkaninfo and vkcube to try them).",
+  "version": "2.6",
+  "author": "glibc, Wayland, glib and more (Debian)",
+  "description": "What Linux programs need to start: glibc 2.41, the C++ library, glib, Wayland and keyboard layouts, the X11 libraries, FreeType and libpng, and the OpenGL and Vulkan loaders that hand a program to its graphics card's driver.",
   "folder": "extern.nosync/linux-dl/debian/linux-extra",
   "files": {
     "lib64/ld-linux-x86-64.so.2": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -18,5 +18,6 @@
     "lib/x86_64-linux-gnu/libnss_dns.so.2": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/libnss_dns.so.2",
     "lib/x86_64-linux-gnu/libnss_files.so.2": "extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu/libnss_files.so.2",
     "copyright-glibc.txt": "extern.nosync/linux-dl/glibc/root/usr/share/doc/libc6/copyright"
-  }
+  },
+  "preinstalled": true
 }

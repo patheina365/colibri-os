@@ -6,9 +6,9 @@
   "description": "The real Firefox from Mozilla, unchanged: the Linux build of Firefox ESR, running on Colibri's Linux layer. For every website, videos included.",
   "folder": "extern.nosync/linux-dl/firefox/colibri",
   "needs": [
-    "linux>=2.4",
-    "x11",
+    "linux>=2.6",
     "gtk",
     "sound"
-  ]
+  ],
+  "preinstalled": true
 }

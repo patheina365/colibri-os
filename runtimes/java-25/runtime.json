@@ -8,5 +8,6 @@
   "folder": "extern.nosync/linux-dl/java-glibc/root/jdk-25.0.5.1+2-jre",
   "needs": [
     "linux"
-  ]
+  ],
+  "preinstalled": true
 }

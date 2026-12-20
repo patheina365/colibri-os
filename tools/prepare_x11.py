@@ -23,14 +23,18 @@ GLIBC = os.path.join(HERE, "extern.nosync", "linux-dl", "glibc", "root", "usr", 
 
 WAYLAND = "libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 xkb-data libffi8".split()
 # small building blocks many Linux programs need, once for all of them (in Linux Base): the C++ library,
-# glib (GTK programs, apulse ...) and what glib needs, zlib
+# glib (GTK programs, apulse ...) and what glib needs, zlib, the OpenGL/Vulkan loaders, the X11 client
+# libraries and the common drawing ones (FreeType, libpng, pixman ...)
 BASE = """libstdc++6 libgcc-s1 libatomic1 libglib2.0-0t64 libpcre2-8-0 libmount1 libblkid1 libselinux1
-zlib1g""".split()
-X11 = """xwayland xserver-common x11-xkb-utils x11-common libbrotli1 libbz2-1.0 libcom-err2 libdecor-0-0 libdrm-common
-libdrm2 libepoxy0 libfontenc1 libfreetype6 libgcrypt20 libgl1 libglvnd0 libglx0 libgpg-error0 libgssapi-krb5-2 libice6
-libk5crypto3 libkeyutils1 libkrb5-3 libkrb5support0 libpixman-1-0 libpng16-16t64 libsm6 libssl3t64 libtirpc-common
-libtirpc3t64 libuuid1 libx11-6 libx11-data libxau6 libxaw7 libxcb1 libxcursor1 libxcvt0 libxdmcp6 libxext6 libxfixes3
-libxfont2 libxi6 libxkbfile1 libxmu6 libxpm4 libxrandr2 libxrender1 libxshmfence1 libxss1 libxt6t64 libxtst6 libzstd1
+zlib1g libglvnd0 libgl1 libglx0 libegl1 libgles2 libvulkan1
+libx11-6 libx11-data libxau6 libxdmcp6 libxcb1 libxext6 libxfixes3 libxi6 libxrandr2 libxrender1 libxcursor1 libxss1
+libxtst6 libice6 libsm6 libxt6t64 libxmu6 libxpm4 libxaw7 libuuid1
+libepoxy0 libfreetype6 libpng16-16t64 libpixman-1-0 libzstd1 libbrotli1 libbz2-1.0
+libgssapi-krb5-2 libkrb5-3 libk5crypto3 libkrb5support0 libkeyutils1 libcom-err2""".split()
+# X11's own: only the X server (Xwayland) and what nothing else needs -- the libraries X11 programs use are
+# in Linux Base (above), so GTK and Firefox run without this runtime
+X11 = """xwayland xserver-common x11-xkb-utils x11-common libdecor-0-0 libdrm-common libdrm2 libfontenc1 libgcrypt20
+libgpg-error0 libssl3t64 libtirpc-common libtirpc3t64 libxcvt0 libxfont2 libxkbfile1 libxshmfence1 libbrotli1
 """.split()                                                     # (zlib: in Linux Base)
 
 
@@ -109,7 +113,7 @@ def build_gbm(out):
 
 def main():
     pk = packages()
-    for part, names in (("linux-extra", WAYLAND + BASE), ("x11", X11)):
+    for part, names in (("linux-extra", WAYLAND + BASE + ["vulkan-tools"]), ("x11", X11)):
         root, out = os.path.join(DL, "root-" + part), os.path.join(DL, part)
         shutil.rmtree(root, ignore_errors=True)
         shutil.rmtree(out, ignore_errors=True)
@@ -117,23 +121,20 @@ def main():
         fetch(pk, names, root)
         if part == "linux-extra":
             libraries(root, out)
-            xkb = os.path.join(root, "usr", "share", "X11", "xkb")
-            for base, dirs, files in os.walk(xkb, followlinks=True):
-                for f in files:
-                    full = os.path.join(base, f)
-                    if os.path.exists(full):
-                        copy(full, os.path.join(out, "usr", "share", "X11", "xkb", os.path.relpath(full, xkb)))
+            for data in ("xkb", "locale"):              # keyboard layouts; Xlib's locale data (compose keys)
+                top = os.path.join(root, "usr", "share", "X11", data)
+                for base, dirs, files in os.walk(top, followlinks=True):
+                    for f in files:
+                        full = os.path.join(base, f)
+                        if os.path.exists(full):
+                            copy(full, os.path.join(out, "usr", "share", "X11", data, os.path.relpath(full, top)))
+            for prog in ("vulkaninfo", "vkcube"):       # to try a graphics card's Vulkan driver
+                copy(os.path.join(root, "usr", "bin", prog), os.path.join(out, "bin", prog))
         else:
             libraries(root, out, skip=("libgbm.so.1",))
             build_gbm(out)
             for prog in ("Xwayland", "xkbcomp"):
                 copy(os.path.join(root, "usr", "bin", prog), os.path.join(out, "usr", "bin", prog))
-            loc = os.path.join(root, "usr", "share", "X11", "locale")
-            for base, dirs, files in os.walk(loc):
-                for f in files:
-                    full = os.path.join(base, f)
-                    if os.path.exists(full):
-                        copy(full, os.path.join(out, "usr", "share", "X11", "locale", os.path.relpath(full, loc)))
             proto = os.path.join(root, "usr", "lib", "xorg", "protocol.txt")
             if os.path.exists(proto):
                 copy(proto, os.path.join(out, "usr", "lib", "xorg", "protocol.txt"))

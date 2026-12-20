@@ -14,6 +14,23 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.5.0 — 20.12.2026
+
+- **Runtimes immer dabei:** Linux Base, Sound, GTK, Python, Firefox, Java 21 und Java 25 liegen jetzt auf dem
+  Stick. Nach der Einrichtung installiert Colibri selbst, was fehlt oder veraltet ist – nur von Colibri
+  unterschriebene Pakete (`/system/packages`, jede Runtime sagt das selbst mit `"preinstalled": true`).
+  Java 8, Java 17 und X11 werden wie bisher erst geladen, wenn ein Programm sie braucht.
+- **X11 ist nur noch der X-Server für alte Programme:** Die X11-Bibliotheken, Schrift- und Bild-Bibliotheken
+  (FreeType, libpng, pixman …) sind jetzt in Linux Base 2.6. Firefox und GTK brauchen X11 nicht mehr.
+  Dabei fielen vier doppelte Bibliotheken weg (libGL, libGLX, libGLdispatch, zlib).
+- **Firefox scharf und in der richtigen Größe:** Colibri sagt Linux-Programmen jetzt die echte
+  Bildschirm-Feinheit (Skalierung 2 auf feinen Bildschirmen) und kann den Wayland-„Viewporter“, mit dem
+  Firefox die Größe seines Seitenbilds ansagt. Vorher war Firefox verpixelt oder doppelt so groß.
+- **Installer:** Das Fenster wächst mit seinem Inhalt; lange Texte brechen um statt aus dem Fenster zu laufen,
+  und die Statuszeile liegt nicht mehr unter den Knöpfen. Der Bau verweigert Paket-Texte, die nicht ganz
+  hineinpassen würden.
+- **Dock-Größe:** Der Regler in den Einstellungen wirkt jetzt (beim Loslassen).
+
 ## 0.9.4.0 — 20.12.2026
 
 - **X11-Programme (pygame, PyPC) viel flüssiger:** Lokale Verbindungen hatten nur 16 KB Puffer; ein Programm,

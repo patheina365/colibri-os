@@ -180,7 +180,28 @@ void services_needed(const char *program) {
 }
 
 /* From the shell keeper, once a second */
+/* The packages Colibri brings along (/system/packages; build.py: "preinstalled"): once after switch-on, when
+   the setup is done, the installer puts in what is missing or older (only what Colibri signed) -- the only
+   time the kernel gives a program the right to write /system without a password */
+static void packages_tick(void) {
+    static int done;
+    Node *d;
+    if (done || ticks < 8000 || !prefs_get_int("system.setup_done", 0)) return;
+    done = 1;
+    if (!(d = node_find("/system/packages")) || !d->is_dir) return;
+    {
+        char program[160];
+        const char *argv[3] = {"installer", "--system", "/system/packages"};
+        int pid;
+        if (!app_program("/system/core/installer", program, sizeof(program))) return;
+        pid = process_start_args(program, 3, argv, 0);
+        if (pid > 0) process_allow_sudo(pid, 60 * 60 * 1000);
+        klog("Packages: checking what Colibri brings along (%d)", pid);
+    }
+}
+
 void services_tick(void) {
+    packages_tick();
     if (ticks >= services_next_scan) { services_scan(); services_next_scan = ticks + 3000; }
     for (int i = 0; i < service_n; i++) {
         Service *s = &services[i];

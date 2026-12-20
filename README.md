@@ -78,10 +78,10 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 | [Java 21](../../tree/package/java-21) | 21.0.13-3 | Java 21 (LTS) for programs written in Java, e.g | 159.0 MB |
 | [Java 25](../../tree/package/java-25) | 25.0.5-2 | Java 25 (LTS) for programs written in Java, e.g | 191.9 MB |
 | [Java 8](../../tree/package/java-8) | 8.0.514-1 | Java 8 (LTS) for programs written in Java, e.g | 104.8 MB |
-| [Linux Base](../../tree/package/linux) | 2.5 | What Linux programs need to start: glibc 2.41 from Debian, the C library almost every Linux program is built for (Java, Python, graphics drivers ...), what they need for windows: Wayland's library and the keyboard descriptions (xkb), and small building blocks many programs share, once for all: the C++ library, glib and zlib -- and the loaders for OpenGL/EGL (libglvnd) and Vulkan, which hand a program to its graphics card's own driver (vulkaninfo and vkcube to try them) | 18.8 MB |
+| [Linux Base](../../tree/package/linux) | 2.6 | What Linux programs need to start: glibc 2.41, the C++ library, glib, Wayland and keyboard layouts, the X11 libraries, FreeType and libpng, and the OpenGL and Vulkan loaders that hand a program to its graphics card's driver | 28.9 MB |
 | [Python](../../tree/package/python) | 3.13.18-4 | Python 3.13 for scripts and programs written in Python: python3 and python in the Terminal, pip for packages (python3 -m pip install --user NAME) | 47.3 MB |
-| [Linux Sound](../../tree/package/sound) | 1.2.14-2 | Sound for Linux programs: ALSA's library (libasound), the way Linux programs play sound, and PulseAudio's library made on top of it (apulse), for programs like Firefox | 3.5 MB |
-| [X11](../../tree/package/x11) | 24.1.6-3 | For programs that only speak X11 (older games, Java Swing, many tools): Xwayland, the real X server of the X.Org project, runs on Colibri's Wayland and starts by itself when an X11 program opens a window | 24.8 MB |
+| [Linux Sound](../../tree/package/sound) | 1.2.14-2 | Sound for Linux programs: ALSA's library (libasound) and PulseAudio's (apulse), as Firefox uses it | 3.5 MB |
+| [X11](../../tree/package/x11) | 24.1.6-3.1 | For programs that only speak X11 (older games, Java Swing, many tools): Xwayland, the X server of the X.Org project | 13.3 MB |
 
 ### Tests
 

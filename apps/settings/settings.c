@@ -890,15 +890,19 @@ static int appearance_colours(int y) {
         y = sy + C_ROW_H;
     }
     {   /* the dock: small to big, taken over when the mouse lets go (every window draws again then) */
-        static int size = -1;
+        static int size = -1, held;
         int now = c_setting(SET_DOCK_SIZE), fh = c_font_height(C_FONT_NORMAL);
-        if (size < 0 || !ui.down) size = now;
+        if (size < 0 || (!ui.down && !held)) size = now;
         y += 16;
         sy = c_group(&win, CX, y, CW, "DOCK", 1);
         c_text(&win, CX + 16, sy + (C_ROW_H - fh) / 2, c_tr("Small"), C_FONT_NORMAL, c_theme.text_dim);
         c_text_right(&win, CX + CW - 16, sy + (C_ROW_H - fh) / 2, c_tr("Large"), C_FONT_NORMAL, c_theme.text_dim);
         c_slider(&win, &ui, CX + 70, sy + (C_ROW_H - 28) / 2, CW - 140, &size, 36, 72);
-        if (ui.clicked && size != now) c_setting_set(SET_DOCK_SIZE, size);
+        if (ui.down) held = 1;                          /* (the click alone came before the slider moved: */
+        else if (held) {                                /*  the size is taken when the mouse lets go) */
+            held = 0;
+            if (size != now) c_setting_set(SET_DOCK_SIZE, size);
+        }
         y = sy + C_ROW_H;
     }
     return y + 16;
