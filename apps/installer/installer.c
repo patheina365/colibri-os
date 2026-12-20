@@ -489,8 +489,7 @@ static void draw_work(int x, int w) {
     int total = uninstalling ? 1 : (int)head->files + 1, done = uninstalling ? 0 : file_index;
     c_text(&win, x, 34, c_tr(uninstalling ? "Removing ..." : "Installing ..."), C_FONT_LARGE, c_theme.text);
     c_text(&win, x, 90, current, C_FONT_NORMAL, c_theme.text_dim);
-    c_round_rect(&win, x, 124, w, 10, 5, c_theme.dark ? C_RGBA(255, 255, 255, 40) : C_RGBA(0, 0, 0, 30));
-    c_round_rect(&win, x, 124, 10 + (w - 10) * done / total, 10, 5, c_theme.accent);
+    c_progress(&win, x, 124, w, done, total);
 }
 
 static void draw_done(int x, int w) {
@@ -625,8 +624,7 @@ static void draw_loading(int x, int w) {
     c_size_text(b, sizeof(b), (unsigned long long)(total > 0 ? total : 0));
     snprintf(line, sizeof(line), c_tr("%s: %s of %s"), offer_id, a, b);
     c_text(&win, x, 90, line, C_FONT_NORMAL, c_theme.text_dim);
-    c_round_rect(&win, x, 124, w, 10, 5, c_theme.dark ? C_RGBA(255, 255, 255, 40) : C_RGBA(0, 0, 0, 30));
-    if (total > 0) c_round_rect(&win, x, 124, 10 + (int)((w - 10) * (got < total ? got : total) / total), 10, 5, c_theme.accent);
+    c_progress(&win, x, 124, w, got, total);
     if (c_button(&win, &ui, W - 24 - c_button_width("Cancel", 100), H - 56, c_button_width("Cancel", 100), 34, "Cancel", 0)) exit(0);
 }
 

@@ -364,7 +364,7 @@ int game_write_args(const Instance *in, const char *player, const char *uuid, co
             {"auth_uuid", uuid}, {"auth_access_token", token}, {"auth_session", token}, {"clientid", ""},
             {"auth_xuid", ""}, {"user_type", microsoft ? "msa" : "legacy"}, {"version_type", c_json_text(c_json_get(v, "type"))},
             {"user_properties", "{}"}, {"natives_directory", natives}, {"launcher_name", "Onyx"},
-            {"launcher_version", "1.0"}, {"classpath", cp.data}, {"classpath_separator", ":"},
+            {"launcher_version", ONYX_VERSION}, {"classpath", cp.data}, {"classpath_separator", ":"},
             {"library_directory", LIBRARIES}, {"resolution_width", "1280"}, {"resolution_height", "720"},
         };
         int nv = (int)(sizeof(vars) / sizeof(vars[0]));

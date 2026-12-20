@@ -109,6 +109,9 @@ int c_text(CWindow *win, int x, int y, const char *text, int font, CColor color)
 int c_text_width(const char *text, int font);
 int c_text_right(CWindow *win, int right, int y, const char *text, int font, CColor color);  /* ends at x = right */
 int c_font_height(int font);
+/* Text cut to w points with "..." at the end when it is longer (names in rows, lists) */
+int c_text_fit(CWindow *win, int x, int y, int w, const char *text, int font, CColor color);
+void c_text_cut(const char *text, int font, int w, char *out, int max);       /* the same, only the text */
 /* Text that wraps at width w. Returns the height used; win 0 only measures it */
 int c_text_wrap(CWindow *win, int x, int y, int w, const char *text, int font, CColor color);
 
@@ -165,7 +168,7 @@ void c_ui_event(CUi *ui, const CEvent *e);
 void c_ui_end(CUi *ui);
 int c_ui_hover(CUi *ui, int x, int y, int w, int h);        /* mouse over the rectangle? */
 
-/* style: 0 = normal, 1 = accent colour. Returns 1 = clicked */
+/* style: 0 = normal, 1 = accent colour, 2 = greyed out (cannot be clicked now). Returns 1 = clicked */
 void c_clear(CWindow *win, CColor c);                 /* the whole picture anew in c (see-through too: replaces) */
 int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text, int style);
 int c_button_width(const char *label, int min);       /* wide enough for its translated label, at least min */
@@ -205,11 +208,40 @@ int c_menu(CWindow *win, CUi *ui, CMenu *m, const char *const *items, int n);
 /* A question on a card in the middle of the window (the rest darkened), e.g. "Delete ...?".
    Draw it last, every frame while it is asked. Returns 1 = yes (accent button, right),
    2 = no (next to it; no = 0: none), 3 = Cancel (left, or Esc), 0 = nothing yet.
-   text may be 0. c_ask_room leaves room (points high) below the text for your own
-   controls (a password field ...): they go at *rx, *ry, at most *rw wide. */
+   text may be 0; title and text wrap on the card. c_ask_room leaves room (points high) below the text
+   for your own controls (a password field ...): they go at *rx, *ry, at most *rw wide.
+   yes starting with "!": that button is greyed out (e.g. until a name is typed). */
 int c_ask(CWindow *win, CUi *ui, const char *title, const char *text, const char *yes, const char *no);
 int c_ask_room(CWindow *win, CUi *ui, const char *title, const char *text, const char *yes, const char *no,
                int room, int *rx, int *ry, int *rw);
+
+/* A message on the same card with only OK: something went wrong, or something to know.
+   1 = OK (or Enter, Esc), 0 = not yet. Draw it last, every frame while it shows */
+int c_tell(CWindow *win, CUi *ui, const char *title, const char *text);
+
+/* A bigger card for your own controls ("New ...", "Sign in"), w points wide (0 = 480), room points high
+   for them at *rx, *ry, *rw. While it is open the controls behind it get no input:
+     static CSheet sheet;            open it: c_sheet_open(&sheet, &ui) (then ui.focus = your field)
+     draw(): c_sheet_hide_input(&ui, &sheet);        first
+             ... the window's controls ...
+             a = c_sheet(&win, &ui, &sheet, "New Note", 0, 560, 200, "Make", 0, &rx, &ry, &rw);   last
+             ... the controls on the card, at rx, ry ...
+             if (a == 1 && done) sheet.open = 0;
+   Returns like c_ask; Cancel and Esc (3) close it by themselves. */
+typedef struct { int open, hidden; CUi saved; } CSheet;
+void c_sheet_open(CSheet *s, CUi *ui);
+void c_sheet_hide_input(CUi *ui, CSheet *s);
+void c_sheet_input(CUi *ui, CSheet *s);     /* the input back (c_sheet does it; before c_ask or c_tell in its place) */
+int c_sheet(CWindow *win, CUi *ui, CSheet *s, const char *title, const char *text, int w, int room,
+            const char *yes, const char *no, int *rx, int *ry, int *rw);
+
+/* A progress bar w points wide, 8 high, in the accent colour: done of total. total <= 0: how long is not
+   known, a stripe runs along (it keeps the window drawing) */
+void c_progress(CWindow *win, int x, int y, int w, long long done, long long total);
+/* A message strip in a page ("Sodium installed", "No connection"): a dot and the text, which wraps.
+   kind C_NOTICE_NEWS / _GOOD / _BAD. Returns its height; win 0 = only measure */
+enum { C_NOTICE_NEWS, C_NOTICE_GOOD, C_NOTICE_BAD };
+int c_notice(CWindow *win, int x, int y, int w, int kind, const char *text);
 
 /* The same card for the sudo password, e.g. before saving into /system: draw it last, every frame.
    1 = allowed now (for 5 minutes; at once when it still is), 3 = Cancel, 0 = nothing yet. A wrong
@@ -1008,7 +1040,7 @@ int c_sidebar(CWindow *win, CUi *ui, const char *heading, const CSidebarItem *it
 /* Toolbar from x to the right edge: title on the left. Returns the y where content starts. */
 int c_toolbar(CWindow *win, int x, const char *title);
 int c_toolbar_back(CWindow *win, CUi *ui, int x);       /* "back": a round arrow button in the toolbar at x (30 wide). 1 = clicked */
-/* Toolbar buttons, placed from the right edge to the left: *right starts at win->w */
+/* Toolbar buttons, placed from the right edge to the left: *right starts at win->w; width 0 = as wide as its label */
 int c_toolbar_button(CWindow *win, CUi *ui, int *right, int width, const char *label, int primary);
 /* A group of rows on a card, like in Settings. c_group draws the heading and the card
    and returns the y of the first row; rows are C_ROW_H high. */

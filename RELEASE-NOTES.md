@@ -293,3 +293,10 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **The emergency console is independent:** like the crash screen it owns the PC while open (the other cores stand
   still, the kernel lock and every device lock count as its own), after waiting at most 3 s for stick work to end.
   Esc lets everything go on where it stood.
+
+## 0.9.7.0
+
+- **Onyx 1.2:** built like Settings, every question on a clean card, errors in plain words, progress bars, new
+  German texts with nothing sticking out.
+- **SDK for all apps:** a large dialog card, an OK card, a progress bar for unknown sizes, a message line,
+  shortening long text with "...", greyed-out buttons, toolbar buttons sized to their text; question cards wrap.

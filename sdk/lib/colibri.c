@@ -800,6 +800,7 @@ int c_text_wrap(CWindow *win, int x, int y, int w, const char *t, int font, CCol
             n++;
         }
         if (t[n] && t[n] != '\n' && last_space > 0) n = last_space;
+        else while (n > 1 && ((unsigned char)t[n] & 0xC0) == 0x80) n--;      /* a long word: not inside a letter */
         memcpy(line, t, n);
         line[n] = 0;
         if (win) c_text(win, x, cy, line, font, color);
@@ -855,27 +856,125 @@ void c_menu_hide_input(CUi *ui, CMenu *m) {
 }
 
 /* --- A question on a card (see colibri.h) ---------------------------------- */
-int c_ask_room(CWindow *win, CUi *ui, const char *title, const char *text, const char *yes, const char *no,
-               int room, int *rx, int *ry, int *rw) {
-    int top = text ? 80 : 52, dw = win->w - 40 < 480 ? win->w - 40 : 480, dh = top + room + 80;
-    int dx = (win->w - dw) / 2, dy = (win->h - dh) / 2;
+/* The card itself: title and text wrap at its width, the buttons are as wide as their (translated) labels.
+   cancel 1: Cancel on the left; 0: only the buttons named (c_tell: OK) */
+static int ask_card(CWindow *win, CUi *ui, const char *title, const char *text, const char *yes, const char *no,
+                    int width, int room, int cancel, int *rx, int *ry, int *rw) {
+    int dw = width > 0 ? width : 480, tw, th, tt, top, dh, dx, dy, bx, off = yes && yes[0] == '!';
+    if (dw > win->w - 40) dw = win->w - 40;
+    tw = dw - 44;
+    if (off) yes++;
+    title = c_tr(title);
+    if (text) text = c_tr(text);
+    tt = c_text_wrap(0, 0, 0, tw, title, C_FONT_BOLD, 0);
+    th = text ? c_text_wrap(0, 0, 0, tw, text, C_FONT_NORMAL, 0) : 0;
+    top = 22 + tt + (text ? 8 + th : 0) + 14;
+    if (top < (text ? 80 : 52)) top = text ? 80 : 52;      /* (the same place as before for one line) */
+    dh = top + room + 80;
+    dx = (win->w - dw) / 2;
+    dy = (win->h - dh) / 2;
     if (dy < 8) dy = 8;
     c_fill(win, 0, 0, win->w, win->h, C_RGBA(0, 0, 0, 70));                       /* the rest darkened */
     c_round_rect(win, dx, dy + 4, dw, dh, 16, C_RGBA(0, 0, 0, 50));                 /* soft shadow */
     c_round_rect(win, dx, dy, dw, dh, 16, c_theme.dark ? C_RGB(44, 47, 56) : C_RGB(250, 250, 252));
     c_round_outline(win, dx, dy, dw, dh, 16, c_theme.line);
-    c_clip(win, dx + 10, dy, dw - 20, dh);                                         /* (a long name) */
-    c_text(win, dx + 22, dy + 22, c_tr(title), C_FONT_BOLD, c_theme.text);
-    if (text) c_text(win, dx + 22, dy + 48, c_tr(text), C_FONT_NORMAL, c_theme.text_dim);
+    c_clip(win, dx + 10, dy, dw - 20, dh);                                         /* (a long name without spaces) */
+    c_text_wrap(win, dx + 22, dy + 22, tw, title, C_FONT_BOLD, c_theme.text);
+    if (text) c_text_wrap(win, dx + 22, dy + 22 + tt + 8, tw, text, C_FONT_NORMAL, c_theme.text_dim);
     c_clip(win, 0, 0, 0, 0);
     if (rx) *rx = dx + 22;
     if (ry) *ry = dy + top;
-    if (rw) *rw = dw - 44;
-    if (yes && c_button(win, ui, dx + dw - 122, dy + dh - 52, 100, 32, yes, 1)) return 1;
-    if (no && c_button(win, ui, dx + dw - 238, dy + dh - 52, 106, 32, no, 0)) return 2;
-    if (c_button(win, ui, dx + 22, dy + dh - 52, 100, 32, "Cancel", 0)) return 3;
+    if (rw) *rw = tw;
+    bx = dx + dw - 22;
+    if (yes) {
+        int w = c_button_width(yes, 100);
+        bx -= w;
+        if (c_button(win, ui, bx, dy + dh - 52, w, 32, yes, off ? 2 : 1)) return 1;
+        bx -= 10;
+    }
+    if (no) {
+        int w = c_button_width(no, 100);
+        bx -= w;
+        if (c_button(win, ui, bx, dy + dh - 52, w, 32, no, 0)) return 2;
+    }
+    if (cancel && c_button(win, ui, dx + 22, dy + dh - 52, c_button_width("Cancel", 100), 32, "Cancel", 0)) return 3;
     if (ui->key == K_ESC) { ui->key = 0; return 3; }
+    if (!cancel && ui->key == K_ENTER) { ui->key = 0; return 1; }
     return 0;
+}
+
+int c_ask_room(CWindow *win, CUi *ui, const char *title, const char *text, const char *yes, const char *no,
+               int room, int *rx, int *ry, int *rw) {
+    return ask_card(win, ui, title, text, yes, no, 0, room, 1, rx, ry, rw);
+}
+
+int c_tell(CWindow *win, CUi *ui, const char *title, const char *text) {
+    return ask_card(win, ui, title, text, "OK", 0, 0, 0, 0, 0, 0, 0) ? 1 : 0;
+}
+
+void c_sheet_open(CSheet *s, CUi *ui) {
+    s->open = 1;
+    s->hidden = 0;
+    if (ui) { ui->focus = 0; ui->clicked = 0; }      /* (the click that opened it is used: no field on the card loses its focus to it) */
+}
+
+void c_sheet_hide_input(CUi *ui, CSheet *s) {
+    int focus = ui->focus;
+    if (!s->open) return;
+    s->saved = *ui;
+    s->hidden = 1;
+    memset(ui, 0, sizeof(*ui));
+    ui->mx = ui->my = ui->press_x = ui->press_y = -10000;
+    ui->focus = focus;
+}
+
+void c_sheet_input(CUi *ui, CSheet *s) {
+    if (s->hidden) {                        /* the real input back, for the card and what is on it */
+        int focus = ui->focus;
+        *ui = s->saved;
+        ui->focus = focus;
+        s->hidden = 0;
+    }
+}
+
+int c_sheet(CWindow *win, CUi *ui, CSheet *s, const char *title, const char *text, int w, int room,
+            const char *yes, const char *no, int *rx, int *ry, int *rw) {
+    int a;
+    c_sheet_input(ui, s);
+    if (!s->open) return 0;
+    a = ask_card(win, ui, title, text, yes, no, w, room, 1, rx, ry, rw);
+    if (a == 3) s->open = 0;
+    return a;
+}
+
+/* --- Progress and messages in a page ------------------------------------------------------------------ */
+void c_progress(CWindow *win, int x, int y, int w, long long done, long long total) {
+    CColor track = c_theme.dark ? C_RGBA(255, 255, 255, 40) : C_RGBA(0, 0, 0, 22), fill = c_theme.accent;
+    c_smooth_rect(win, x, y, w, 8, 4.0f, track, track, 0);
+    if (total > 0) {
+        long long d = done < 0 ? 0 : done > total ? total : done;
+        int f = 8 + (int)((w - 8) * d / total);
+        c_smooth_rect(win, x, y, f, 8, 4.0f, fill, fill, 0);
+    } else {                                /* nobody knows how long: a stripe runs along */
+        int seg = w / 4 < 24 ? 24 : w / 4, at = (int)(c_millis() * (w + seg) / 1400 % (w + seg)) - seg;
+        int a = at < 0 ? 0 : at, b = at + seg > w ? w : at + seg;
+        if (b - a >= 8) c_smooth_rect(win, x + a, y, b - a, 8, 4.0f, fill, fill, 0);
+        c_animate(60);
+    }
+}
+
+int c_notice(CWindow *win, int x, int y, int w, int kind, const char *text) {
+    CColor col = kind == C_NOTICE_BAD ? C_COLOR_BAD : kind == C_NOTICE_GOOD ? C_COLOR_GOOD : c_theme.accent;
+    int th = c_text_wrap(0, 0, 0, w - 52, text, C_FONT_NORMAL, 0), h = th + 22;
+    if (h < 40) h = 40;
+    if (!win) return h;
+    {
+        CColor ground = (col & 0x00FFFFFFu) | ((uint32_t)(c_theme.dark ? 46 : 30) << 24);
+        c_smooth_rect(win, x, y, w, h, 10.0f, ground, ground, 0);
+    }
+    c_circle(win, x + 20, y + h / 2, 5, col);
+    c_text_wrap(win, x + 36, y + (h - th) / 2, w - 52, text, C_FONT_NORMAL, c_theme.text);
+    return h;
 }
 
 int c_ask(CWindow *win, CUi *ui, const char *title, const char *text, const char *yes, const char *no) {
@@ -1042,8 +1141,8 @@ int c_name_order(int a_folder, const char *a, int b_folder, const char *b) {
 int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text, int style) {
     /* The same shape language as the cards (c_row_group) and fields: flat, softly rounded, no frame, no shadow.
        style 1: the main button, in the accent colour; 0: a quiet one in the "a bit stronger" surface colour */
-    int hover = c_ui_hover(ui, x, y, w, h), pressed = hover && ui->down && pressed_inside(ui, x, y, w, h);
-    CColor base = style ? c_theme.accent : c_theme.surface2, fg = style ? c_theme.accent_text : c_theme.text;
+    int off = style == 2, hover = !off && c_ui_hover(ui, x, y, w, h), pressed = hover && ui->down && pressed_inside(ui, x, y, w, h);
+    CColor base = style == 1 ? c_theme.accent : c_theme.surface2, fg = style == 1 ? c_theme.accent_text : off ? c_theme.text_dim : c_theme.text;
     int tw;
     text = c_tr(text);
     tw = c_text_width(text, C_FONT_BOLD);
@@ -1934,6 +2033,7 @@ int c_toolbar(CWindow *win, int x, const char *title) {
 }
 
 int c_toolbar_button(CWindow *win, CUi *ui, int *right, int width, const char *label, int primary) {
+    if (width <= 0) width = c_button_width(label, 80);
     if (*right >= win->w) *right = win->w - 12;      /* first button: margin from the edge */
     *right -= width;
     int r = c_button(win, ui, *right, (C_TOOLBAR_H - C_BUTTON_H) / 2, width, C_BUTTON_H, label, primary);
@@ -1963,6 +2063,28 @@ void c_group_row(CWindow *win, int x, int y, int w, int index, const char *label
 }
 
 /* --- Small helpers that many apps need ------------------------------------- */
+void c_text_cut(const char *s, int font, int w, char *out, int max) {
+    int n;
+    snprintf(out, max, "%s", s);
+    if (c_text_width(out, font) <= w) return;
+    n = (int)strlen(out);
+    while (n > 0) {
+        n = c_utf8_prev(out, n);
+        out[n] = 0;
+        if (n + 4 > max) continue;
+        memcpy(out + n, "\xE2\x80\xA6", 4);                 /* "..." as one letter, and the 0 */
+        if (c_text_width(out, font) <= w) return;
+        out[n] = 0;
+    }
+    snprintf(out, max, "\xE2\x80\xA6");
+}
+
+int c_text_fit(CWindow *win, int x, int y, int w, const char *text, int font, CColor color) {
+    char t[512];
+    c_text_cut(text, font, w, t, sizeof(t));
+    return c_text(win, x, y, t, font, color);
+}
+
 int c_text_right(CWindow *win, int right, int y, const char *text, int font, CColor color) {
     return c_text(win, right - c_text_width(text, font), y, text, font, color);
 }

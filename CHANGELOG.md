@@ -14,6 +14,16 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.7.0 — 20.12.2026
+
+- **Onyx 1.2:** aufgebaut wie die Einstellungen (Seitenleiste, Gruppen, Instanzen als Liste), jede Frage als
+  saubere Karte vor dem Fenster (neue Instanz, Anmelden, Offline-Name, Löschen, Konto entfernen), Fehler auf
+  einer eigenen Karte in einfachen Worten, Ladebalken mit „worauf gewartet wird“, deutsche Texte neu, nichts
+  ragt über.
+- **SDK, für alle Apps:** große Dialog-Karte, OK-Karte für Hinweise und Fehler, Ladebalken auch ohne bekannte
+  Gesamtgröße, Meldungszeile, Kürzen zu langer Texte mit „…“, ausgegraute Knöpfe, Werkzeugleisten-Knöpfe nach
+  Textbreite; Frage-Karten brechen Titel und Text um; der Zeilenumbruch zerteilt keine Umlaute mehr.
+
 ## 0.9.6.3 — 20.12.2026
 
 - **Die Notfall-Konsole ist unabhängig:** Wie der Absturz-Bildschirm gehört ihr der PC, solange sie offen ist:

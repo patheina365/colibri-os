@@ -245,6 +245,29 @@ Every text field needs its own number: 1, 2, 3 ...
 A question on a card in the middle of the window ("Delete ...?"):
 `c_ask(&win, &ui, title, text, "Delete", 0)`; draw it last, every frame while it
 is asked. It returns 1 = yes, 2 = no, 3 = Cancel, 0 = nothing yet.
+Title and text wrap on the card; a yes label starting with `!` is greyed out
+(e.g. until a name is typed). Something went wrong? `c_tell(&win, &ui, title, text)`
+is the same card with only OK.
+
+A bigger card with your own controls on it ("New ...", "Sign in"):
+
+```c
+static CSheet sheet;
+c_sheet_open(&sheet, &ui);                      /* open it (then ui.focus = your field) */
+/* in draw(): */
+c_sheet_hide_input(&ui, &sheet);                /* first: nothing behind the card gets clicks */
+... the window's controls ...
+int a = c_sheet(&win, &ui, &sheet, "New Note", 0, 560, 44, ok ? "Make" : "!Make", 0, &rx, &ry, &rw);
+c_textfield(&win, &ui, 1, rx, ry, rw, name, sizeof(name), "Name");   /* on the card */
+if (a == 1) { make(); sheet.open = 0; }         /* Cancel and Esc close it by themselves */
+```
+
+While something loads: `c_progress(&win, x, y, w, done, total)` (total 0 = not
+known: a stripe runs along). A message in the page ("Sodium installed"):
+`c_notice(&win, x, y, w, C_NOTICE_GOOD, text)` returns its height. A name that may be
+too long for its row: `c_text_fit(&win, x, y, w, name, C_FONT_NORMAL, color)` cuts it
+with "...". In a toolbar, `c_toolbar_button(&win, &ui, &right, 0, "Save", 1)` makes the
+button as wide as its translated label.
 
 ### The menu bar at the top (like on a Mac)
 
