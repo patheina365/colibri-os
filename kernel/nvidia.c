@@ -180,10 +180,12 @@ static SYSV void nvc_close_screen(nvb_u32 on) {
     gfx_close((int)on);
     irq_restore(f);
 }
+static SYSV nvb_u32 nvc_program_copy(void *kernel, nvb_u64 program, nvb_u64 n, nvb_u32 to_program);   /* (nvidia_files.c) */
+static SYSV void *nvc_program_file(nvb_u32 fd);
 static const NvColibri nv_colibri = {
     NVMOD_VERSION, nvc_log, bridge_pages_alloc, bridge_pages_free, bridge_pci_read, bridge_pci_write,
     bridge_map, bridge_time_ns, nvc_delay_us, bridge_file, nvc_ram_bytes, nvc_map_ram, bridge_random, nvc_wall_ns,
-    nvc_msi_on, nvc_msi_check, nvc_close_screen,
+    nvc_msi_on, nvc_msi_check, nvc_close_screen, nvc_program_copy, nvc_program_file,
 };
 
 /* --- The worker --------------------------------------------------------------- */
@@ -250,6 +252,10 @@ static void nv_find_card(void) {
 
 /* The stages build on each other: 1 recognise the card, 2 start its control
    processor, 3a list the screens on it (only reads), 3b show the picture through it */
+static void nvf_devices(void);
+static int nvf_pending(void);
+static void nvf_work(void);
+
 static void nv_do(int job) {
     const char *err;
     if (!nv_mod && (err = nv_load()) != 0) { nv_say("Nvidia driver: %s.", err); return; }
@@ -269,6 +275,7 @@ static void nv_do(int job) {
         nv_say("PCI command %04x -> %04x (memory + may read main memory)", before, after);
         if (nv_call(nv_call_start) != 0) return;
         vault_release();                                    /* the card's memory is the driver's now */
+        nvf_devices();                                      /* programs may talk to it now (nvidia_files.c) */
     }
     if (job == C_GPU_NVIDIA_SCREENS) nv_call(nv_call_screens);      /* (without a card: only starts NVKMS, as a test) */
     if (job == C_GPU_NVIDIA_SHOW && nv_has_gpu) {
@@ -287,8 +294,9 @@ static void nv_do(int job) {
 static void nv_work(void) {
     for (;;) {
         u64 f = irq_save();
-        while (!nv_job && !nv_give_back) worker_sleep(0);
+        while (!nv_job && !nv_give_back && !nvf_pending()) worker_sleep(0);
         irq_restore(f);
+        if (nvf_pending()) { nvf_work(); if (!nv_job && !nv_give_back) continue; }   /* a program's request first */
         if (nv_give_back) {                                 /* the screen back to the firmware's picture */
             nv_give_back = 0;
             if (nv_mod && nv_state != C_GPU_OFF) nv_call(nv_call_hide);

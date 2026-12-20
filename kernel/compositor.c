@@ -689,7 +689,12 @@ static void note_rect(int i, int *x, int *y, int *h) {
     *h = note_h(&notes[i]);
 }
 
+static int window_at(int x, int y);
 static int note_at(int px, int py) {
+    {                                                   /* a menu of the bar (or an overlay) lies over it there */
+        int top = window_at(px, py);
+        if (top >= 0 && layer(&windows[top]) >= 2) return -1;
+    }
     int i, x, y, h;
     for (i = 0; i < NOTE_MAX; i++) {
         if (!notes[i].used) continue;
@@ -2110,6 +2115,7 @@ static void compose(void) {
     if (!has_background()) gfx_blit(0, 0, screen_w, screen_h, wallpaper, screen_w * gfx_scale, 0, 0);   /* emergency wallpaper */
     for (k = 0; k < 4; k++) {                                   /* desktop, apps, taskbar, overlays */
         if (k == 2) draw_fs_title();                            /* full screen: the title bar slid in */
+        if (k == 2) draw_notes();                               /* notifications: over the apps, under the bar's menus */
         for (i = 0; i < order_n; i++) {
             Window *w = &windows[order[i]];
             if ((!w->hidden || w->anim == ANIM_MINIMIZE) && !w->waiting && layer(w) == k) draw_window(order[i]);
@@ -2118,7 +2124,6 @@ static void compose(void) {
             if (ghosts[i].used && layer(&ghosts[i]) == k) draw_animated(&ghosts[i], ghosts[i].was_active);
     }
     draw_dnd();                                                 /* something carried from one program to another */
-    draw_notes();
     draw_force_quit();
     draw_light();
     draw_trust();
@@ -2421,7 +2426,7 @@ static void mouse_down(void) {
     if (locked) { lock_click(); return; }
     if (force_quit_click()) return;
     if (fs_peek && ((id = window_at(mx, my)) < 0 || !(windows[id].flags & WINDOW_PANEL)) && !(fs_top == 256 && my < BAR_H + TITLE_H)) fs_peek = 0;
-    if ((id = note_at(mx, my)) >= 0) { note_remove(id); return; }   /* a click closes a notification */
+    if ((id = note_at(mx, my)) >= 0) { note_remove(id); return; }   /* a click closes a notification (not under a menu) */
     if (fs_title_click()) return;
     {
         int edges = 0, rid = window_edge_at(mx, my, &edges);

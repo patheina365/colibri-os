@@ -19,7 +19,7 @@
 #define COLIBRI_NV_BRIDGE_H
 
 #define SYSV __attribute__((sysv_abi))
-#define NVMOD_VERSION 9
+#define NVMOD_VERSION 10
 
 typedef unsigned char nvb_u8;
 typedef unsigned int nvb_u32;
@@ -51,6 +51,11 @@ typedef struct {
     nvb_u32 (SYSV *msi_check)(nvb_u32 vector);
     /* 1 = write nothing to the card's memory (the picture) until close_screen(0) */
     void (SYSV *close_screen)(nvb_u32 on);
+    /* Programs (/dev/nvidiactl, /dev/nvidia0): the program whose request is being done now --
+       copy from (to_program 0) or into (1) its memory; 0 = fine */
+    nvb_u32 (SYSV *program_copy)(void *kernel, nvb_u64 program, nvb_u64 n, nvb_u32 to_program);
+    /* its file number fd, if it is one of ours: the module's file (from file_open), else 0 */
+    void *(SYSV *program_file)(nvb_u32 fd);
 } NvColibri;
 
 /* One graphics card, as Colibri found it on the PCI bus */
@@ -86,6 +91,16 @@ typedef struct {
     int (SYSV *show)(nvb_u32 want_w, nvb_u32 want_h, nvb_u64 *addr, nvb_u32 *pitch, nvb_u32 *hz100);
     /* the screen back to the firmware's picture (after show); 0 = done */
     int (SYSV *hide)(void);
+    /* Programs talk to the card through files, like on Linux (Nvidia's Vulkan and OpenGL).
+       minor 255 = /dev/nvidiactl, 0 = /dev/nvidia0. open, ioctl and close run on the driver's worker;
+       page and poll are asked directly (they only read the module's lists). */
+    void *(SYSV *file_open)(nvb_u32 minor);                  /* 0 = cannot */
+    void (SYSV *file_close)(void *file);
+    int (SYSV *file_ioctl)(void *file, nvb_u32 cmd, void *arg, nvb_u32 size);   /* 0 or -errno; arg: a copy */
+    int (SYSV *file_page)(void *file, nvb_u64 offset, nvb_u64 *phys, nvb_u32 *cache);   /* mmap: 0 = there */
+    nvb_u32 (SYSV *file_poll)(void *file);                   /* 1 = an event waits */
+    /* /proc/driver/nvidia/...: name "version" or "params" -> its text; bytes */
+    nvb_u32 (SYSV *proc_text)(const char *name, char *out, nvb_u32 max);
 } NvModule;
 
 typedef const NvModule *(SYSV *NvModEntry)(const NvColibri *colibri);

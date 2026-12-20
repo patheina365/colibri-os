@@ -14,6 +14,15 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.3.6 — 20.12.2026
+
+- **Programme können mit der Nvidia-Karte reden (erster Schritt zu Vulkan/OpenGL):** Sobald der Treiber die
+  Karte gestartet hat, gibt es `/dev/nvidiactl`, `/dev/nvidia0` und `/proc/driver/nvidia/version` wie unter Linux.
+  Aufträge der Programme gehen über den Treiber-Helfer an Nvidias Kern, Speicher der Karte lässt sich einblenden,
+  Ereignisse kommen an. Nvidias eigene Vulkan/OpenGL-Teile sind nicht dabei (sie dürfen nicht weitergegeben
+  werden). Auf echter Hardware noch nicht getestet.
+- **Mitteilungen** liegen jetzt über den Programmen, aber unter den Menüs der Leiste.
+
 ## 0.9.3.5 — 20.12.2026
 
 - **Das Glas rechnen jetzt mehrere Kerne zusammen:** Die anderen Kerne helfen dem Bildschirm-Kern beim

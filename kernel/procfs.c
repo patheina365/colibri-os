@@ -193,7 +193,9 @@ static const struct ProcFile {
     {"stat", proc_stat_all, 0},
     {"filesystems", proc_filesystems, 0},
     {"mounts", proc_mounts, 0},
-    {"colibri/machine-id", proc_machine_id, 0},                  /* (/etc/machine-id leads here: linux.c) */
+    {"colibri/machine-id", proc_machine_id, 0},
+    {"driver/nvidia/version", proc_nvidia_version, 0},           /* (nvidia_files.c: once the card runs) */
+    {"driver/nvidia/params", proc_nvidia_params, 0},                  /* (/etc/machine-id leads here: linux.c) */
     {"/sys/devices/system/cpu/possible", proc_cpus, 0},           /* (whole paths: outside /proc) */
     {"/sys/devices/system/cpu/present", proc_cpus, 0},
     {"/sys/devices/system/cpu/online", proc_cpus, 0},

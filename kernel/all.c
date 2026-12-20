@@ -45,6 +45,7 @@
 #include "linux.c"
 #include "services.c"
 #include "chardev.c"
+#include "nvidia_files.c"
 #include "shared.c"
 #include "eventfd.c"
 #include "procfs.c"

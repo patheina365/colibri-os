@@ -919,7 +919,194 @@ static int SYSV hide(void) {
     return r;
 }
 
-static const NvModule module = { NVMOD_VERSION, probe, start, screens, test, show, hide };
+/* --- Programs: /dev/nvidiactl and /dev/nvidia0 ----------------------------------------------------
+   Nvidia's Vulkan and OpenGL (libGLX_nvidia, libnvidia-glcore) talk to the card the Linux way: they open
+   these files, send ioctls (almost all go to Nvidia's core: rm_ioctl, escape.c), map memory with mmap and
+   wait for events with poll. This is the part of Nvidia's Linux layer (kernel-open/nvidia/nv.c, nv-mmap.c)
+   that a file needs; Colibri's kernel (nvidia.c) hands the requests over, one at a time, on the worker. */
+#include <nv-ioctl.h>
+#include <nv-ioctl-numbers.h>
+#include <nv-ioctl-numa.h>
+
+typedef struct ColEvent { nv_event_t event; struct ColEvent *next; } ColEvent;
+typedef struct {
+    nv_file_private_t nvfp;             /* first: the core only knows this part */
+    nv_state_t *nv;                     /* the card, or the control device */
+    nv_alloc_mapping_list_node_t *mappings;   /* what an mmap of this file shows (set by RM_MAP_MEMORY) */
+    ColEvent *ev_head, *ev_tail;
+    volatile int dataless;              /* an event without data waits */
+} ColFile;
+#define COLFILE(p) ((ColFile *)(p))
+
+static void *SYSV file_open(nvb_u32 minor) {
+    ColFile *f;
+    if (minor != 255 && (minor != 0 || !irq_nv)) return 0;   /* the control device, or the card once it runs */
+    if (!(f = mem_get(sizeof(ColFile)))) return 0;
+    f->nv = minor == 255 ? nv_get_ctl_state() : irq_nv;
+    return f;
+}
+
+static void SYSV file_close(void *p) {
+    ColFile *f = p;
+    if (!f) return;
+    rm_cleanup_file_private(NULL, f->nv, &f->nvfp);
+    colibri_between();
+    while (f->ev_head) { ColEvent *e = f->ev_head; f->ev_head = e->next; mem_put(e); }
+    while (f->mappings) {
+        nv_alloc_mapping_list_node_t *n = f->mappings;
+        f->mappings = n->pNext;
+        if (n->context.memArea.pRanges) os_free_mem(n->context.memArea.pRanges);
+        os_free_mem(n);
+    }
+    mem_put(f);
+}
+
+static int SYSV file_ioctl(void *p, nvb_u32 cmd, void *arg, nvb_u32 size) {
+    ColFile *f = p;
+    int r = 0;
+    switch (cmd) {
+    case NV_ESC_WAIT_OPEN_COMPLETE:
+        if (size < sizeof(nv_ioctl_wait_open_complete_t)) return -22;
+        ((nv_ioctl_wait_open_complete_t *)arg)->rc = 0;
+        ((nv_ioctl_wait_open_complete_t *)arg)->adapterStatus = NV_OK;
+        return 0;
+    case NV_ESC_CARD_INFO: {                            /* the cards there are: ours */
+        nv_ioctl_card_info_t *ci = arg;
+        if (size < sizeof(*ci)) return -22;
+        memset(arg, 0, size);
+        if (!irq_nv) return 0;
+        ci->valid = NV_TRUE;
+        ci->pci_info = irq_nv->pci_info;
+        ci->gpu_id = irq_nv->gpu_id;
+        ci->interrupt_line = irq_nv->interrupt_line;
+        if (irq_nv->regs) { ci->reg_address = irq_nv->regs->cpu_address; ci->reg_size = irq_nv->regs->size; }
+        if (irq_nv->fb) { ci->fb_address = irq_nv->fb->cpu_address; ci->fb_size = irq_nv->fb->size; }
+        ci->minor_number = 0;
+        return 0;
+    }
+    case NV_ESC_ATTACH_GPUS_TO_FD:                      /* (one card, always there) */
+    case NV_ESC_SYS_PARAMS:
+        return 0;
+    case NV_ESC_CHECK_VERSION_STR:
+        r = rm_perform_version_check(NULL, arg, size) == NV_OK ? 0 : -22;
+        break;
+    case NV_ESC_NUMA_INFO: {
+        nv_ioctl_numa_info_t *api = arg;
+        if (size < sizeof(*api) || f->nv == nv_get_ctl_state()) return -22;
+        if (rm_get_gpu_numa_info(NULL, f->nv, api) != NV_OK) { r = -16; break; }
+        api->status = NV_IOCTL_NUMA_STATUS_DISABLED;
+        api->use_auto_online = NV_FALSE;
+        api->memblock_size = 0;
+        break;
+    }
+    default:
+        r = rm_ioctl(NULL, f->nv, &f->nvfp, cmd, arg, size) == NV_OK ? 0 : -22;
+    }
+    colibri_between();
+    return r;
+}
+
+/* mmap: the control device shows system memory the core allocated, a card file its memory (BAR) */
+static int SYSV file_page(void *p, nvb_u64 off, nvb_u64 *phys, nvb_u32 *cache) {
+    ColFile *f = p;
+    nv_alloc_mapping_context_t *c;
+    if (!f || !f->mappings || !f->mappings->context.valid) return -6;
+    c = &f->mappings->context;
+    *cache = c->caching == NV_MEMORY_CACHED ? 0 : c->caching == NV_MEMORY_WRITECOMBINED ? 1 : 2;
+    if (f->nv == nv_get_ctl_state()) {
+        ColAlloc *a = c->alloc;
+        if (!a || c->page_index + (off >> 12) >= a->pages) return -6;
+        *phys = a->base + (c->page_index << 12) + off;
+        *cache = a->cache == NV_MEMORY_CACHED ? 0 : a->cache == NV_MEMORY_WRITECOMBINED ? 1 : 2;
+        return 0;
+    }
+    for (NvU64 i = 0, at = 0; i < c->memArea.numRanges; i++) {
+        NvU64 size = c->memArea.pRanges[i].size;
+        if (off < at + size) { *phys = c->memArea.pRanges[i].start + (off - at); return 0; }
+        at += size;
+    }
+    return -6;
+}
+
+static nvb_u32 SYSV file_poll(void *p) {
+    ColFile *f = p;
+    if (f && f->dataless) { f->dataless = 0; return 1; }      /* (like nvidia_poll: a dataless one is seen once) */
+    return f && f->ev_head ? 1 : 0;
+}
+
+/* /proc/driver/nvidia/... */
+static nvb_u32 SYSV proc_text(const char *name, char *out, nvb_u32 max) {
+    if (name[0] == 'v')                               /* "version" */
+        return (nvb_u32)os_snprintf(out, max, "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  %s  Release Build  (colibri)\n"
+                                              "GCC version:  (Colibri OS)\n", NV_VERSION_STRING);
+    if (name[0] == 'p')                               /* "params" */
+        return (nvb_u32)os_snprintf(out, max, "ResmanDebugLevel: 4294967295\nModifyDeviceFiles: 0\nDeviceFileUID: 0\n"
+                                              "DeviceFileGID: 0\nDeviceFileMode: 438\nEnableGpuFirmware: 18\n");
+    return 0;
+}
+
+/* --- what the core asks the Linux layer about files (nv.c, nv-mmap.c, nv-usermap.c) --- */
+nv_file_private_t *NV_API_CALL nv_get_file_private(NvS32 fd, void **os_private) {
+    ColFile *f = C->program_file((nvb_u32)fd);
+    *os_private = f;
+    return f ? &f->nvfp : NULL;
+}
+void NV_API_CALL nv_put_file_private(void *os_private) { (void)os_private; }
+nv_alloc_mapping_list_node_t **NV_API_CALL nv_acquire_file_va(nv_file_private_t *nvfp, NvBool write) {
+    (void)write;
+    return &COLFILE(nvfp)->mappings;                     /* (one request at a time: no lock needed) */
+}
+void NV_API_CALL nv_release_file_va(nv_file_private_t *nvfp, NvBool write) { (void)nvfp; (void)write; }
+void NV_API_CALL nv_acquire_mmap_lock(nv_state_t *nv) { (void)nv; }
+void NV_API_CALL nv_release_mmap_lock(nv_state_t *nv) { (void)nv; }
+NvBool NV_API_CALL nv_get_all_mappings_revoked_locked(nv_state_t *nv) { (void)nv; return NV_FALSE; }
+void NV_API_CALL nv_set_safe_to_mmap_locked(nv_state_t *nv, NvBool safe) { (void)nv; (void)safe; }
+NV_STATUS NV_API_CALL nv_revoke_gpu_mappings(nv_state_t *nv) { (void)nv; return NV_OK; }
+NvU32 NV_API_CALL nv_get_dev_minor(nv_state_t *nv) { return nv == nv_get_ctl_state() ? 255 : 0; }
+NV_STATUS NV_API_CALL nv_alloc_user_mapping(nv_state_t *nv, void *priv, NvU64 page_index, NvU32 page_offset,
+                                            NvU64 size, NvU32 protect, NvU64 *user_address, void **ppriv) {
+    ColAlloc *a = priv;
+    (void)nv; (void)size; (void)protect; (void)ppriv;
+    *user_address = a->base + (page_index << 12) + page_offset;   /* (physical = virtual, contiguous) */
+    return NV_OK;
+}
+void NV_API_CALL nv_free_user_mapping(nv_state_t *nv, void *priv, NvU64 address, void *ppriv) { (void)nv; (void)priv; (void)address; (void)ppriv; }
+NV_STATUS NV_API_CALL os_memcpy_from_user(void *to, const void *from, NvU32 n) {
+    return C->program_copy(to, (nvb_u64)(NvUPtr)from, n, 0) == 0 ? NV_OK : NV_ERR_INVALID_POINTER;
+}
+NV_STATUS NV_API_CALL os_memcpy_to_user(void *to, const void *from, NvU32 n) {
+    return C->program_copy((void *)from, (nvb_u64)(NvUPtr)to, n, 1) == 0 ? NV_OK : NV_ERR_INVALID_POINTER;
+}
+
+void NV_API_CALL nv_post_event(nv_event_t *event, NvHandle handle, NvU32 index, NvU32 info32, NvU16 info16, NvBool data_valid) {
+    ColFile *f = COLFILE(event->nvfp);
+    if (data_valid) {
+        ColEvent *e = mem_get(sizeof(ColEvent));
+        if (!e) return;
+        e->event = *event;
+        e->event.hObject = handle;
+        e->event.index = index;
+        e->event.info32 = info32;
+        e->event.info16 = info16;
+        if (f->ev_tail) f->ev_tail->next = e;
+        else f->ev_head = e;
+        f->ev_tail = e;
+    } else f->dataless = 1;
+}
+int NV_API_CALL nv_get_event(nv_file_private_t *nvfp, nv_event_t *event, NvU32 *pending) {
+    ColFile *f = COLFILE(nvfp);
+    ColEvent *e = f->ev_head;
+    if (!e) return NV_ERR_GENERIC;
+    *event = e->event;
+    f->ev_head = e->next;
+    if (f->ev_tail == e) f->ev_tail = NULL;
+    *pending = f->ev_head != NULL;
+    mem_put(e);
+    return NV_OK;
+}
+
+static const NvModule module = { NVMOD_VERSION, probe, start, screens, test, show, hide,
+                                  file_open, file_close, file_ioctl, file_page, file_poll, proc_text };
 
 const NvModule *SYSV nvmod_entry(const NvColibri *colibri) {
     C = colibri;
