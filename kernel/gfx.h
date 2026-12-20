@@ -18,7 +18,14 @@ void gfx_init(int width, int height, int pitch, u64 fb, int bgr);
 void gfx_screen_move(u64 fb, int pitch, int bgr);        /* same size, new place (pitch in pixels); bgr 1: 0x00RRGGBB as it is (memory B,G,R,X), 0: red and blue swapped */
 void gfx_screen_lend(u64 fb, int pitch, int bgr, void (*give_back)(void));   /* a driver shows it, and how it gives it back */
 void gfx_screen_returned(void);                          /* (the driver) it is given back */
-int gfx_screen_home(int wait_ms);                        /* back to the firmware's picture (emergency console); 1 = given back */
+int gfx_screen_home(int wait_ms);
+/* The screen's helpers (helpers.c): big drawing work shared with other cores */
+typedef void (*GfxPart)(int from, int to, void *arg, int who);   /* who: 0 the screen's core, 1.. a helper */
+void gfx_helpers_start(void);
+void gfx_parallel(GfxPart fn, int items, void *arg);
+int gfx_helpers(void);
+int gfx_helpers_wake(void);
+void gfx_helpers_use(int on);                            /* 0: the screen's core alone */                              /* -> how many are awake now */                        /* back to the firmware's picture (emergency console); 1 = given back */
 int gfx_phys_w(void), gfx_phys_h(void);                  /* the picture in real pixels */
 void gfx_fill(int x, int y, int w, int h, Color c);
 void gfx_round_rect(int x, int y, int w, int h, int r, Color c);

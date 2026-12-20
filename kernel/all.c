@@ -53,6 +53,7 @@
 #include "alsa.c"
 #include "hda.c"
 #include "smp.c"
+#include "helpers.c"
 #include "compositor.c"
 #include "forcequit.c"
 #include "capture.c"

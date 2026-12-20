@@ -189,3 +189,10 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   once when scaling up. In the emulator at 2560 x 1600: 260 ms -> 100 ms for a whole screen of glass.
 - **Nvidia: the picture in the card's memory is written fast** (write-combining like the firmware's screen instead
   of uncached).
+
+## 0.9.3.5
+
+- **Glass is shared between cores:** the other cores help the screen's core shrink and scale up (each takes the
+  next piece). They sleep while nothing moves and stay awake for 0.3 s after the last picture. At start Colibri
+  measures with and without helpers and keeps the faster way. In the emulator with 4 cores: 104 -> 36 ms for a
+  whole screen of glass at 2560 x 1600.

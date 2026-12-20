@@ -85,5 +85,6 @@ void kernel_main(BootInfo *info) {
     run_autostart();
     klog("Ready.");
     smp_start();                       /* wake the other cores (smp.c) */
+    gfx_helpers_start();               /* the screen's helpers on them (helpers.c) */
     compositor_loop();
 }

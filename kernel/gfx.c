@@ -270,7 +270,8 @@ static int round_rect_coverage(int lx, int ly, int w, int h, int r) {
       look, a quarter of the work -- fast, and it blurs already)
    2. blur it strongly, make the colours a bit stronger ("vibrancy"), lay the tint on (on the small
       picture: the tint is the same everywhere, so it comes out the same as on the big one)
-   3. scale it back up smoothly: each row of the small picture mixed once, then only sideways */
+   3. scale it back up smoothly: each row of the small picture mixed once, then only sideways
+   Steps 1 and 3 touch every pixel: the screen's helpers share them (helpers.c). */
 #define GLASS_SCALE 4
 static u32 *gfx_glass_small, *gfx_glass_row;
 
@@ -289,64 +290,57 @@ static u32 gfx_lerp(u32 a, u32 b, int f) {           /* f 0..256 */
     return (rb & 0xFF00FF) | (g & 0xFF00);
 }
 
-static void pgfx_glass(int x, int y, int w, int h, int r, Color tint, int blur) {
-    int rx = x, ry = y, rw = w, rh = h, ex, ey, ew, eh, sw, sh, i, j, margin = blur + blur / 2;
-    int gs = GLASS_SCALE * gfx_scale, lg = gs == 8 ? 3 : gs == 16 ? 4 : 2;   /* the small grid: 4 or 8 pixels */
-    u32 ta = tint >> 24, tc = tint & 0xFFFFFF;
-    if (r * 2 > w) r = w / 2;
-    if (r * 2 > h) r = h / 2;
-    if (!gfx_clip_rect(&rx, &ry, &rw, &rh)) return;
-    /* Area plus a margin for the blur, aligned to the small grid */
-    ex = (rx - margin) & ~(gs - 1); ey = (ry - margin) & ~(gs - 1);
-    if (ex < 0) ex = 0;
-    if (ey < 0) ey = 0;
-    ew = rx + rw + margin - ex; eh = ry + rh + margin - ey;
-    if (ex + ew > phys_w) ew = phys_w - ex;
-    if (ey + eh > phys_h) eh = phys_h - ey;
-    sw = (ew + gs - 1) >> lg;
-    sh = (eh + gs - 1) >> lg;
-    if (!gfx_glass_small) gfx_glass_small = kmalloc((u64)(phys_w / GLASS_SCALE + 2) * (phys_h / GLASS_SCALE + 2) * 4);
-    if (!gfx_glass_row) gfx_glass_row = kmalloc((u64)(phys_w / GLASS_SCALE + 2) * 4);
-    if (!gfx_glass_small || !gfx_glass_row) return;     /* memory full: plain instead of glass */
-    /* 1. shrink: the average of each block */
-    for (j = 0; j < sh; j++) {
+/* What one glass needs while its parts are worked out (by the screen's core and its helpers: helpers.c) */
+typedef struct { int x, y, w, h, r, rx, ry, rw, rh, ex, ey, ew, eh, sw, sh, gs, lg; } GlassJob;
+#define GLASS_ROWS 8                                /* row scratch: the screen's core and up to 7 helpers */
+
+/* 1. shrink: the average of each block (rows of the small picture). (Everything in locals: the compiler may not
+   keep fields and globals in registers across the stores, and this runs for every pixel.) */
+static void glass_shrink(int from, int to, void *arg, int who) {
+    const GlassJob *g = arg;
+    const int ex = g->ex, ey = g->ey, ew = g->ew, eh = g->eh, sw = g->sw, gs = g->gs, lg = g->lg, pw = phys_w;
+    const u32 *back = gfx_back;
+    u32 *small = gfx_glass_small;
+    (void)who;
+    for (int j = from; j < to; j++) {
         int y0 = ey + (j << lg), y1 = y0 + gs < ey + eh ? y0 + gs : ey + eh;
-        for (i = 0; i < sw; i++) {
+        for (int i = 0; i < sw; i++) {
             int x0 = ex + (i << lg), x1 = x0 + gs < ex + ew ? x0 + gs : ex + ew;
             u32 sr = 0, sg = 0, sb = 0, n = (u32)((x1 - x0) * (y1 - y0));
             for (int py = y0; py < y1; py++) {
-                const u32 *row = gfx_back + (u64)py * phys_w;
+                const u32 *row = back + (u64)py * pw;
                 for (int px = x0; px < x1; px++) {
                     u32 p = row[px];
                     sr += (p >> 16) & 255; sg += (p >> 8) & 255; sb += p & 255;
                 }
             }
-            gfx_glass_small[j * sw + i] = n ? ((sr / n) << 16) | ((sg / n) << 8) | (sb / n) : 0;
+            small[j * sw + i] = n ? ((sr / n) << 16) | ((sg / n) << 8) | (sb / n) : 0;
         }
     }
-    /* 2. blur three times (looks like a real soft blur), strengthen colours, tint */
-    if (blur > 0) {
-        int k = blur / (2 * gs) > 0 ? blur / (2 * gs) : 1;
-        for (i = 0; i < 3; i++) {
-            box_blur_rows(gfx_glass_small, sw, sh, k);
-            box_blur_cols(gfx_glass_small, sw, sh, k);
-        }
-    }
-    for (i = 0; i < sw * sh; i++) gfx_glass_small[i] = gfx_blend(gfx_saturate(gfx_glass_small[i], 400), tc, ta) & 0xFFFFFF;
-    /* 3. scale up smoothly (bilinear): this row of the small picture once, then sideways; round corners
-       only in the rows near the top and bottom (elsewhere every pixel is fully glass) */
-    for (j = 0; j < rh; j++) {
-        u32 *row = gfx_back + (u64)(ry + j) * phys_w;
+}
+
+/* 3. scale up smoothly (bilinear): this row of the small picture once, then sideways; round corners only in
+   the rows near the top and bottom (elsewhere every pixel is fully glass) */
+static void glass_grow(int from, int to, void *arg, int who) {
+    const GlassJob *g = arg;
+    const int x = g->x, y = g->y, w = g->w, h = g->h, r = g->r, rx = g->rx, ry = g->ry, rw = g->rw;
+    const int ex = g->ex, ey = g->ey, sw = g->sw, sh = g->sh, lg = g->lg, pw = phys_w;
+    u32 *back = gfx_back;
+    const u32 *small = gfx_glass_small;
+    u32 *mixed = gfx_glass_row + (u64)who * (phys_w / GLASS_SCALE + 2);
+    for (int j = from; j < to; j++) {
+        u32 *row = back + (u64)(ry + j) * pw;
         const u32 *s0, *s1;
-        int fy = (((ry + j - ey) * 256 + 128) >> lg) - 128, y0, y1, wy, ly = ry + j - y, corner_row = ly < r || ly >= h - r;
+        int fy = (((ry + j - ey) * 256 + 128) >> lg) - 128, y0, y1, wy, ly = ry + j - y;
+        int corner_row = ly < r || ly >= h - r;
         if (fy < 0) fy = 0;
         y0 = fy >> 8; wy = fy & 255;
         if (y0 >= sh) y0 = sh - 1;
         y1 = y0 + 1 < sh ? y0 + 1 : y0;
-        s0 = gfx_glass_small + y0 * sw;
-        s1 = gfx_glass_small + y1 * sw;
-        for (i = 0; i < sw; i++) gfx_glass_row[i] = gfx_lerp(s0[i], s1[i], wy);
-        for (i = rx; i < rx + rw; i++) {
+        s0 = small + y0 * sw;
+        s1 = small + y1 * sw;
+        for (int i = 0; i < sw; i++) mixed[i] = gfx_lerp(s0[i], s1[i], wy);
+        for (int i = rx; i < rx + rw; i++) {
             int fx = (((i - ex) * 256 + 128) >> lg) - 128, x0, x1, d = 256;
             u32 p;
             if (corner_row && (d = round_rect_coverage(i - x, ly, w, h, r)) == 0) continue;
@@ -354,11 +348,48 @@ static void pgfx_glass(int x, int y, int w, int h, int r, Color tint, int blur) 
             x0 = fx >> 8;
             if (x0 >= sw) x0 = sw - 1;
             x1 = x0 + 1 < sw ? x0 + 1 : x0;
-            p = gfx_lerp(gfx_glass_row[x0], gfx_glass_row[x1], fx & 255);
+            p = gfx_lerp(mixed[x0], mixed[x1], fx & 255);
             row[i] = d >= 256 ? p : gfx_blend(row[i], p, d);
         }
     }
-    gfx_mark_dirty(rx, ry, rw, rh);
+}
+
+static void pgfx_glass(int x, int y, int w, int h, int r, Color tint, int blur) {
+    GlassJob g;
+    int i, margin = blur + blur / 2;
+    u32 ta = tint >> 24, tc = tint & 0xFFFFFF;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    g.x = x; g.y = y; g.w = w; g.h = h; g.r = r;
+    g.rx = x; g.ry = y; g.rw = w; g.rh = h;
+    if (!gfx_clip_rect(&g.rx, &g.ry, &g.rw, &g.rh)) return;
+    g.gs = GLASS_SCALE * gfx_scale;                     /* the small grid: 4 or 8 pixels */
+    g.lg = g.gs == 8 ? 3 : g.gs == 16 ? 4 : 2;
+    /* Area plus a margin for the blur, aligned to the small grid */
+    g.ex = (g.rx - margin) & ~(g.gs - 1); g.ey = (g.ry - margin) & ~(g.gs - 1);
+    if (g.ex < 0) g.ex = 0;
+    if (g.ey < 0) g.ey = 0;
+    g.ew = g.rx + g.rw + margin - g.ex; g.eh = g.ry + g.rh + margin - g.ey;
+    if (g.ex + g.ew > phys_w) g.ew = phys_w - g.ex;
+    if (g.ey + g.eh > phys_h) g.eh = phys_h - g.ey;
+    g.sw = (g.ew + g.gs - 1) >> g.lg;
+    g.sh = (g.eh + g.gs - 1) >> g.lg;
+    if (!gfx_glass_small) gfx_glass_small = kmalloc((u64)(phys_w / GLASS_SCALE + 2) * (phys_h / GLASS_SCALE + 2) * 4);
+    if (!gfx_glass_row) gfx_glass_row = kmalloc((u64)(phys_w / GLASS_SCALE + 2) * GLASS_ROWS * 4);
+    if (!gfx_glass_small || !gfx_glass_row) return;     /* memory full: plain instead of glass */
+    gfx_parallel(glass_shrink, g.sh, &g);
+    /* 2. blur three times (looks like a real soft blur), strengthen colours, tint (all on the small picture:
+       the tint is the same everywhere, so it comes out the same as on the big one) */
+    if (blur > 0) {
+        int k = blur / (2 * g.gs) > 0 ? blur / (2 * g.gs) : 1;
+        for (i = 0; i < 3; i++) {
+            box_blur_rows(gfx_glass_small, g.sw, g.sh, k);
+            box_blur_cols(gfx_glass_small, g.sw, g.sh, k);
+        }
+    }
+    for (i = 0; i < g.sw * g.sh; i++) gfx_glass_small[i] = gfx_blend(gfx_saturate(gfx_glass_small[i], 400), tc, ta) & 0xFFFFFF;
+    gfx_parallel(glass_grow, g.rh, &g);
+    gfx_mark_dirty(g.rx, g.ry, g.rw, g.rh);
 }
 
 /* For fading: keep a copy of an area, later mix the new picture with it */

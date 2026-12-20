@@ -427,7 +427,7 @@ static void wallpaper_choose_at_start(void) {
 #define GLASS_SLOW_MS 45
 static int glass_speed_ms, glass_slow;
 
-static void glass_speed_test(void) {
+static int glass_measure(void) {
     int best = 1 << 30;
     gfx_clip(0, 0, 0, 0);
     for (int k = 0; k < 3; k++) {                       /* a quarter of the screen, the best of 3 */
@@ -437,11 +437,16 @@ static void glass_speed_test(void) {
         d = (int)(time_ms() - t) * 4;
         if (d < best) best = d;
     }
+    return best;
+}
+
+static void glass_decide(int best) {
     glass_speed_ms = best;
     glass_slow = best > GLASS_SLOW_MS;
     klog("Glass: a whole screen of glass takes about %d ms here -- %s", best,
          !glass_slow ? "fast enough" : prefs_get_int("system.glass_anyway", 0) ? "too slow, but on anyway (sudo glass on)" : "too slow, glass look off");
 }
+static void glass_speed_test(void) { glass_decide(glass_measure()); }
 static int glass_locked(void) { return glass_slow && !prefs_get_int("system.glass_anyway", 0); }
 static int glass_now(void) { return glass_wanted && !glass_locked() && !power_now() && !game_pid; }   /* what is really drawn */
 
@@ -2852,6 +2857,27 @@ static void compose_timed(void) {
     }
 }
 
+/* Once the other cores take part (helpers.c): measure again, with the helpers awake (they wake while the screen
+   pauses, so: wake them, then measure at a later round). The glass may be fast enough now. */
+static void glass_retest(void) {
+    static int stage;
+    if (stage == 2 || !gfx_helpers() || time_ms() < 4000) return;
+    if (gfx_helpers_wake() == 0) { stage = 1; return; }
+    if (stage != 1) return;
+    stage = 2;
+    {                                                   /* with the helpers and without: the faster way stays */
+        int shared = glass_measure(), alone;
+        gfx_helpers_use(0);
+        alone = glass_measure();
+        gfx_helpers_use(shared < alone);
+        klog("Screen: glass with %d helper cores %d ms, alone %d ms -- %s", gfx_helpers(), shared, alone,
+             shared < alone ? "shared from now on" : "the screen's core alone (sharing does not pay here)");
+        glass_decide(shared < alone ? shared : alone);
+    }
+    cfg_glass = glass_now();
+    redraw_all_wanted = 1;                              /* (the test drew over the screen) */
+}
+
 void compositor_loop(void) {
     for (;;) {
         int moved = 0, ax = mx, ay = my, frame_wait;
@@ -2863,6 +2889,7 @@ void compositor_loop(void) {
             gfx_clip(0, 0, 0, 0);
             mark_dirty(0, 0, screen_w, screen_h);
         }
+        glass_retest();
         if (input_f8_held_ms() >= 5000) {               /* F8 held: emergency console */
             rescue_console(0);
             mark_dirty(0, 0, screen_w, screen_h);

@@ -14,6 +14,13 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.3.5 — 20.12.2026
+
+- **Das Glas rechnen jetzt mehrere Kerne zusammen:** Die anderen Kerne helfen dem Bildschirm-Kern beim
+  Verkleinern und Vergrößern (jeder nimmt sich das nächste Stück). Sie schlafen, solange sich nichts bewegt,
+  und bleiben 0,3 s nach dem letzten Bild wach. Beim Start misst Colibri mit und ohne Helfer und nimmt den
+  schnelleren Weg. Im Test-PC mit 4 Kernen: 104 → 36 ms für einen ganzen Bildschirm Glas (2560 × 1600).
+
 ## 0.9.3.4 — 20.12.2026
 
 - **Glas deutlich schneller auf großen Bildschirmen:** Auf feinen Bildschirmen (ab 2560 × 1440) wird das
