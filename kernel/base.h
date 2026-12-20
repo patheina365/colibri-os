@@ -13,7 +13,7 @@ typedef int16_t i16;
 typedef int32_t i32;
 typedef int64_t i64;
 
-#define VERSION "0.9.1.4"  /* kept in step with the VERSION file by tools/release.py */
+#define VERSION "0.9.1.5"  /* kept in step with the VERSION file by tools/release.py */
 #define PAGE_SIZE 4096ull
 
 /* --- I/O ports (how old PC hardware is talked to) ----------------------- */

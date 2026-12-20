@@ -14,6 +14,12 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.1.5 — 20.12.2026
+
+- **Nvidia Stufe 3b:** Die Farbumrechnung der Bildebene stand auf lauter Nullen – jede Farbe wurde mal null
+  gerechnet, also schwarz. Jetzt steht sie auf „unverändert“, wie bei Nvidias eigenem Linux-Treiber. Die Teststreifen
+  bleiben zum Prüfen.
+
 ## 0.9.1.4 — 20.12.2026
 
 - **Nvidia Stufe 3b, Fehlersuche:** Das Bild bleibt noch schwarz. Jetzt erst der eigene Modus des Monitors (statt des

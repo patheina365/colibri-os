@@ -118,3 +118,7 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   the report.
 - **No stutter while saving to the stick:** the saving worker waits 20 us between looks at the USB chip instead of
   taking the kernel lock non-stop.
+
+## 0.9.1.5
+
+- **Nvidia stage 3b:** the layer's colour matrix is the identity (it was all zeros: every colour came out black).

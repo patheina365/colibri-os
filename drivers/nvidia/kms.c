@@ -522,6 +522,7 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
     hc->flags.displaysChanged = NV_TRUE;
     hc->flags.modeChanged = NV_TRUE;
     lc = &hc->layerRequestedConfig[NVKMS_KAPI_LAYER_PRIMARY_IDX];
+    lc->config.csc = NVKMS_IDENTITY_CSC_MATRIX;             /* colours as they are: all zeros made every colour black */
     lc->config.surface = show_surf;
     lc->config.compParams.compMode = NVKMS_COMPOSITION_BLENDING_MODE_OPAQUE;
     lc->config.compParams.surfaceAlpha = 0xFF;
@@ -535,6 +536,16 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
     lc->flags.srcWHChanged = NV_TRUE;
     lc->flags.dstXYChanged = NV_TRUE;
     lc->flags.dstWHChanged = NV_TRUE;
+    lc->flags.cscChanged = NV_TRUE;                         /* (like nvidia-drm: every part of the layer is new) */
+    lc->flags.inputTfChanged = NV_TRUE;
+    lc->flags.outputTfChanged = NV_TRUE;
+    lc->flags.inputColorSpaceChanged = NV_TRUE;
+    lc->flags.inputColorRangeChanged = NV_TRUE;
+    lc->flags.hdrMetadataChanged = NV_TRUE;
+    lc->flags.matrixOverridesChanged = NV_TRUE;
+    lc->flags.ilutChanged = NV_TRUE;
+    lc->flags.tmoChanged = NV_TRUE;
+    lc->flags.precompColorPassthroughChanged = NV_TRUE;
     ok = kapi.applyModeSetConfig(device, cfg, reply, NV_TRUE) ? 1 : 0;
     kms_say("  mode set: %s, flip result %d (0 = fine)", ok ? "yes" : "no", (int)reply->flipResult);
     colibri_free(cfg);
