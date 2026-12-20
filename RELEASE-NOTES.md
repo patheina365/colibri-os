@@ -162,3 +162,9 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   PowerBird 2.9, byte and UTF-8 helpers shared by kernel and programs, the viewer skeleton, driver helpers, button
   widths, sorting); dead boot code removed.
 - **Downloads over 48 MB** are possible for programs now (with progress).
+
+## 0.9.3.1
+
+- **Nvidia, picture through the card (stage 3b):** the output strength (olutFpNormScale) was 0. Every full mode
+  set sends it to the card, so every pixel became black (monitor on, picture black). It is full strength now, as in
+  nvidia-drm. Not yet tested on real hardware.

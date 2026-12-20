@@ -518,6 +518,10 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
     hc->modeSetConfig.numDisplays = 1;
     hc->modeSetConfig.displays[0] = disp;
     hc->modeSetConfig.mode = mode;
+    hc->modeSetConfig.olutFpNormScale = NVKMS_OLUT_FP_NORM_SCALE_DEFAULT;   /* the output at full strength: 0 (the
+                                                           zero of a fresh config) scaled every pixel to black. A full mode
+                                                           set always sends it on cards with an output LUT (RTX 20 on),
+                                                           as nvidia-drm's fresh state has it */
     hc->flags.activeChanged = NV_TRUE;
     hc->flags.displaysChanged = NV_TRUE;
     hc->flags.modeChanged = NV_TRUE;

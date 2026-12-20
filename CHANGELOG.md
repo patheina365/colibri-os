@@ -14,6 +14,12 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.3.1 — 20.12.2026
+
+- **Nvidia, Bild über die Karte (Stufe 3b):** Die Stärke des Bildausgangs stand auf 0. Bei jedem vollen
+  Bildwechsel schickt Nvidias Teil sie an die Karte, und jeder Bildpunkt wurde schwarz (Monitor an, Bild
+  schwarz). Jetzt steht sie auf „voll“, wie bei Nvidias eigenem Linux-Treiber. Auf echter Hardware noch nicht getestet.
+
 ## 0.9.3.0 — 20.12.2026
 
 - **Java 8, 17, 21 und 25 nebeneinander:** Programme fragen das System nach einer Java-Version („java 8“,
