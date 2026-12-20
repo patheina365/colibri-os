@@ -126,6 +126,8 @@ void pic_size(const Para *p, int *w, int *h);   /* shown size in points at the c
 void date_text(char *out, int max, int what);   /* 0 date, 1 time */           /* 0 letter, 1 report, 2 to-do list */
 int next_char(const Para *p, int b);
 int prev_char(const Para *p, int b);
+int word_left(const Para *p, int b);     /* the start of this or the last word */
+int word_right(const Para *p, int b);    /* the start of the next word */
 int is_space_at(const Para *p, int b);
 /* undo: call BEFORE a change. kind 1 = typing (joins with the one before) */
 void undo_push(int kind);

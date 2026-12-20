@@ -10,12 +10,7 @@
 #include "reader.h"
 #include "check.h"
 
-uint32_t c_crc32(const void *data, size_t len) {
-    const unsigned char *p = data;
-    uint32_t c = ~0u;
-    while (len--) { c ^= *p++; for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320 & -(c & 1)); }
-    return ~c;
-}
+#include "crc32.h"
 int c_save_file(const char *path, const void *d, size_t n) { (void)path; (void)d; (void)n; return -1; }
 
 static unsigned char *slurp(const char *path, size_t *n) {

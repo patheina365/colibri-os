@@ -85,6 +85,22 @@ int game_java_needed(const Instance *in) {
     return major;
 }
 
+/* The Java this game runs on: the one Mojang names for its version ("java 17"), asked of Colibri
+   (c_runtime_find; with ask, c_runtime_need: when it is missing, Colibri offers to download it).
+   -> its program in bin; 0 = not there (why says what is missing) */
+int game_java(const Instance *in, int ask, char *bin, int max, char *why, int why_max) {
+    char need[32], id[64];
+    int major = game_java_needed(in);
+    if (major > 0) snprintf(need, sizeof(need), "java %d", major); else snprintf(need, sizeof(need), "java");
+    if (!(ask ? c_runtime_need(need, id, sizeof(id)) : c_runtime_find(need, 0, id, sizeof(id)))) {
+        if (major > 0) snprintf(why, why_max, c_tr("Minecraft %s needs Java %d, which is not installed."), in->version, major);
+        else snprintf(why, why_max, "%s", c_tr("Java is not installed."));
+        return 0;
+    }
+    snprintf(bin, max, "/system/runtimes/%s/bin/java", id);
+    return 1;
+}
+
 /* --- Rules: "only on Linux", "not on macOS", "only with a demo account" ... ------------------------- */
 static int rules_allow(const CJson *rules) {
     int allow;

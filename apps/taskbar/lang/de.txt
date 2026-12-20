@@ -59,10 +59,6 @@ A Wi-Fi password has at least 8 characters.
 = Ein WLAN-Passwort hat mindestens 8 Zeichen.
 Joining ...
 = Verbindet …
-Could not join "%s". Wrong password?
-= Keine Verbindung mit „%s“. Falsches Passwort?
-Could not start joining "%s".
-= Konnte die Verbindung mit „%s“ nicht starten.
 "%s" uses WPA3 only: not possible yet.
 = „%s“ nutzt nur WPA3: Das geht noch nicht.
 Switching on ...

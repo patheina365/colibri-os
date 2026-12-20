@@ -15,6 +15,7 @@
 #include <strings.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #include "onyx.h"
 
 #define CUBE_FILE "/apps/onyx/data/cube.png"
@@ -160,23 +161,16 @@ static void instance_line(const Instance *in, char *out, int max) {
 /* --- Starting the game ------------------------------------------------------------------------------ */
 static void start_game(void);
 
+static char java_bin[200];                     /* the Java this game runs on (/system/runtimes/java-17/bin/java) */
+
 static void play(void) {
     Instance *in = current();
-    char err[300] = "", java[32];
-    int need;
+    char err[300] = "";
     if (!in || state != IDLE) return;
-    if (c_runtime_version("java", java, sizeof(java)) < 0) { fail(c_tr("Java is not installed: install the Java runtime package first.")); return; }
     if (!account_count) { page = P_ACCOUNTS; fail(c_tr("Choose who plays first: sign in, or add an offline name.")); return; }
     waiting = 1;
     say(c_tr("Getting Minecraft %s ready ..."), in->version);
-    need = game_java_needed(in);
-    if (need > JAVA_MAJOR) {
-        char t[300];
-        snprintf(t, sizeof(t), c_tr("Minecraft %s needs Java %d; Colibri has Java %d so far. Choose an older version for now."), in->version, need, JAVA_MAJOR);
-        waiting = 0;
-        fail(t);
-        return;
-    }
+    if (!game_java(in, 1, java_bin, sizeof(java_bin), err, sizeof(err))) { waiting = 0; fail(err); return; }   /* missing: offered */
     if (game_prepare(in, err, sizeof(err)) < 0) { waiting = 0; fail(err[0] ? err : c_tr("Minecraft could not be made ready")); return; }
     waiting = 0;
     state = DOWNLOADING;
@@ -200,7 +194,7 @@ static void start_game(void) {
     snprintf(at, sizeof(at), "@%s", args);                  /* everything else is in the file (Java reads it itself) */
     argv[0] = "java";
     argv[1] = at;
-    term_pid = c_term_start(term, JAVA_PATH, argv, 2);
+    term_pid = c_term_start(term, java_bin, argv, 2);
     if (term_pid < 0) { state = IDLE; fail(c_tr("Java could not be started")); return; }
     in->played = now_seconds();
     store_save_instance(in);
@@ -594,10 +588,29 @@ static void poll_code(void) {
 static char client_id[80];
 static int client_loaded, ask_delete;
 
+/* the Java versions installed side by side: "8, 17, 21" (each game takes the one Mojang names) */
+static void java_versions(char *out, int max) {
+    DIR *d = opendir("/system/runtimes");
+    struct dirent *e;
+    int have[8], n = 0;
+    while (d && n < 8 && (e = readdir(d))) {
+        char family[40], version[40];
+        if (e->d_name[0] == '.' || c_runtime_family(e->d_name, family, sizeof(family)) < 0 || strcmp(family, "java") ||
+            c_runtime_version(e->d_name, version, sizeof(version)) < 0) continue;
+        int v = atoi(version), at = n++;
+        while (at > 0 && have[at - 1] > v) { have[at] = have[at - 1]; at--; }
+        have[at] = v;
+    }
+    if (d) closedir(d);
+    out[0] = 0;
+    for (int i = 0; i < n; i++) { size_t l = strlen(out); snprintf(out + l, max - l, "%s%d", i ? ", " : "", have[i]); }
+    if (!n) snprintf(out, max, "%s", c_tr("not installed (Onyx asks for it when a game needs it)"));
+}
+
 static void draw_settings(int x, int y, int w) {
     Instance *in = current();
     int sy, fh = c_font_height(C_FONT_NORMAL);
-    char t[200], java[32];
+    char t[200], java[80];
     if (!client_loaded) { if (c_pref_text("client_id", client_id, sizeof(client_id)) != 0) client_id[0] = 0; client_loaded = 1; }
     if (in) {
         int mem = in->memory_mb / 256;
@@ -628,7 +641,7 @@ static void draw_settings(int x, int y, int w) {
                      C_FONT_NORMAL, c_theme.text_dim) + 24;
     sy = c_group(&win, x, y, w, "ONYX", 3);
     c_group_row(&win, x, sy, w, 0, "Everything lives in", ONYX_DIR);
-    if (c_runtime_version("java", java, sizeof(java)) < 0) snprintf(java, sizeof(java), "%s", c_tr("not installed"));
+    java_versions(java, sizeof(java));
     c_group_row(&win, x, sy + C_ROW_H, w, 1, "Java", java);
     c_group_row(&win, x, sy + 2 * C_ROW_H, w, 2, "Version", "1.0");
 }

@@ -15,6 +15,10 @@
      Summary       done -- open it right away
 
    It can also remove an installed program again (Uninstall).
+
+   "installer --need 'java 8'" (what c_runtime_need starts when a program needs a runtime that is missing):
+   it first says what is needed and asks whether to download it (/system/runtime-list.txt says which
+   package and from where), downloads it, and then goes on like with a package that was opened.
    The package format is described in build.py (make_package). */
 #include <colibri.h>
 #include <dirent.h>
@@ -58,6 +62,7 @@ static int runtime;                                 /* the package is a runtime 
 static char missing[160];                           /* runtimes it needs that are not there */
 static char clash[120];                             /* its Terminal commands (bin/x) that already are someone else's */
 static char needed_by[160];                         /* (a runtime) installed programs that need it */
+static char saved[200];                            /* the package it downloaded itself (--need) */
 
 static int safe_path(const char *p);
 /* The receipt: an app's version is a setting of the installer; a runtime's is
@@ -86,12 +91,6 @@ static void check_opens(void) {
     }
 }
 
-static int runtime_there(const char *id) {
-    char p[160];
-    struct stat st;
-    snprintf(p, sizeof(p), "/system/runtimes/%s", id);
-    return stat(p, &st) == 0;
-}
 
 static void add_name(char *list, int max, const char *name) {
     int n = strlen(list);
@@ -100,13 +99,17 @@ static void add_name(char *list, int max, const char *name) {
     snprintf(list + n, max - n, "%c%s", name[0] >= 'a' && name[0] <= 'z' ? name[0] - 32 : name[0], name + 1);
 }
 
-/* Does the needs list (one id per line) contain id? */
-static int needs_has(const char *text, long len, const char *id) {
-    int n = strlen(id);
+/* Does a line of the needs list ("java", "java 8", "java>=21") rest on the runtime id alone -- id gives it,
+   and no other installed runtime does? */
+static int needs_only(const char *text, long len, const char *id) {
     for (long i = 0; i < len; ) {
+        char need[64];
         long e = i;
+        int k = 0;
         while (e < len && text[e] != '\n' && text[e] != '\r') e++;
-        if (e - i == n && !memcmp(text + i, id, n)) return 1;
+        for (long j = i; j < e && k < 63; j++) need[k++] = text[j];
+        need[k] = 0;
+        if (k && c_runtime_fits(id, need) && !c_runtime_find(need, id, 0, 0)) return 1;
         i = e + 1;
     }
     return 0;
@@ -137,13 +140,16 @@ static void check_needs(void) {
         long len = files[i].size;
         if (strcmp(files[i].path, "needs.txt")) continue;
         for (long a = 0; a < len; ) {
-            char id[40];
+            char need[64], text[64];
             long e = a;
             int k = 0;
             while (e < len && t[e] != '\n' && t[e] != '\r') e++;
-            for (long j = a; j < e && k < 39; j++) if (t[j] != ' ') id[k++] = t[j];
-            id[k] = 0;
-            if (k && safe_path(id) && !strchr(id, '/') && !runtime_there(id)) add_name(missing, sizeof(missing), id);
+            for (long j = a; j < e && k < 63; j++) need[k++] = t[j];
+            need[k] = 0;
+            if (k && !c_runtime_find(need, 0, 0, 0)) {       /* "java 8" -> "Java 8" */
+                c_runtime_need_text(need, text, sizeof(text));
+                add_name(missing, sizeof(missing), text);
+            }
             a = e + 1;
         }
     }
@@ -165,7 +171,7 @@ static void check_needed_by(void) {
             if (!(f = fopen(p, "r"))) continue;
             n = fread(text, 1, sizeof(text), f);
             fclose(f);
-            if (n > 0 && needs_has(text, n, head->id)) add_name(needed_by, sizeof(needed_by), e->d_name);
+            if (n > 0 && needs_only(text, n, head->id)) add_name(needed_by, sizeof(needed_by), e->d_name);
         }
         closedir(d);
     }
@@ -255,7 +261,7 @@ static int load_package(const char *path) {
 }
 
 /* --- Steps ---------------------------------------------------------------------- */
-enum { S_INTRO, S_PASSWORD, S_WORK, S_DONE, S_PROBLEM };
+enum { S_INTRO, S_PASSWORD, S_WORK, S_DONE, S_PROBLEM, S_GET, S_LOADING };
 static int step, uninstalling, file_index, need_new_pw;
 static uint64_t unsigned_asked;         /* "install it anyway?" is open since then (0 = it is not) */
 static char pw[64], pw2[64], pw_msg[120], current[120];
@@ -312,6 +318,7 @@ static void work(void) {
             fclose(o);
         }
     }
+    if (saved[0]) unlink(saved);                           /* the download is in place now: no copy left behind */
     step = S_DONE;
 }
 
@@ -339,12 +346,6 @@ static void go_password(int remove) {
 }
 
 /* --- Drawing ----------------------------------------------------------------------- */
-/* a button as wide as its (translated) label needs, at least min */
-static int bw(const char *label, int min) {
-    int w = c_text_width(c_tr(label), C_FONT_NORMAL) + 32;
-    return w > min ? w : min;
-}
-
 static void draw_steps(void) {
     const char *names[] = {"Introduction", "Password", uninstalling ? "Remove" : "Install", "Summary"};
     int at = step == S_PROBLEM ? 3 : step == S_DONE ? 3 : step;
@@ -403,8 +404,8 @@ static void draw_intro(int x, int w) {
         c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, c_theme.accent);
     }
     const char *main_label = installed ? "Reinstall" : "Install";
-    int mw = bw(main_label, 120), cw = bw("Cancel", 100);
-    if (installed && !needed_by[0] && c_button(&win, &ui, x, H - 56, bw("Uninstall", 120), 34, "Uninstall", 0)) go_password(1);
+    int mw = c_button_width(main_label, 120), cw = c_button_width("Cancel", 100);
+    if (installed && !needed_by[0] && c_button(&win, &ui, x, H - 56, c_button_width("Uninstall", 120), 34, "Uninstall", 0)) go_password(1);
     if (c_button(&win, &ui, W - 24 - mw - 12 - cw, H - 56, cw, 34, "Cancel", 0)) exit(0);
     if (!missing[0] && !clash[0] && (c_button(&win, &ui, W - 24 - mw, H - 56, mw, 34, main_label, 1) || ui.key == K_ENTER)) {
         ui.key = 0;
@@ -428,7 +429,7 @@ static void draw_unsigned_question(void) {
                                       "Only install it if you trust where it came from."), head->name);
     c_text_wrap(&win, x + 24, y + 72, iw, line, C_FONT_NORMAL, c_theme.text_dim);
     {
-        int b1 = bw("Cancel", 110), b2 = bw("Install Anyway", 150), by = y + ch - 24 - 34;
+        int b1 = c_button_width("Cancel", 110), b2 = c_button_width("Install Anyway", 150), by = y + ch - 24 - 34;
         if (c_button(&win, &ui, x + cw - 24 - b2 - 12 - b1, by, b1, 34, "Cancel", 1) || ui.key == K_ESC) { unsigned_asked = 0; ui.key = 0; return; }
         if (c_button(&win, &ui, x + cw - 24 - b2, by, b2, 34, "Install Anyway", 0) && ready) { unsigned_asked = 0; go_password(0); }
     }
@@ -452,7 +453,7 @@ static void draw_password(int x, int w) {
     if (pw_msg[0]) c_text(&win, x, y, pw_msg, C_FONT_NORMAL, C_RGB(230, 70, 70));
     {
         const char *main_label = uninstalling ? "Remove" : "Install";
-        int mw = bw(main_label, 120), cw = bw("Back", 100);
+        int mw = c_button_width(main_label, 120), cw = c_button_width("Back", 100);
         if (c_button(&win, &ui, W - 24 - mw - 12 - cw, H - 56, cw, 34, "Back", 0)) { step = S_INTRO; pw[0] = pw2[0] = pw_msg[0] = 0; }
         if (c_button(&win, &ui, W - 24 - mw, H - 56, mw, 34, main_label, 1)) try_password();
     }
@@ -479,12 +480,12 @@ static void draw_done(int x, int w) {
     else if (runtime) snprintf(line, sizeof(line), c_tr("%s %s is ready. Programs that need it can use it now (it is not an app, so it is not in the app list)."), head->name, head->version);
     else snprintf(line, sizeof(line), c_tr("%s %s is ready. You find it in All Apps (the dots at the left of the dock); drag it to the dock to keep it there."), head->name, head->version);
     c_text_wrap(&win, x, 156, w, line, C_FONT_NORMAL, c_theme.text_dim);
-    if (!uninstalling && !runtime && c_button(&win, &ui, W - 24 - bw("Close", 100) - 12 - bw("Open now", 150), H - 56, bw("Open now", 150), 34, "Open now", 0)) {
+    if (!uninstalling && !runtime && c_button(&win, &ui, W - 24 - c_button_width("Close", 100) - 12 - c_button_width("Open now", 150), H - 56, c_button_width("Open now", 150), 34, "Open now", 0)) {
         char p[320];
         if (c_app_program(app_dir, p, sizeof(p))) c_spawn(p);
         exit(0);
     }
-    if (c_button(&win, &ui, W - 24 - bw("Close", 100), H - 56, bw("Close", 100), 34, "Close", 1) || ui.key == K_ENTER) exit(0);
+    if (c_button(&win, &ui, W - 24 - c_button_width("Close", 100), H - 56, c_button_width("Close", 100), 34, "Close", 1) || ui.key == K_ENTER) exit(0);
 }
 
 static void draw_problem(int x, int w) {
@@ -493,13 +494,122 @@ static void draw_problem(int x, int w) {
     c_circle(&win, x + 30, 78, 3, C_RGB(255, 255, 255));
     c_text(&win, x, 112, c_tr("That did not work"), C_FONT_LARGE, c_theme.text);
     c_text_wrap(&win, x, 156, w, problem, C_FONT_NORMAL, c_theme.text_dim);
-    if (c_button(&win, &ui, W - 24 - bw("Close", 100), H - 56, bw("Close", 100), 34, "Close", 1)) exit(0);
+    if (c_button(&win, &ui, W - 24 - c_button_width("Close", 100), H - 56, c_button_width("Close", 100), 34, "Close", 1)) exit(0);
+}
+
+/* --- A runtime a program needs: ask, then download it ("installer --need 'java 8'") ------------------ */
+static char need_text[64], offer_id[64], offer_version[40], url[400];
+static long long offer_bytes;
+static CFetch *dl;
+
+static void get_problem(const char *what) {
+    snprintf(problem, sizeof(problem), "%s", what);
+    step = S_PROBLEM;
+    head = 0;
+}
+
+static void start_need(const char *need) {
+    char source[300];
+    c_runtime_need_text(need, need_text, sizeof(need_text));
+    if (c_runtime_find(need, 0, offer_id, sizeof(offer_id))) {     /* (it came meanwhile) */
+        snprintf(problem, sizeof(problem), c_tr("%s is installed already."), need_text);
+        step = S_PROBLEM;
+        return;
+    }
+    if (!c_runtime_offer(need, offer_id, sizeof(offer_id), offer_version, sizeof(offer_version), &offer_bytes) ||
+        !c_runtime_source(source, sizeof(source))) {
+        snprintf(problem, sizeof(problem), c_tr("A program needs %s, but Colibri knows no package of it to download."), need_text);
+        step = S_PROBLEM;
+        return;
+    }
+    snprintf(url, sizeof(url), "%s/", source);
+    for (char *o = url + strlen(url), *i = offer_id; *i && o < url + sizeof(url) - 10; i++)   /* JAVA-8.COLIBRI */
+        *o++ = *i >= 'a' && *i <= 'z' ? *i - 32 : *i, *o = 0;
+    strncat(url, ".COLIBRI", sizeof(url) - strlen(url) - 1);
+    step = S_GET;
+}
+
+static void draw_get(int x, int w) {
+    char line[400], size[32], host[120] = "";
+    CUrl u;
+    int y = 34;
+    if (!c_url_parse(url, &u)) snprintf(host, sizeof(host), "%s", u.host);
+    c_size_text(size, sizeof(size), (unsigned long long)offer_bytes);
+    snprintf(line, sizeof(line), c_tr("%s is needed"), need_text);
+    c_text(&win, x, y, line, C_FONT_LARGE, c_theme.text);
+    y += 48;
+    snprintf(line, sizeof(line), c_tr("A program needs %s, which is not on this PC yet. Colibri can download it for you. "
+                                      "You see what it is before anything is installed."), need_text);
+    y += c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, c_theme.text_dim) + 18;
+    y = c_group(&win, x, y, w, 0, 3);
+    c_group_row(&win, x, y, w, 0, "Package", offer_id);
+    c_group_row(&win, x, y + C_ROW_H, w, 1, "Version", offer_version);
+    snprintf(line, sizeof(line), c_tr("%s from %s"), size, host);
+    c_group_row(&win, x, y + 2 * C_ROW_H, w, 2, "Download", line);
+    {
+        int mw = c_button_width("Download", 130), cw = c_button_width("Cancel", 100);
+        if (c_button(&win, &ui, W - 24 - mw - 12 - cw, H - 56, cw, 34, "Cancel", 0)) exit(0);
+        if (c_button(&win, &ui, W - 24 - mw, H - 56, mw, 34, "Download", 1) || ui.key == K_ENTER) {
+            ui.key = 0;
+            if (!(dl = c_fetch_start(url))) { get_problem(c_tr("Out of memory")); return; }
+            c_fetch_allow(dl, offer_bytes + (16 << 20));
+            step = S_LOADING;
+        }
+    }
+}
+
+/* the download is done: into the Downloads folder (it stays there if something fails), then opened */
+static void got_it(void) {
+    size_t n = 0;
+    char *body;
+    FILE *o;
+    if (!c_fetch_ok(dl) || c_fetch_status(dl) != 200) {
+        char t[300];
+        if (!c_fetch_ok(dl)) snprintf(t, sizeof(t), c_tr("The download did not work: %s"), c_fetch_error(dl));
+        else snprintf(t, sizeof(t), c_tr("The download did not work (the server answered %d)."), c_fetch_status(dl));
+        c_fetch_free(dl);
+        dl = 0;
+        get_problem(t);
+        return;
+    }
+    body = c_fetch_body(dl, &n);
+    snprintf(saved, sizeof(saved), "/documents/Downloads/%s.colibri", offer_id);
+    c_make_folders(saved);
+    o = fopen(saved, "w");
+    if (!o || fwrite(body, 1, n, o) != n) {
+        if (o) fclose(o);
+        c_fetch_free(dl);
+        dl = 0;
+        get_problem(c_tr("The download could not be saved (stick full?)."));
+        return;
+    }
+    fclose(o);
+    c_fetch_free(dl);                                       /* (the memory, before the package is read) */
+    dl = 0;
+    if (load_package(saved) < 0) { step = S_PROBLEM; head = 0; return; }
+    step = S_INTRO;
+}
+
+static void draw_loading(int x, int w) {
+    long long total = 0, got = dl ? c_fetch_progress(dl, &total) : 0;
+    char line[160], a[32], b[32];
+    if (total <= 0) total = offer_bytes;
+    c_text(&win, x, 34, c_tr("Downloading ..."), C_FONT_LARGE, c_theme.text);
+    c_size_text(a, sizeof(a), (unsigned long long)got);
+    c_size_text(b, sizeof(b), (unsigned long long)(total > 0 ? total : 0));
+    snprintf(line, sizeof(line), c_tr("%s: %s of %s"), offer_id, a, b);
+    c_text(&win, x, 90, line, C_FONT_NORMAL, c_theme.text_dim);
+    c_round_rect(&win, x, 124, w, 10, 5, c_theme.dark ? C_RGBA(255, 255, 255, 40) : C_RGBA(0, 0, 0, 30));
+    if (total > 0) c_round_rect(&win, x, 124, 10 + (int)((w - 10) * (got < total ? got : total) / total), 10, 5, c_theme.accent);
+    if (c_button(&win, &ui, W - 24 - c_button_width("Cancel", 100), H - 56, c_button_width("Cancel", 100), 34, "Cancel", 0)) exit(0);
 }
 
 static void draw(void) {
     int x = SIDE + 32, w = W - SIDE - 56;
     c_fill(&win, 0, 0, W, H, c_theme.background);
     if (step == S_PROBLEM && !head) { draw_problem(32, W - 64); return; }
+    if (step == S_GET) { draw_get(32, W - 64); return; }
+    if (step == S_LOADING) { draw_loading(32, W - 64); return; }
     draw_steps();
     if (step == S_INTRO && unsigned_asked) {            /* the question on top: the page below takes no click or key */
         int clicked = ui.clicked, key = ui.key;
@@ -519,20 +629,25 @@ static void draw(void) {
 int main(int argc, char **argv) {
     CEvent e;
     char title[80];
-    if (argc < 2) snprintf(problem, sizeof(problem), "%s", c_tr("Open a .colibri package to install it (double-click it in Files or on the desktop)."));
-    if (argc < 2 || load_package(argv[1]) < 0) { step = S_PROBLEM; head = 0; }   /* a broken package: only the problem */
+    if (argc >= 3 && !strcmp(argv[1], "--need")) start_need(argv[2]);         /* a program needs a runtime */
+    else {
+        if (argc < 2) snprintf(problem, sizeof(problem), "%s", c_tr("Open a .colibri package to install it (double-click it in Files or on the desktop)."));
+        if (argc < 2 || load_package(argv[1]) < 0) { step = S_PROBLEM; head = 0; }   /* a broken package: only the problem */
+    }
     if (head) snprintf(title, sizeof(title), c_tr("Install %s"), head->name);
+    else if (need_text[0]) snprintf(title, sizeof(title), c_tr("Install %s"), need_text);
 
     else snprintf(title, sizeof(title), "Installer");
     if (c_window_open(&win, W, H, title, WINDOW_TRANSPARENT) < 0) return 1;
     for (;;) {
-        int wait = step == S_WORK ? 0 : unsigned_asked ? 250 : -1;      /* (the question's button wakes after a second) */
+        int wait = step == S_WORK ? 0 : step == S_LOADING ? 50 : unsigned_asked ? 250 : -1;      /* (the question's button wakes after a second) */
         if (c_event(&e, wait)) {
             if (e.type == EV_CLOSE) return 0;
             c_ui_event(&ui, &e);
             if (e.type == EV_KEY && e.key == K_ESC && step != S_WORK && !unsigned_asked) return 0;
         }
         if (step == S_WORK) work();
+        if (step == S_LOADING && dl && c_fetch_pump(dl)) got_it();
         for (int was = -1; was != step; ) {           /* a button led to another page: show that one at once */
             was = step;
             draw();

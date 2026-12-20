@@ -811,3 +811,9 @@ waiting for the answer
 = Auf die Antwort warten
 The site uses an encryption Colibri does not support
 = Die Seite nutzt eine Verschlüsselung, die Colibri nicht kann
+%s %ld or newer
+= %s %ld oder neuer
+Could not start joining "%s".
+= Verbinden mit „%s“ ging nicht los.
+Could not join "%s". Wrong password?
+= Verbinden mit „%s“ hat nicht geklappt. Falsches Passwort?

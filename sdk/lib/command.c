@@ -13,24 +13,35 @@ int c_find_command(const char *name, char *path, int max) {
     DIR *d;
     struct dirent *e;
     int found = 0;
+    char best[40] = "";
     if (!name || !*name || strchr(name, '/')) return 0;
     snprintf(path, (size_t)max, "/system/bin/%s", name);
     if (is_program(path)) return 1;
-    d = opendir("/system/runtimes");
-    while (d && !found && (e = readdir(d))) {
-        char a[160], line[160], one[64], two[64];
+    d = opendir("/system/runtimes");                       /* several have it (java-8 ... java-25): the newest */
+    while (d && (e = readdir(d))) {
+        char a[160], line[160], one[64], two[64], here[300] = "", version[40];
         FILE *f;
         if (e->d_name[0] == '.') continue;
-        snprintf(path, (size_t)max, "/system/runtimes/%s/bin/%s", e->d_name, name);
-        if ((found = is_program(path))) break;
-        snprintf(a, sizeof(a), "/system/runtimes/%s/aliases.txt", e->d_name);
-        if (!(f = fopen(a, "r"))) continue;
-        while (!found && fgets(line, sizeof(line), f))
-            if (sscanf(line, "%63s %63s", one, two) == 2 && !strcmp(one, name) && !strchr(two, '/')) {
-                snprintf(path, (size_t)max, "/system/runtimes/%s/bin/%s", e->d_name, two);
-                found = is_program(path);
+        snprintf(here, sizeof(here), "/system/runtimes/%s/bin/%s", e->d_name, name);
+        if (!is_program(here)) {
+            here[0] = 0;
+            snprintf(a, sizeof(a), "/system/runtimes/%s/aliases.txt", e->d_name);
+            if ((f = fopen(a, "r"))) {
+                while (!here[0] && fgets(line, sizeof(line), f))
+                    if (sscanf(line, "%63s %63s", one, two) == 2 && !strcmp(one, name) && !strchr(two, '/')) {
+                        snprintf(here, sizeof(here), "/system/runtimes/%s/bin/%s", e->d_name, two);
+                        if (!is_program(here)) here[0] = 0;
+                    }
+                fclose(f);
             }
-        fclose(f);
+        }
+        if (!here[0]) continue;
+        if (c_runtime_version(e->d_name, version, sizeof(version)) < 0) version[0] = 0;
+        if (!found || c_version_compare(version, best) > 0) {
+            snprintf(path, (size_t)max, "%s", here);
+            snprintf(best, sizeof(best), "%s", version);
+            found = 1;
+        }
     }
     if (d) closedir(d);
     if (found) return 1;

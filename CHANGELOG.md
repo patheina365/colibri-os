@@ -14,6 +14,20 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.3.0 — 20.12.2026
+
+- **Java 8, 17, 21 und 25 nebeneinander:** Programme fragen das System nach einer Java-Version („java 8“,
+  „java>=21“). Fehlt sie, fragt Colibri, ob es sie herunterladen soll: Größe und Herkunft werden gezeigt,
+  das Paket ist signiert und wird geprüft, dann sudo-Passwort und Installation. Gilt für alle Runtimes,
+  nicht nur Java. Im Terminal: `runtimes find java 8`, `runtimes need java 25`; `java` ist immer die neueste.
+- **Onyx 1.1** nimmt für jede Minecraft-Version das Java, das Mojang dafür nennt, und fragt danach, wenn es fehlt.
+- **CountBird 2.5:** die Formel-Rechnung ist eine eigene Datei und wird auf dem Mac getestet (41 Prüfungen).
+  Gefundener Fehler: `DATE()` rechnete mit der Zeitzone und lag dadurch je nach Rechner einen Tag daneben.
+- **Aufgeräumt:** alle doppelten Stellen aus der Code-Bewertung sind jetzt einmal da (WLAN-Beitritt,
+  Rückgängig in PageBird 2.8 und PowerBird 2.9, Byte- und UTF-8-Helfer für Kern und Programme, Viewer-Gerüst,
+  Treiber-Helfer, Knopfbreite, Sortieren); toter Code beim Start entfernt.
+- **Downloads über 48 MB** sind für Programme jetzt möglich (mit Fortschrittsanzeige).
+
 ## 0.9.2.1 — 20.12.2026
 
 - **Verlorene Tasten und Klicks behoben:** Die „faire“ Kern-Sperre aus 0.9.1.1 ließ den Kern, der den Bildschirm

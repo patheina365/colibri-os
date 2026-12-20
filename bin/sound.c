@@ -19,8 +19,6 @@ static void status(void) {
     if (i.playing) out(COL_DIM, c_tr("%d program(s) playing"), i.playing);
 }
 
-static unsigned rd16(const unsigned char *p) { return p[0] | p[1] << 8; }
-static unsigned rd32(const unsigned char *p) { return rd16(p) | rd16(p + 2) << 16; }
 
 static int play(const char *path) {
     static unsigned char head[12], ch[8];
@@ -32,11 +30,11 @@ static int play(const char *path) {
     if (read(fd, head, 12) != 12 || memcmp(head, "RIFF", 4) || memcmp(head + 8, "WAVE", 4)) { fail("%s: %s", path, c_tr("not a WAV file")); close(fd); return 1; }
     for (;;) {                                          /* the chunks: "fmt " says how, "data" is the sound */
         if (read(fd, ch, 8) != 8) { fail("%s: %s", path, c_tr("no sound in the file")); close(fd); return 1; }
-        size = rd32(ch + 4);
+        size = c_le32(ch + 4);
         if (!memcmp(ch, "fmt ", 4) && size >= 16) {
             if (read(fd, fmt, 16) != 16) break;
-            if (rd16(fmt) != 1) { fail("%s: %s", path, c_tr("only plain PCM WAV files")); close(fd); return 1; }
-            chans = rd16(fmt + 2); rate = rd32(fmt + 4); bits = rd16(fmt + 14); got_fmt = 1;
+            if (c_le16(fmt) != 1) { fail("%s: %s", path, c_tr("only plain PCM WAV files")); close(fd); return 1; }
+            chans = c_le16(fmt + 2); rate = c_le32(fmt + 4); bits = c_le16(fmt + 14); got_fmt = 1;
             lseek(fd, (long)(size - 16 + (size & 1)), SEEK_CUR);
         } else if (!memcmp(ch, "data", 4)) break;
         else lseek(fd, (long)(size + (size & 1)), SEEK_CUR);

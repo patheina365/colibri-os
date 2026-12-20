@@ -287,3 +287,9 @@ BRIDGE void bridge_map(u64 phys, u64 size, u32 mode) {
     irq_restore(f);
 }
 BRIDGE u64 bridge_time_ns(void) { return module_time_ns(); }
+BRIDGE const void *bridge_file(const char *path, u64 *size) { return module_file(path, size); }   /* firmware, tables */
+BRIDGE u64 bridge_random(void) {
+    u64 f = irq_save(), v = random_u64();
+    irq_restore(f);
+    return v;
+}

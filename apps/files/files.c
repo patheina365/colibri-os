@@ -76,19 +76,13 @@ static const char *kind_of(const Entry *e) {
 }
 
 /* a button as wide as its word in the language now (c_button writes it bold), at least min */
-static int button_w(const char *label, int min) {
-    int w = c_text_width(c_tr(label), C_FONT_BOLD) + 28;
-    return w > min ? w : min;
-}
-
 /* --- Load an app's icon at ICON x ICON (shared code in the SDK) ----------- */
 static uint32_t *load_icon(const char *folder) { return c_load_app_icon(folder, ICON); }
 
 /* --- Read a folder ------------------------------------------------------- */
 static int compare(const void *a, const void *b) {
     const Entry *x = a, *y = b;
-    if (x->folder != y->folder) return y->folder - x->folder;
-    return strcasecmp(x->name, y->name);
+    return c_name_order(x->folder, x->name, y->folder, y->name);
 }
 
 static void read_folder(void) {
@@ -347,11 +341,11 @@ static void draw_toolbar(int lx) {
         go_to(back_list[back_n], 0);
     }
     if (c_button(&win, &ui, lx + 50, (TOOLBAR - C_BUTTON_H) / 2, 34, C_BUTTON_H, "↑", 0) && !dialog) go_up();
-    if (c_toolbar_button(&win, &ui, &right, button_w("Delete", 80), "Delete", 0) && !dialog) {
+    if (c_toolbar_button(&win, &ui, &right, c_button_width("Delete", 80), "Delete", 0) && !dialog) {
         if (selected >= 0) dialog = 3; else show_message("Select something first");
     }
-    if (c_toolbar_button(&win, &ui, &right, button_w("+ Text", 88), "+ Text", 0) && !dialog) { dialog = 2; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("Note.txt")); ui.focus = 1; ui.clicked = 0; }   /* (that click is not "outside the field") */
-    if (c_toolbar_button(&win, &ui, &right, button_w("+ Folder", 96), "+ Folder", 0) && !dialog) { dialog = 1; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("New Folder")); ui.focus = 1; ui.clicked = 0; }
+    if (c_toolbar_button(&win, &ui, &right, c_button_width("+ Text", 88), "+ Text", 0) && !dialog) { dialog = 2; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("Note.txt")); ui.focus = 1; ui.clicked = 0; }   /* (that click is not "outside the field") */
+    if (c_toolbar_button(&win, &ui, &right, c_button_width("+ Folder", 96), "+ Folder", 0) && !dialog) { dialog = 1; snprintf(dialog_text, sizeof(dialog_text), "%s", c_tr("New Folder")); ui.focus = 1; ui.clicked = 0; }
     {
         const char *name = strrchr(cwd, '/');
         name = !strcmp(cwd, "/") ? c_tr("Whole PC") : name ? name + 1 : cwd;

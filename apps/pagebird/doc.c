@@ -150,81 +150,45 @@ int style_at(Pos q) {
 
 int cur_style(void) { return typing_style >= 0 ? typing_style : style_at(cur); }
 
-/* --- Undo: a copy of the whole document before each change ---------------------- */
+/* --- Undo: a copy of the whole document before each change (the SDK's CUndo keeps them) --- */
 typedef struct { Para *p; int n; Pos cur, anc; } Snap;
-#define UNDO_MAX 64
-static Snap undos[UNDO_MAX], redos[UNDO_MAX];
-static int nundo, nredo, last_kind, joins;
 
-static Snap snap_take(void) {
-    Snap s;
-    s.n = npara;
-    s.p = malloc(npara * sizeof(Para));
-    for (int i = 0; i < npara; i++) para_clone(&s.p[i], &paras[i]);
-    s.cur = cur; s.anc = anc;
+static void *snap_take(void) {
+    Snap *s = malloc(sizeof(Snap));
+    if (!s) return 0;
+    s->n = npara;
+    s->p = malloc((npara ? npara : 1) * sizeof(Para));
+    for (int i = 0; i < npara; i++) para_clone(&s->p[i], &paras[i]);
+    s->cur = cur; s->anc = anc;
     return s;
 }
 
-static void snap_free(Snap *s) {
+static void snap_free(void *copy) {
+    Snap *s = copy;
     for (int i = 0; i < s->n; i++) para_free(&s->p[i]);
     free(s->p);
-    s->p = 0; s->n = 0;
+    free(s);
 }
 
-static void snap_restore(Snap *s) {
+static void snap_restore(void *copy) {
+    Snap *s = copy;
     clear_all();
     free(paras);
     paras = s->p; npara = para_cap = s->n;
     cur = s->cur; anc = s->anc;
-    s->p = 0; s->n = 0;
+    free(s);
     typing_style = -1;
 }
 
-static void stack_push(Snap *stack, int *n, Snap s) {
-    if (*n == UNDO_MAX) {
-        snap_free(&stack[0]);
-        memmove(stack, stack + 1, (UNDO_MAX - 1) * sizeof(Snap));
-        (*n)--;
-    }
-    stack[(*n)++] = s;
-}
+static CUndo history = {snap_take, snap_restore, snap_free};
 
-void undo_push(int kind) {
-    modified = 1;
-    if (kind && kind == last_kind && joins < 40) { joins++; return; }
-    while (nredo) snap_free(&redos[--nredo]);
-    stack_push(undos, &nundo, snap_take());
-    last_kind = kind;
-    joins = 0;
-}
-
-void undo_break(void) { last_kind = 0; }
-int can_undo(void) { return nundo > 0; }
-int can_redo(void) { return nredo > 0; }
-
-int undo(void) {
-    if (!nundo) return 0;
-    stack_push(redos, &nredo, snap_take());
-    snap_restore(&undos[--nundo]);
-    last_kind = 0;
-    modified = 1;
-    return 1;
-}
-
-int redo(void) {
-    if (!nredo) return 0;
-    stack_push(undos, &nundo, snap_take());
-    snap_restore(&redos[--nredo]);
-    last_kind = 0;
-    modified = 1;
-    return 1;
-}
-
-static void undo_reset(void) {
-    while (nundo) snap_free(&undos[--nundo]);
-    while (nredo) snap_free(&redos[--nredo]);
-    last_kind = 0;
-}
+void undo_push(int kind) { modified = 1; c_undo_push(&history, kind); }
+void undo_break(void) { c_undo_break(&history); }
+int can_undo(void) { return history.nundo > 0; }
+int can_redo(void) { return history.nredo > 0; }
+int undo(void) { if (!c_undo(&history)) return 0; modified = 1; return 1; }
+int redo(void) { if (!c_redo(&history)) return 0; modified = 1; return 1; }
+static void undo_reset(void) { c_undo_reset(&history); }
 
 /* --- Editing ----------------------------------------------------------------------- */
 static void delete_range(Pos a, Pos b) {
@@ -323,12 +287,13 @@ void enter_key(void) {
     split_here();
 }
 
-static int word_left(const Para *p, int b) {
+/* the start of this or the last word, the start of the next one (Ctrl + arrows) */
+int word_left(const Para *p, int b) {
     while (b > 0 && p->t[b - 1] == ' ') b--;
     while (b > 0 && p->t[b - 1] != ' ') b = prev_char(p, b);
     return b;
 }
-static int word_right(const Para *p, int b) {
+int word_right(const Para *p, int b) {
     while (b < p->n && p->t[b] != ' ') b = next_char(p, b);
     while (b < p->n && p->t[b] == ' ') b++;
     return b;

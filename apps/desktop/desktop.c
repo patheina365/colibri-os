@@ -87,8 +87,7 @@ static void wallpaper_load(void) {
    first free place, top to bottom, then the next column. */
 static int compare(const void *a, const void *b) {
     const Item *x = a, *y = b;
-    if (x->is_dir != y->is_dir) return y->is_dir - x->is_dir;
-    return strcasecmp(x->name, y->name);
+    return c_name_order(x->is_dir, x->name, y->is_dir, y->name);
 }
 
 /* a fingerprint of the folder's names: only when it changes is there

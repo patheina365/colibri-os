@@ -51,7 +51,6 @@ enum {
 #define SSH_OUT_MAX   (256 * 1024)                   /* server: what may wait to be sent */
 
 static void ssh_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
-static uint32_t ssh_get32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 /* --- writing a message ------------------------------------------------------------- */
 typedef struct { uint8_t b[SSH_MAX]; int n, full; } SshOut;
@@ -84,7 +83,7 @@ static int si_u8(SshIn *i) { if (i->at + 1 > i->n) { i->bad = 1; return 0; } ret
 static uint32_t si_u32(SshIn *i) {
     uint32_t v;
     if (i->at + 4 > i->n) { i->bad = 1; return 0; }
-    v = ssh_get32(i->p + i->at);
+    v = c_be32(i->p + i->at);
     i->at += 4;
     return v;
 }
@@ -323,7 +322,7 @@ static int ssh_take(Ssh *s) {
         uint8_t nonce[8] = {0}, l[4], poly[32] = {0}, tag[16];
         for (int i = 0; i < 4; i++) nonce[4 + i] = (uint8_t)(s->seq_in >> (24 - 8 * i));
         crypto_chacha20_djb(l, s->in, 4, s->key_in + 32, nonce, 0);
-        len = ssh_get32(l);
+        len = c_be32(l);
         if (len < 8 || len > SSH_MAX) return ssh_fail(s, "a broken message (length)");
         need = 4 + (int)len + 16;
         if (s->in_n < need) return 0;
@@ -333,7 +332,7 @@ static int ssh_take(Ssh *s) {
         if (crypto_verify16(tag, s->in + 4 + len)) return ssh_fail(s, "a message was changed on the way (or broken)");
         crypto_chacha20_djb(s->in + 4, s->in + 4, len, s->key_in, nonce, 1);
     } else {
-        len = ssh_get32(s->in);
+        len = c_be32(s->in);
         if (len < 8 || len > SSH_MAX) return ssh_fail(s, "a broken message (length)");
         need = 4 + (int)len;
         if (s->in_n < need) return 0;

@@ -1,7 +1,7 @@
 {
   "name": "CountBird",
   "group": "Bird Office",
-  "version": "2.4",
+  "version": "2.5",
   "author": "Toobad Studios",
   "description": "Spreadsheets made simple: formulas with SUM, AVERAGE, IF and more, formats, sorting, undo and redo - saves as .count or .csv."
 }

@@ -52,7 +52,7 @@ ColibriOS/apps/
                     e.g. "Minecraft launcher for Colibri"; translated like other texts (lang/)
     icon.png      ← the icon, optional
     opens.txt     ← optional: file endings this program opens, e.g. "txt md"
-    needs.txt     ← optional: runtimes it needs, e.g. "java" (see chapter 9)
+    needs.txt     ← optional: runtimes it needs, e.g. "java>=17" (see chapter 9)
     data/         ← optional: pictures and files that go onto the stick too
     cli/          ← optional: Terminal commands of the app, cli/<command>.c each. They are built
                     with the app's other .c files (not myapp.c, the window's) and land in
@@ -894,20 +894,40 @@ click it there and install it.
 Some programs need something that is not a program itself, e.g. Java. Colibri
 calls that a **runtime**. A runtime:
 
-- goes to `/system/runtimes/<name>`, e.g. `/system/runtimes/java`, not to `/apps`
+- goes to `/system/runtimes/<name>`, e.g. `/system/runtimes/java-21`, not to `/apps`
+- can be there in several versions side by side: `java-8`, `java-17`, `java-21`, `java-25`
 - is not in the app list and not in the dock
 - is installed like a program, from a `.colibri` file; the Installer shows "Runtime"
 
-If your program needs a runtime, put a file `needs.txt` into the app folder
-(one runtime per line):
+A program says what it needs; it does not need to know folder names:
 
-```
-java
+| Need | Means |
+|---|---|
+| `java` | any Java |
+| `java 8` | Java 8 (the first number of its version is 8) |
+| `java>=21` | Java 21 or newer |
+
+Ask while your program runs -- when it is missing, Colibri asks the person whether
+to download it (the Installer fetches the signed package, checks it and asks for the
+sudo password), and your program waits until that is over:
+
+```c
+char id[64], java[200];
+if (c_runtime_need("java 17", id, sizeof(id))) {        /* 1 = it is there (now) */
+    snprintf(java, sizeof(java), "/system/runtimes/%s/bin/java", id);
+    ... start it
+}
 ```
 
-If the runtime is missing, the Installer says "Needs first: Java" and installs
-your program only when it is there. A runtime that a program still needs
-cannot be removed. Which version is installed: `c_runtime_version("java", out, max)`.
+`c_runtime_find` is the same without asking (the newest that fits). In the Terminal:
+`runtimes find "java 8"`, `runtimes need "java>=21"`. The command `java` itself is the
+newest Java installed.
+
+Or put the need into a file `needs.txt` in the app folder (one per line): then
+the Installer installs your program only when it is there ("Needs first: Java 17"),
+and a runtime that a program still needs cannot be removed (unless another one
+gives the same). Which runtimes Colibri can download is in `/system/runtime-list.txt`
+(made by `build.py`).
 
 Runtimes are described in `runtimes/<name>/runtime.json`. `python3 build.py`
 packs them into `output/Runtimes/`. Their files come from downloads in
@@ -917,7 +937,7 @@ skipped.
 | Runtime | What | Needs |
 |---|---|---|
 | `linux` | what every Linux program needs to start | – |
-| `java` | Java 21 (Temurin, unchanged) | `linux` |
+| `java-8`, `java-17`, `java-21`, `java-25` | Java (Temurin, unchanged) | `linux` |
 
 ---
 

@@ -224,7 +224,7 @@ static void b_help(void) {
     out(COL_TEXT, "  cores                 the processor's cores and who runs where");
     out(COL_TEXT, "  gamemode              is game mode (Win+G) on?  sudo gamemode off");
     out(COL_TEXT, "  sudo cores on|off     use several cores (from the next start)");
-    out(COL_TEXT, "  runtimes              installed runtimes (Java, Linux base ...)");
+    out(COL_TEXT, "  runtimes              installed runtimes (Java, Linux base ...); find/need \"java 8\"");
     out(COL_TEXT, "  update / sudo update  a newer Colibri on a USB stick? / install it");
     out(COL_TEXT, "  sudo reset-pc         erase everything and start like a new PC");
     out(COL_TEXT, "  accent colour         accent colour, e.g. accent red or accent #FF8800");

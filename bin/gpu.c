@@ -8,17 +8,6 @@
 static int argc_;
 static char **argv_;
 
-static void out_lines(char *text) {
-    char *line, *end;
-    for (line = text; *line; line = end + 1) {
-        end = strchr(line, '\n');
-        if (end) *end = 0;
-        out(strstr(line, "not ") || strstr(line, "No ") || strstr(line, "stopped") ? COL_ERROR :
-            strstr(line, "ready") || strstr(line, "connected --") ? COL_GREEN : COL_TEXT, "%s", line);
-        if (!end) break;
-    }
-}
-
 static void gpu_line(const char *line) {
     out(strstr(line, "failed") || strstr(line, "stop") || strstr(line, "crash") || strstr(line, "hang") ? COL_ERROR :
         strstr(line, "done") ? COL_GREEN : COL_TEXT, "%s", line);
@@ -52,7 +41,7 @@ static void b_gpu(void) {
     if (n == -C_EBUSY) out(COL_YELLOW, "The driver is still at work. This is what it says:");
     else if (n < 0) { out(COL_ERROR, "gpu: failed (%d)", n); return; }
     if (!nvidia) {
-        out_lines(text);
+        out_report(text);
         out(COL_DIM, "sudo gpu nvidia: recognise the card  --  ... start: also start it  --  ... screens: list its screens  --  ... show: the picture through the card");
         return;
     }

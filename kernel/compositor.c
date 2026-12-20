@@ -290,7 +290,6 @@ static int cfg_wallpaper = 1;
 static u8 *wall_raw;
 static u64 wall_raw_size;
 
-static u32 be32(const u8 *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
 
 static int qoi_unpack(const u8 *d, u64 n, u32 *out, u64 count, u32 w) {
     u8 idx[64][4];
@@ -352,8 +351,8 @@ static int wallpaper_unpack(int nr) {
     u32 w, h;
     u64 need;
     if (!src || src->size < 22 || memcmp(src->data, "qoif", 4)) return 0;
-    w = be32(src->data + 4);
-    h = be32(src->data + 8);
+    w = c_be32(src->data + 4);
+    h = c_be32(src->data + 8);
     if (!w || !h || w > 8192 || h > 8192) return 0;
     need = 8 + (u64)w * h * 4;
     if (need > wall_raw_size) {                     /* all pictures have the same size: once */

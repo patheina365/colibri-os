@@ -1,0 +1,12 @@
+{
+  "name": "Java 17",
+  "family": "java",
+  "group": "Runtimes",
+  "version": "17.0.21-2",
+  "author": "Eclipse Adoptium",
+  "description": "Java 17 (LTS) for programs written in Java, e.g. Minecraft 1.17 to 1.20.4. Official Temurin build for Linux (glibc), running on Colibri's Linux layer.",
+  "folder": "extern.nosync/linux-dl/java-glibc/root/jdk-17.0.21.1+2-jre",
+  "needs": [
+    "linux"
+  ]
+}

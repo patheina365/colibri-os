@@ -1,0 +1,12 @@
+{
+  "name": "Java 25",
+  "family": "java",
+  "group": "Runtimes",
+  "version": "25.0.5-2",
+  "author": "Eclipse Adoptium",
+  "description": "Java 25 (LTS) for programs written in Java, e.g. Minecraft 26.x. Official Temurin build for Linux (glibc), running on Colibri's Linux layer.",
+  "folder": "extern.nosync/linux-dl/java-glibc/root/jdk-25.0.5.1+2-jre",
+  "needs": [
+    "linux"
+  ]
+}

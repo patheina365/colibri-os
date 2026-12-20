@@ -96,7 +96,7 @@ def make_package(manifest, app_id, folder, dst, kind=0):
         u64 installed size, 16 bytes free
       per file 128 bytes: path[104] (inside the app folder), u64 offset, u64 size, u32 crc32, u32 0
       then the file contents
-    A file needs.txt (one runtime id per line) says which runtimes must be installed first."""
+    A file needs.txt (one need a line: "java", "java 8", "java>=21") says which runtimes must be installed first."""
     import json, struct, zlib
     info = manifest if isinstance(manifest, dict) else json.load(open(manifest))
     files = []
@@ -323,6 +323,9 @@ def build_apps(sdk):
                 os.remove(os.path.join(dst, old))
 
 
+RUNTIME_SOURCE = "https://github.com/Toobad269/colibri-os/releases/latest/download"   # where the public packages are
+
+
 def build_runtimes():
     """Runtimes (Java, the Linux base): not apps -- they go to /system/runtimes/<id>,
     are not in the app list, and apps can need them (needs.txt). Each one is
@@ -336,6 +339,7 @@ def build_runtimes():
     if not os.path.isdir(src_root):
         return
     out = os.path.join(HERE, "output", "Runtimes")
+    offered = []                                          # the list Colibri downloads a missing runtime from
     for rid in sorted(os.listdir(src_root)):
         desc = os.path.join(src_root, rid, "runtime.json")
         if not os.path.exists(desc):
@@ -371,6 +375,7 @@ def build_runtimes():
             if signing_ok() and signing.check(dst) != 0:          # (made before packages were signed)
                 signing.sign(dst)
             print("  Runtime    %-14s %d MB  (unchanged)" % (rid, os.path.getsize(dst) >> 20))
+            offered.append((rid, info, os.path.getsize(dst)))
             continue
         shutil.rmtree(stage, ignore_errors=True)
         for rel, f in sources:                            # real copies: FAT has no links
@@ -383,9 +388,19 @@ def build_runtimes():
         if info.get("aliases"):                           # second names of its commands (sdk/lib/command.c)
             open(os.path.join(stage, "aliases.txt"), "w").write("".join("%s %s\n" % kv for kv in sorted(info["aliases"].items())))
         open(os.path.join(stage, "version"), "w").write(info["version"] + "\n")   # c_runtime_version reads it
+        if info.get("family"):                            # several of one kind side by side: java-8 ... java-25 (sdk/lib/runtime.c)
+            open(os.path.join(stage, "family"), "w").write(info["family"] + "\n")
         os.makedirs(out, exist_ok=True)
         size = make_package(info, rid, stage, dst, kind=1)
         print("  Runtime    %-14s %d MB  (output/Runtimes/%s.COLIBRI)" % (rid, size >> 20, rid.upper()))
+        offered.append((rid, info, size))
+    # /system/runtime-list.txt: which runtimes there are to download (id, kind, version, bytes). When a program
+    # needs one that is missing ("java 8"), the Installer finds it here and fetches <ID>.COLIBRI from the source.
+    with open(os.path.join(STICK, "COLIBRI", "SYSTEM", "runtime-list.txt"), "w") as f:
+        f.write("# id kind version bytes -- runtimes Colibri can download (made by build.py)\n")
+        f.write("source %s\n" % RUNTIME_SOURCE)
+        for rid, info, size in offered:
+            f.write("%s %s %s %d\n" % (rid, info.get("family", rid), info["version"], size))
 
 
 def build_commands(sdk):

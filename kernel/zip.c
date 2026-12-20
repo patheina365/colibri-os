@@ -9,10 +9,11 @@
    2. The store (not in the host test): the packed pages, by number. A program's page table keeps the
       number where the page's address was (vm.c, PTE_ZIP); the first touch unpacks it into a fresh page. */
 
+#include "../sdk/shared.h"                         /* c_le32 (also for the host test) */
+
 #define ZIP_PAGE 4096
 #define ZIP_HASH 4096
 
-static unsigned zip_read32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 
 static int zip_more(unsigned char *d, int o, int cap, int n) {     /* "15 and more": the rest in bytes of 255 */
     for (n -= 15; n >= 255; n -= 255) { if (o >= cap) return -1; d[o++] = 255; }
@@ -43,10 +44,10 @@ static int zip_page(const unsigned char *s, unsigned char *d, int cap) {
     int i = 0, anchor = 0, o = 0;
     for (int k = 0; k < ZIP_HASH; k++) tab[k] = 0;
     while (i + 4 <= ZIP_PAGE) {
-        unsigned seq = zip_read32(s + i), h = (seq * 2654435761u) >> 20;
+        unsigned seq = c_le32(s + i), h = (seq * 2654435761u) >> 20;
         int cand = (int)tab[h] - 1;
         tab[h] = (unsigned short)(i + 1);
-        if (cand >= 0 && zip_read32(s + cand) == seq) {
+        if (cand >= 0 && c_le32(s + cand) == seq) {
             int len = 4;
             while (i + len < ZIP_PAGE && s[cand + len] == s[i + len]) len++;
             if ((o = zip_piece(d, o, cap, s + anchor, i - anchor, i - cand, len)) < 0) return 0;

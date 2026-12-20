@@ -70,13 +70,12 @@ static int versions(int snapshots) {
 }
 
 /* everything the instance needs, with a progress line */
+static char java_bin[200];
+
 static int prepare(Instance *in) {
     char err[300] = "";
-    int need = game_java_needed(in), last = -1;
-    if (need > JAVA_MAJOR) {
-        fprintf(stderr, "onyx: Minecraft %s needs Java %d; Colibri has Java %d so far\n", in->version, need, JAVA_MAJOR);
-        return 1;
-    }
+    int last = -1;
+    if (!game_java(in, 1, java_bin, sizeof(java_bin), err, sizeof(err))) return fail(err);   /* missing: Colibri offers it */
     printf("Getting Minecraft %s ready ...\n", in->version);
     if (game_prepare(in, err, sizeof(err)) < 0) return fail(err);
     while (!dl_pump()) {
@@ -105,7 +104,7 @@ static int play(Instance *in) {
     snprintf(at, sizeof(at), "@%s", args);
     {
         const char *const jargv[] = {"java", at};
-        CSpawn s = {JAVA_PATH, jargv, 2, 0, 1, 2, 0, 0, 0};   /* our own input and output: its messages come here */
+        CSpawn s = {java_bin, jargv, 2, 0, 1, 2, 0, 0, 0};   /* our own input and output: its messages come here */
         int pid = c_spawn_ex(&s), st = 0;
         if (pid < 0) return fail("Java could not be started (is the Java runtime installed?)");
         waitpid(pid, &st, 0);

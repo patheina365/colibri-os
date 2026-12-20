@@ -247,11 +247,6 @@ static int start_app_at(int x, int y) {                     /* which app is at t
 }
 
 /* a button as wide as its word in the language now (c_button writes it bold), at least min */
-static int button_w(const char *label, int min) {
-    int w = c_text_width(c_tr(label), C_FONT_BOLD) + 28;
-    return w > min ? w : min;
-}
-
 static void draw_start(void) {
     const int cols = START_COLS, cell_w = CELL_W, cell_h = CELL_H;
     const char *hint = c_tr("Drag an app to the dock to keep it there");
@@ -284,7 +279,7 @@ static void draw_start(void) {
     if (!app_count) c_text(&start, 24, 70, c_tr("No apps yet (folder \\COLIBRI\\APPS on the stick)."), C_FONT_NORMAL, c_theme.text_dim);
     c_fill(&start, 20, START_H - 58, START_W - 40, 1, c_theme.line);
     {                                                       /* the buttons as wide as their words (German is longer) */
-        int w_off = button_w("Shut down", 100), w_re = button_w("Restart", 100), w_lock = button_w("Lock", 100);
+        int w_off = c_button_width("Shut down", 100), w_re = c_button_width("Restart", 100), w_lock = c_button_width("Lock", 100);
         int x_off = START_W - 24 - w_off, x_re = x_off - 12 - w_re, x_lock = x_re - 12 - w_lock;
         c_clip(&start, 0, 0, x_lock - 12, START_H);
         c_text(&start, 24, START_H - 40, c_tr("Ctrl+Alt+L locks the screen"), C_FONT_NORMAL, c_theme.text_dim);
@@ -477,8 +472,7 @@ static CWifiNet wnets[WIFI_MAX];
 static int wnet_count;
 static unsigned long long wifi_polled;
 static char ask_name[33], ask_pw[64], wifi_msg[160];
-static unsigned long long join_since;
-static char join_name[33];
+static CWifiJoin joining;                    /* the network being joined (joining.name[0] = none) */
 static int wifi_icon_x = -1;
 
 static unsigned long long now_ms(void) { CSysInfo i; c_sysinfo(&i); return i.uptime_ms; }
@@ -492,13 +486,8 @@ static int wifi_poll(void) {                    /* 1 = something to show changed
     c_net_info(&wnet);
     wnet_count = wifi_open ? c_wifi_networks(wnets, WIFI_MAX) : wnet_count;
     wifi_polled = now_ms();
-    if (join_name[0]) {                         /* joining: did it work? */
-        if (wst.state == 4 && !strcmp(wst.ssid, join_name)) { join_name[0] = 0; wifi_msg[0] = 0; }
-        else if (now_ms() - join_since > 25000) {
-            snprintf(wifi_msg, sizeof(wifi_msg), c_tr("Could not join \"%s\". Wrong password?"), join_name);
-            join_name[0] = 0;
-        }
-    }
+    if (joining.name[0] && !c_wifi_join_check(&joining, &wst))     /* joining: did it work? */
+        snprintf(wifi_msg, sizeof(wifi_msg), "%s", joining.message);
     return memcmp(&old, &wst, sizeof(wst)) || oldn.state != wnet.state || oldn.ip != wnet.ip || oldc != wnet_count || wifi_open;
 }
 
@@ -549,10 +538,8 @@ static void wifi_toggle(void) {
 }
 
 static void wifi_join(const char *name, const char *pw) {
-    snprintf(join_name, sizeof(join_name), "%s", name);
-    join_since = now_ms();
-    wifi_msg[0] = 0;
-    if (c_wifi_join(name, pw) < 0) { snprintf(wifi_msg, sizeof(wifi_msg), c_tr("Could not start joining \"%s\"."), name); join_name[0] = 0; }
+    c_wifi_join_start(&joining, name, pw);
+    snprintf(wifi_msg, sizeof(wifi_msg), "%s", joining.message);
 }
 
 static void ask_close(void) {
@@ -582,7 +569,7 @@ static void draw_ask(void) {
     c_text(&ask, 80, 50, c_tr("Colibri remembers it for the next start."), C_FONT_NORMAL, c_theme.text_dim);
     enter = c_password_field(&ask, &ui_ask, 1, 80, 88, ask.w - 104, ask_pw, sizeof(ask_pw), "Password");
     {
-        int wj = button_w("Join", 90), wc = button_w("Cancel", 90);
+        int wj = c_button_width("Join", 90), wc = c_button_width("Cancel", 90);
         if (c_button(&ask, &ui_ask, ask.w - 24 - wj - 12 - wc, ask.h - 52, wc, 32, "Cancel", 0) || ui_ask.key == K_ESC) { ask_close(); return; }
         join = c_button(&ask, &ui_ask, ask.w - 24 - wj, ask.h - 52, wj, 32, "Join", 1);
     }
@@ -595,7 +582,7 @@ static void draw_ask(void) {
 }
 
 static void wifi_row(int y, const CWifiNet *n, int current) {
-    int hover = c_ui_hover(&ui_wifi, 6, y, wifi.w - 12, WIFI_ROW), joining = join_name[0] && !strcmp(join_name, n->ssid);
+    int hover = c_ui_hover(&ui_wifi, 6, y, wifi.w - 12, WIFI_ROW), this_one = joining.name[0] && !strcmp(joining.name, n->ssid);
     CColor fg = hover ? C_RGB(255, 255, 255) : c_theme.text, dim = hover ? C_RGBA(255, 255, 255, 110) : c_theme.dark ? C_RGBA(255, 255, 255, 60) : C_RGBA(0, 0, 0, 45);
     int x = 14;
     if (hover) c_round_rect(&wifi, 6, y, wifi.w - 12, WIFI_ROW, 7, c_theme.accent);
@@ -607,14 +594,14 @@ static void wifi_row(int y, const CWifiNet *n, int current) {
         c_draw_wifi(&wifi, x + 4, y + WIFI_ROW / 2 - 9, 18, wifi_level(n->signal), fg, dim);
     }
     c_text(&wifi, x + 36, y + 8, n->ssid, current ? C_FONT_BOLD : C_FONT_NORMAL, fg);
-    if (joining) c_text(&wifi, wifi.w - 18 - c_text_width(c_tr("Joining ..."), C_FONT_NORMAL), y + 8, c_tr("Joining ..."), C_FONT_NORMAL, hover ? fg : c_theme.text_dim);
+    if (this_one) c_text(&wifi, wifi.w - 18 - c_text_width(c_tr("Joining ..."), C_FONT_NORMAL), y + 8, c_tr("Joining ..."), C_FONT_NORMAL, hover ? fg : c_theme.text_dim);
     else if (n->secure) {                                   /* a small lock */
         int lx = wifi.w - 28, ly = y + WIFI_ROW / 2 - 6;
         CColor lc = hover ? fg : c_theme.text_dim;
         c_round_outline(&wifi, lx + 2, ly - 4, 8, 10, 4, lc);
         c_round_rect(&wifi, lx, ly + 2, 12, 9, 2, lc);
     }
-    if (hover && ui_wifi.clicked && !current && !joining) {
+    if (hover && ui_wifi.clicked && !current && !this_one) {
         if (n->secure == 2) snprintf(wifi_msg, sizeof(wifi_msg), c_tr("\"%s\" uses WPA3 only: not possible yet."), n->ssid);
         else if (n->secure) { char name[33]; snprintf(name, sizeof(name), "%s", n->ssid); wifi_close(); ask_show(name); }
         else wifi_join(n->ssid, "");
@@ -1292,7 +1279,7 @@ int main(void) {
             if (dropped) ui->clicked = 0;                   /* letting an app go is no click */
             if (e.type == EV_REDRAW) { dock_size_read(); apps_reload(); load_menus(); }   /* (the language may have changed: the names, the menus) */
         }
-        if (now_ms() - wifi_polled >= (wifi_open || join_name[0] ? 1000u : 3000u)) wifi_new = wifi_poll() | battery_poll() | sound_poll();
+        if (now_ms() - wifi_polled >= (wifi_open || joining.name[0] ? 1000u : 3000u)) wifi_new = wifi_poll() | battery_poll() | sound_poll();
         if (!got && !wifi_new && tm->tm_min == last_minute && !animating && !seen) continue;   /* nothing new: no redraw */
         last_minute = tm->tm_min;
         redraw_all();

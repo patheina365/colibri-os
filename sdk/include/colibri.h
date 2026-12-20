@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "../abi.h"
+#include "../shared.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -166,6 +167,8 @@ int c_ui_hover(CUi *ui, int x, int y, int w, int h);        /* mouse over the re
 
 /* style: 0 = normal, 1 = accent colour. Returns 1 = clicked */
 int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text, int style);
+int c_button_width(const char *label, int min);       /* wide enough for its translated label, at least min */
+int c_name_order(int a_folder, const char *a, int b_folder, const char *b);   /* folders first, then by name (qsort) */
 /* iOS-style switch. Returns 1 = toggled */
 int c_switch(CWindow *win, CUi *ui, int x, int y, int *value);
 /* A slider w points wide: drag or click the line; *value from lo to hi. Returns 1 = changed */
@@ -645,6 +648,9 @@ typedef struct {
 int c_viewer_main(const CViewer *v, int argc, char **argv);
 void c_viewer_redraw(void);                                      /* (from work) the picture has changed */
 void c_viewer_give_text(const char *text, size_t n);             /* the answer to C_VIEW_COPY */
+/* A viewer whose page is a text view (text, documents, archives): open makes *view and fills info; zooming,
+   finding and copying come with it. Its main is: return c_textview_viewer(open, &view, argc, argv); */
+int c_textview_viewer(int (*open)(const char *path, int w, int h, CViewInfo *info), CTextView **view, int argc, char **argv);
 
 /* --- Network (IPv4 over cable). Addresses: a.b.c.d = a<<24 | b<<16 | c<<8 | d --- */
 int c_net_info(CNetInfo *out);
@@ -685,6 +691,19 @@ int c_tcp_recv(int h, void *buf, int max, int timeout_ms);           /* > 0 byte
 void c_tcp_close(int h);
 int c_cores(CCoreInfo *info);                                        /* the cores: how busy, who runs where (returns how many) */
 int c_runtime_version(const char *id, char *out, int max);   /* installed runtime ("java") -> "21.0.13"; -1 = not installed */
+/* Runtimes by kind and version (sdk/lib/runtime.c): several side by side (java-8, java-17, java-21 ...).
+   A need is "java" (any), "java 8" (that one) or "java>=21" (that or newer) -- also a line of an app's needs.txt.
+       char id[64], java[200];
+       if (c_runtime_need("java 8", id, sizeof(id)))           missing: the person is asked to download it
+           snprintf(java, sizeof(java), "/system/runtimes/%s/bin/java", id); */
+int c_runtime_find(const char *need, const char *skip, char *id, int max);   /* installed and fits (the newest); 1 = found */
+int c_runtime_need(const char *need, char *id, int max);     /* find, else offer the download (Installer); waits; 1 = there */
+int c_runtime_fits(const char *id, const char *need);        /* does the installed runtime id give that? */
+int c_runtime_family(const char *id, char *out, int max);    /* "java-21" -> "java" */
+int c_runtime_offer(const char *need, char *id, int max, char *version, int vmax, long long *bytes);   /* what to download */
+int c_runtime_source(char *url, int max);                    /* where runtimes are downloaded from */
+void c_runtime_need_text(const char *need, char *out, int max);   /* "java>=21" -> "Java 21 or newer" */
+int c_version_compare(const char *a, const char *b);         /* number by number; > 0: a is newer */
 int c_cores_request(int n);                                          /* n cores to myself (0 = give back); returns how many I got */
 int c_cores_enable(int on);                                          /* sudo: several cores on/off from the next start */
 int c_ping(unsigned ip, int timeout_ms);                             /* round trip in ms, < 0 = no answer */
@@ -729,6 +748,8 @@ CFetch *c_fetch_request(const char *method, const char *url, const char *headers
 int c_fetch_pump(CFetch *f);                    /* does what can be done now; 1 = finished (ok or error) */
 int c_fetch_done(const CFetch *f);
 int c_fetch_ok(const CFetch *f);                /* finished without an error (look at the status too) */
+long long c_fetch_progress(const CFetch *f, long long *total);   /* body bytes so far; total -1 = unknown */
+void c_fetch_allow(CFetch *f, long long bytes);  /* allow a bigger body than 48 MB (it is kept in memory) */
 int c_fetch_status(const CFetch *f);            /* HTTP status: 200, 404 ... */
 const char *c_fetch_error(const CFetch *f);
 const char *c_fetch_detail(const CFetch *f);    /* step, server, time, network, clock */
@@ -859,6 +880,11 @@ int c_wifi_networks(CWifiNet *list, int max);           /* networks found, stron
 int c_wifi_join(const char *name, const char *password);/* starts joining (password "" = open network); 0 = started */
 void c_wifi_off(void);                                  /* leave the network (and do not join by itself) */
 void c_wifi_forget(void);                               /* forget the saved network */
+/* Joining a network and seeing it through (Settings, the menu bar): start it, then each time the status is read
+       c_wifi_join_check(&j, &status)     1 = still joining; 0 = over: j.message says why not, when it did not work */
+typedef struct { char name[33]; uint64_t since; char message[160]; } CWifiJoin;
+int c_wifi_join_start(CWifiJoin *j, const char *name, const char *password);   /* 0 = started */
+int c_wifi_join_check(CWifiJoin *j, const CWifiStatus *status);
 /* Keyboards and mice the user checked (setup: "type this code", "click the dot").
    0 = text: first line the check level (0 off, 1 usual, 2 strict), then "vvvv:pppp Name" per device;
    1 / 2 = remember the keyboard that typed last / the mouse that clicked last (its name back);
@@ -1296,6 +1322,22 @@ void c_office_recent_remember(const char *path);
 int c_office_recent_load(char list[][256], int max, const char *skip);
 /* The window title: "Untitled" or the file's name, with " \u2022" (a dot) when it has unsaved changes */
 void c_office_title(COffice *of, const char *path, int modified);
+/* Undo and Redo by whole copies of the document (PageBird, PowerBird): the app says how to take a copy, put one
+   back (it gets the copy and frees it) and throw one away. Steps of the same kind in a row (typing letters)
+   count as one. 64 steps back at most. */
+#define C_UNDO_MAX 64
+typedef struct {
+    void *(*take)(void);
+    void (*restore)(void *copy);
+    void (*drop)(void *copy);
+    void *undo[C_UNDO_MAX], *redo[C_UNDO_MAX];
+    int nundo, nredo, last_kind, joins;
+} CUndo;
+void c_undo_push(CUndo *u, int kind);       /* before a change; kind 0: a step of its own */
+void c_undo_break(CUndo *u);                /* the next change is a new step, even of the same kind */
+int c_undo(CUndo *u);                       /* 1 = done */
+int c_redo(CUndo *u);
+void c_undo_reset(CUndo *u);                /* a new document: nothing to undo */
 /* The coloured band of the start screen, for other pages too (a welcome page, an about box ...):
    app colour, greeting and date, title, subtitle, a hummingbird, sparkles and a white button
    (button 0 = none). 1 = the button was clicked. The start screen uses x 0, y 0, the full width, h 136. */

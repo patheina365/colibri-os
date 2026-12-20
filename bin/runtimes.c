@@ -1,54 +1,59 @@
-/* runtimes -- installed runtimes (Java, Linux ...)
+/* runtimes -- installed runtimes (Java, Linux ...), and which one a program gets
+     runtimes                    what is installed: id, kind, version, size
+     runtimes find "java 8"      the one that fits (also "java>=21", "python"): its folder; exit 1 = none
+     runtimes need "java 8"      the same, and when it is missing the Installer offers to download it
+     runtimes offer "java 8"     which package Colibri would download for it (/system/runtime-list.txt)
    (it was part of the Terminal; now its own program, so it works over SSH and in pipes too) */
 #include "common.h"
-#include <time.h>
-#include <ctype.h>
-#include <strings.h>
+#include <string.h>
 
-static int argc_;
-static char **argv_;
-
-static long long du_size(const char *p, int depth) {
-    struct stat st;
-    long long sum = 0;
-    DIR *d;
-    struct dirent *e;
-    if (stat(p, &st) < 0) return 0;
-    if (!S_ISDIR(st.st_mode)) return st.st_size;
-    if (depth > 32 || !(d = opendir(p))) return 0;
-    while ((e = readdir(d))) {
-        char q[600];
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        snprintf(q, sizeof(q), "%s/%s", strcmp(p, "/") ? p : "", e->d_name);
-        sum += du_size(q, depth + 1);
-    }
-    closedir(d);
-    return sum;
-}
-
-static void b_runtimes(void) {
+static void list(void) {
     DIR *d = opendir("/system/runtimes");
     struct dirent *e;
     int n = 0;
     if (d) {
         while ((e = readdir(d))) {
-            char version[32], path[160], size[24];
+            char version[32], family[40], path[160], size[24];
             if (e->d_name[0] == '.') continue;
             if (c_runtime_version(e->d_name, version, sizeof(version)) < 0) snprintf(version, sizeof(version), "?");
+            if (c_runtime_family(e->d_name, family, sizeof(family)) < 0) snprintf(family, sizeof(family), "?");
             snprintf(path, sizeof(path), "/system/runtimes/%s", e->d_name);
-            c_size_text(size, sizeof(size), (unsigned long long)du_size(path, 0));
-            if (!n++) out(COL_DIM, "%-16s %-14s %10s", "runtime", "version", "size");
-            out(COL_TEXT, "%-16s %-14s %10s", e->d_name, version, size);
+            c_size_text(size, sizeof(size), (unsigned long long)c_folder_size(path));
+            if (!n++) out(COL_DIM, "%-16s %-10s %-14s %10s", "runtime", "kind", "version", "size");
+            out(COL_TEXT, "%-16s %-10s %-14s %10s", e->d_name, family, version, size);
         }
         closedir(d);
     }
     if (!n) out(COL_TEXT, "No runtimes installed. A program that needs one (e.g. Java) says so; install its .colibri package.");
 }
 
+/* "java" "8" (two words, without quotes) is "java 8" too */
+static void join(int argc, char **argv, char *need, int max) {
+    need[0] = 0;
+    for (int i = 2; i < argc; i++) {
+        size_t l = strlen(need);
+        snprintf(need + l, (size_t)max - l, "%s%s", l ? " " : "", argv[i]);
+    }
+}
+
 int main(int argc, char **argv) {
+    char need[64], id[64], text[64];
     cmd_start(argc, argv);
-    argc_ = argc;
-    argv_ = argv;
-    b_runtimes();
+    if (argc < 2) { list(); return out_failed; }
+    join(argc, argv, need, sizeof(need));
+    if (!need[0] && strcmp(argv[1], "list")) { out(COL_ERROR, "Say which, e.g.: runtimes %s \"java 8\"", argv[1]); return 1; }
+    c_runtime_need_text(need, text, sizeof(text));
+    if (!strcmp(argv[1], "list")) list();
+    else if (!strcmp(argv[1], "find") || !strcmp(argv[1], "need")) {
+        int there = !strcmp(argv[1], "need") ? c_runtime_need(need, id, sizeof(id)) : c_runtime_find(need, 0, id, sizeof(id));
+        if (!there) { out(COL_ERROR, "%s is not installed.", text); return 1; }
+        out(COL_TEXT, "/system/runtimes/%s", id);
+    } else if (!strcmp(argv[1], "offer")) {
+        char version[40];
+        long long bytes;
+        if (!c_runtime_offer(need, id, sizeof(id), version, sizeof(version), &bytes)) { out(COL_ERROR, "Colibri knows no package of %s.", text); return 1; }
+        c_size_text(text, sizeof(text), (unsigned long long)bytes);
+        out(COL_TEXT, "%s %s (%s)", id, version, text);
+    } else { out(COL_ERROR, "Unknown: %s. Try: runtimes, runtimes find \"java 8\", runtimes need \"java>=21\"", argv[1]); return 1; }
     return out_failed;
 }

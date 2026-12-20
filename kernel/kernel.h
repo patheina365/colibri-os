@@ -2,6 +2,7 @@
 #pragma once
 #include "base.h"
 #include "../sdk/abi.h"
+#include "../sdk/shared.h"
 
 /* What boot.c brings along from the firmware */
 typedef struct {

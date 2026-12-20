@@ -33,7 +33,6 @@ static void buf_free(Buf *b) { free(b->data); b->data = 0; b->len = b->cap = 0; 
 
 
 /* --- PNG --------------------------------------------------------------------------------- */
-static uint32_t be32(const unsigned char *p) { return ((uint32_t)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]; }
 
 static int paeth(int a, int b, int c) {
     int p = a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
@@ -112,11 +111,11 @@ static int decode_png(const unsigned char *d, size_t n, Image *out) {
     int trns_set = 0, tr = -1, tg = -1, tb = -1, has_alpha = 0;
     Buf idat = {0};
     while (p + 8 <= n) {
-        uint32_t len = be32(d + p);
+        uint32_t len = c_be32(d + p);
         const unsigned char *type = d + p + 4, *data = d + p + 8;
         if (p + 12 + len > n) break;
         if (!memcmp(type, "IHDR", 4) && len >= 13) {
-            w = (int)be32(data); h = (int)be32(data + 4);
+            w = (int)c_be32(data); h = (int)c_be32(data + 4);
             depth = data[8]; ct = data[9]; interlace = data[12];
             if (depth != 1 && depth != 2 && depth != 4 && depth != 8 && depth != 16) { buf_free(&idat); return -1; }
         } else if (!memcmp(type, "PLTE", 4)) {
@@ -846,8 +845,6 @@ static int image_decode(const unsigned char *data, size_t len, Image *out) {
 }
 
 
-static unsigned le16(const unsigned char *p) { return p[0] | (unsigned)p[1] << 8; }
-static unsigned le32(const unsigned char *p) { return le16(p) | le16(p + 2) << 16; }
 
 /* The part of a BMP after its 14-byte file header (n bytes from there). pixels: where they start,
    0 = right behind the colours; half = 1: inside an icon (twice as high, a mask of 1 bit below) */
@@ -859,13 +856,13 @@ static uint32_t *load_dib(const unsigned char *d, size_t n, size_t pixels, int h
     uint32_t *px;
     int any = 0;
     if (n < 40) return 0;
-    head = le32(d);
+    head = c_le32(d);
     if (head < 40 || head > n) return 0;
-    w = (int)le32(d + 4);
-    h = (int)le32(d + 8);
-    bits_ = le16(d + 14);
-    pack = le32(d + 16);
-    colors = le32(d + 32);
+    w = (int)c_le32(d + 4);
+    h = (int)c_le32(d + 8);
+    bits_ = c_le16(d + 14);
+    pack = c_le32(d + 16);
+    colors = c_le32(d + 32);
     if (h < 0) { h = -h; flip = 0; }
     if (half) h /= 2;
     if (w <= 0 || h <= 0 || w > 16000 || h > 16000 || w * h > MAX_PIXELS) return 0;
@@ -913,21 +910,21 @@ static uint32_t *load_dib(const unsigned char *d, size_t n, size_t pixels, int h
 static uint32_t *load_bmp(const unsigned char *d, size_t n, int *W, int *H, int *alpha) {
     size_t off;
     if (n < 54) return 0;
-    off = le32(d + 10);
+    off = c_le32(d + 10);
     return off > 14 ? load_dib(d + 14, n - 14, off - 14, 0, W, H, alpha) : 0;
 }
 
 /* Windows icon: several sizes, each a PNG or a BMP without its first header. The biggest one */
 static uint32_t *load_ico(const unsigned char *d, size_t n, int *W, int *H, int *alpha) {
-    unsigned count = n >= 6 ? le16(d + 4) : 0, best = 0, best_w = 0;
+    unsigned count = n >= 6 ? c_le16(d + 4) : 0, best = 0, best_w = 0;
     size_t at, len;
     for (unsigned i = 0; i < count && 6 + (i + 1) * 16 <= n; i++) {
         unsigned w = d[6 + i * 16] ? d[6 + i * 16] : 256;
-        if (w > best_w || (w == best_w && le16(d + 6 + i * 16 + 6) > le16(d + 6 + best * 16 + 6))) { best = i; best_w = w; }
+        if (w > best_w || (w == best_w && c_le16(d + 6 + i * 16 + 6) > c_le16(d + 6 + best * 16 + 6))) { best = i; best_w = w; }
     }
     if (!best_w) return 0;
-    len = le32(d + 6 + best * 16 + 8);
-    at = le32(d + 6 + best * 16 + 12);
+    len = c_le32(d + 6 + best * 16 + 8);
+    at = c_le32(d + 6 + best * 16 + 12);
     if (at >= n || len > n - at) return 0;
     if (len > 8 && !memcmp(d + at, "\x89PNG", 4)) return picture_decode(d + at, len, W, H, alpha);
     return load_dib(d + at, len, 0, 1, W, H, alpha);
@@ -939,8 +936,8 @@ static uint32_t *load_qoi(const unsigned char *d, size_t n, int *W, int *H, int 
     size_t w, h, i = 14, k, all;
     int run = 0;
     if (n < 22) return 0;
-    w = be32(d + 4);
-    h = be32(d + 8);
+    w = c_be32(d + 4);
+    h = c_be32(d + 8);
     if (!w || !h || w > 16000 || h > 16000 || w * h > MAX_PIXELS) return 0;
     all = w * h;
     if (!(px = malloc(all * 4))) return 0;
@@ -978,8 +975,8 @@ static int jpeg_held(const unsigned char *d, size_t n) {
             const unsigned char *t = d + i + 10;
             size_t tn = len - 8, at;
             int big = t[0] == 'M';
-#define W16(p) (big ? (unsigned)(p)[0] << 8 | (p)[1] : le16(p))
-            at = big ? be32(t + 4) : le32(t + 4);
+#define W16(p) (big ? (unsigned)(p)[0] << 8 | (p)[1] : c_le16(p))
+            at = big ? c_be32(t + 4) : c_le32(t + 4);
             if (at + 2 > tn) return 1;
             for (unsigned k = 0, m = W16(t + at); k < m && at + 2 + (k + 1) * 12 <= tn; k++)
                 if (W16(t + at + 2 + k * 12) == 0x112) return (int)W16(t + at + 2 + k * 12 + 8);

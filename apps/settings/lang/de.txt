@@ -199,10 +199,6 @@ Join
 = Verbinden
 Password for "%s"
 = Passwort für „%s“
-Could not start joining "%s".
-= Verbinden mit „%s“ ging nicht los.
-Could not join "%s". Wrong password?
-= Verbinden mit „%s“ hat nicht geklappt. Falsches Passwort?
 CONNECTION
 = VERBINDUNG
 No network card

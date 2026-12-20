@@ -22,12 +22,7 @@ int c_notify(const char *t) { (void)t; return 0; }
 int c_copy_text(const char *t, size_t n) { free(clip); clip = malloc(n + 1); memcpy(clip, t, n); clip[n] = 0; clip_n = n; return 0; }
 char *c_paste_text(size_t *n) { if (!clip) return 0; if (n) *n = clip_n; return strdup(clip); }
 int c_save_file(const char *path, const void *d, size_t n) { FILE *f = fopen(path, "wb"); if (!f) return -1; fwrite(d, 1, n, f); fclose(f); return 0; }
-uint32_t c_crc32(const void *data, size_t len) {
-    const unsigned char *p = data;
-    uint32_t c = ~0u;
-    while (len--) { c ^= *p++; for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320 & -(c & 1)); }
-    return ~c;
-}
+#include "crc32.h"
 void c_theme_load(void) {}
 void c_size_text(char *out, int max, unsigned long long n) { snprintf(out, (size_t)max, "%llu bytes", n); }
 const char *c_tr(const char *t) { return t; }        /* (no translations here) */

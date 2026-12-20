@@ -18,15 +18,9 @@ static int wild(const char *p, const char *s) {
     return 0;
 }
 
-static const char *find_nocase(const char *h, const char *n) {
-    size_t l = strlen(n);
-    for (; *h; h++) if (!strncasecmp(h, n, l)) return h;
-    return l ? 0 : h;
-}
-
 static int name_matches(const char *pat, const char *name) {
     if (strchr(pat, '*') || strchr(pat, '?')) return wild(pat, name);
-    return find_nocase(name, pat) != 0;
+    return strcasestr(name, pat) != 0;
 }
 
 static int find_count;

@@ -33,11 +33,6 @@ static void show_message(const char *t) {
 }
 
 /* a button as wide as its word in the language now (c_button writes it bold), at least min */
-static int button_w(const char *label, int min) {
-    int w = c_text_width(c_tr(label), C_FONT_BOLD) + 28;
-    return w > min ? w : min;
-}
-
 static void update_title(void) { c_window_document(&win, path, 0, c_textview_modified(text)); }
 
 static void fresh(void) {
@@ -85,7 +80,7 @@ static void save(void) {                /* to path */
 static void draw(void) {
     int bottom = STATUS + (finder.on ? C_FINDBAR_H : 0), line, column, n, at;
     char t[300];
-    int w_new = button_w("New", 64), w_open = button_w("Open", 76), w_save = button_w("Save", 88), bx = 12;
+    int w_new = c_button_width("New", 64), w_open = c_button_width("Open", 76), w_save = c_button_width("Save", 88), bx = 12;
     c_fill(&win, 0, 0, win.w, win.h, c_theme.background);
     c_toolbar(&win, 0, 0);
     if (c_button(&win, &ui, bx, (C_TOOLBAR_H - C_BUTTON_H) / 2, w_new, C_BUTTON_H, "New", 0)) ask_first(NEW);

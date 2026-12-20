@@ -141,7 +141,6 @@ static SYSV void nvc_delay_us(nvb_u64 us) {
     if (us >= 20000) worker_sleep(us / 1000 - 10);          /* long: leave the core to others (its timer ticks every 10 ms) */
     while (module_time_ns() < end) __asm__ volatile("pause");
 }
-static SYSV const void *nvc_file(const char *path, nvb_u64 *size) { return module_file(path, (u64 *)size); }
 static SYSV nvb_u64 nvc_ram_bytes(void) { return memory_total(); }
 /* Memory the card reads past the cache: the module owns these 2 MB blocks completely.
    Write the cached contents out first, then change the mode -- on every core. */
@@ -156,11 +155,6 @@ static SYSV void nvc_map_ram(nvb_u64 phys, nvb_u64 size, nvb_u32 mode) {
     irq_restore(f);
 }
 
-static SYSV nvb_u64 nvc_random(void) {
-    u64 f = irq_save(), v = random_u64();
-    irq_restore(f);
-    return v;
-}
 static SYSV nvb_u32 nvc_msi_on(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn) {      /* (rings on the worker's core) */
     u64 f = irq_save();
     nvb_u32 v = (nvb_u32)msi_enable((int)bus, (int)dev, (int)fn);
@@ -188,7 +182,7 @@ static SYSV void nvc_close_screen(nvb_u32 on) {
 }
 static const NvColibri nv_colibri = {
     NVMOD_VERSION, nvc_log, bridge_pages_alloc, bridge_pages_free, bridge_pci_read, bridge_pci_write,
-    bridge_map, bridge_time_ns, nvc_delay_us, nvc_file, nvc_ram_bytes, nvc_map_ram, nvc_random, nvc_wall_ns,
+    bridge_map, bridge_time_ns, nvc_delay_us, bridge_file, nvc_ram_bytes, nvc_map_ram, bridge_random, nvc_wall_ns,
     nvc_msi_on, nvc_msi_check, nvc_close_screen,
 };
 

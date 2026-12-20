@@ -515,11 +515,11 @@ static int again;                       /* something changed while drawing: draw
 static CWifiNet nets[6];
 static int net_count, net_pick = -1, net_scanned, net_phase;   /* net_phase: 0 the list, 1 the password */
 static char net_pw[64], net_msg[96], net_name[33];
-static uint64_t net_join_at;
+static CWifiJoin joining;                  /* joining.name[0]: joining now */
 
 static void net_join(void) {
-    if (c_wifi_join(net_name, net_pw) < 0) snprintf(net_msg, sizeof(net_msg), "%s", c_tr("Could not start joining."));
-    else { snprintf(net_msg, sizeof(net_msg), c_tr("Joining \"%s\" ..."), net_name); net_join_at = c_millis(); }
+    if (c_wifi_join_start(&joining, net_name, net_pw) < 0) snprintf(net_msg, sizeof(net_msg), "%s", joining.message);
+    else snprintf(net_msg, sizeof(net_msg), c_tr("Joining \"%s\" ..."), net_name);
     memset(net_pw, 0, sizeof(net_pw));
 }
 
@@ -623,9 +623,8 @@ static void draw_net(void) {
     if (c_wifi_status(&ws) < 0) memset(&ws, 0, sizeof(ws));
     for (i = 0; i < n; i++) if (cards[i].wireless) any_wifi = 1;
     online = ni.state == 3;
-    if (net_join_at && ws.state != 4 && c_millis() - net_join_at > 25000) {      /* it did not work */
-        snprintf(net_msg, sizeof(net_msg), c_tr("Could not join \"%s\". Wrong password?"), net_name);
-        net_join_at = 0;
+    if (joining.name[0] && !c_wifi_join_check(&joining, &ws) && joining.message[0]) {      /* it did not work */
+        snprintf(net_msg, sizeof(net_msg), "%s", joining.message);
         net_phase = 1;
         ui.focus = 7;
     }
@@ -642,12 +641,12 @@ static void draw_net(void) {
         }
         center_text(y + 98, line, C_FONT_BOLD, c_theme.text);
         if (ni.wifi && ws.ssid[0]) center_text(y + 124, ws.ssid, C_FONT_NORMAL, c_theme.text_dim);
-        net_join_at = 0;
+        joining.name[0] = 0;
         if (c_button(&win, &ui, bx - 140, by, 140, 36, "Continue", 1) || ui.key == K_ENTER) { ui.key = 0; next_step(S_PLACE); return; }
-    } else if (net_join_at) {                           /* joining: wait */
+    } else if (joining.name[0]) {                           /* joining: wait */
         center_text(y + 60, net_msg, C_FONT_BOLD, c_theme.text);
         center_text(y + 90, ws.state == 4 ? "Joined -- getting an address ..." : "This takes a few seconds.", C_FONT_NORMAL, c_theme.text_dim);
-        if (c_button(&win, &ui, bx - 190, by, 190, 36, "Continue Offline", 0)) { net_join_at = 0; next_step(S_PLACE); return; }
+        if (c_button(&win, &ui, bx - 190, by, 190, 36, "Continue Offline", 0)) { joining.name[0] = 0; next_step(S_PLACE); return; }
     } else if (net_phase == 1) {                        /* step 2: the password */
         net_password(x, w, y, bx, by);
         return;

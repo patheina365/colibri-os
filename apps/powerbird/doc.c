@@ -602,18 +602,13 @@ void anim_set_steps(Slide *s, const int *key, const int *start) {
 }
 
 /* --- Undo / redo: whole copies of the presentation as text ---------------------- */
-#define UNDO_MAX 64
-static char *undo_stack[UNDO_MAX], *redo_stack[UNDO_MAX];
-static int undo_n, redo_n;
-
-static void push(char **st, int *n, char *s) {
-    if (*n == UNDO_MAX) { free(st[0]); memmove(st, st + 1, (UNDO_MAX - 1) * sizeof(char *)); (*n)--; }
-    st[(*n)++] = s;
-}
+static void restore(char *s);
+static void *copy_take(void) { return deck_to_string(); }
+static void copy_restore(void *copy) { restore(copy); }
+static CUndo history = {copy_take, copy_restore, free};
 
 void undo_push(void) {
-    push(undo_stack, &undo_n, deck_to_string());
-    while (redo_n) free(redo_stack[--redo_n]);
+    c_undo_push(&history, 0);
     modified = 1;
 }
 
@@ -650,26 +645,11 @@ static void restore(char *s) {
     modified = 1;
 }
 
-int undo(void) {
-    if (!undo_n) return 0;
-    push(redo_stack, &redo_n, deck_to_string());
-    restore(undo_stack[--undo_n]);
-    return 1;
-}
-
-int redo(void) {
-    if (!redo_n) return 0;
-    push(undo_stack, &undo_n, deck_to_string());
-    restore(redo_stack[--redo_n]);
-    return 1;
-}
-
-void undo_reset(void) {
-    while (undo_n) free(undo_stack[--undo_n]);
-    while (redo_n) free(redo_stack[--redo_n]);
-}
-int can_undo(void) { return undo_n > 0; }
-int can_redo(void) { return redo_n > 0; }
+int undo(void) { return c_undo(&history); }
+int redo(void) { return c_redo(&history); }
+void undo_reset(void) { c_undo_reset(&history); }
+int can_undo(void) { return history.nundo > 0; }
+int can_redo(void) { return history.nredo > 0; }
 
 /* --- A sample presentation that shows what PowerBird can do --------------------- */
 static Obj *text_box(Slide *s, int x, int y, int w, int h, int size, const char *t) {

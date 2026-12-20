@@ -1046,32 +1046,30 @@ static void fonts_section(int y) {
    the connection, and the connection test (the SDK's, like the command "nettest"). */
 static CWifiNet nets[12];
 static int net_count;
-static char join_name[33], join_pw[64], net_msg[160];
-static uint64_t join_since;
+static char join_pw[64], net_msg[160];
+static CWifiJoin joining;               /* the network being joined (joining.name[0] = none; also the one a password is asked for) */
 static uint64_t nets_looked;            /* when the list of networks was read last */
 static CNetTest test;
 
 static void wifi_join_start(const char *name, const char *pw) {
-    snprintf(join_name, sizeof(join_name), "%s", name);
-    join_since = c_millis();
-    net_msg[0] = 0;
-    if (c_wifi_join(name, pw) < 0) { snprintf(net_msg, sizeof(net_msg), c_tr("Could not start joining \"%s\"."), name); join_name[0] = 0; }
+    c_wifi_join_start(&joining, name, pw);
+    snprintf(net_msg, sizeof(net_msg), "%s", joining.message);
 }
 static void wifi_password_draw(void) {
     int x, y, inner = RD_W - 56, go = 0;
     char line[120];
     panel_card(PANEL_HEAD + c_font_height(C_FONT_BOLD) + 14 + 44 + 32 + 26, c_tr("Wi-Fi"), &x, &y);
-    snprintf(line, sizeof(line), c_tr("Password for \"%s\""), join_name);
+    snprintf(line, sizeof(line), c_tr("Password for \"%s\""), joining.name);
     c_text(&rw, x, y, line, C_FONT_BOLD, c_theme.text);
     y += c_font_height(C_FONT_BOLD) + 14;
     if (c_password_field(&rw, &rui, 70, x, y, inner, join_pw, sizeof(join_pw), "Password")) go = 1;
     y += 44;
     if (c_button(&rw, &rui, x + inner - 140 - 12 - 110, y, 110, 32, "Cancel", 0) || rui.key == K_ESC) {
-        memset(join_pw, 0, sizeof(join_pw)); join_name[0] = 0; panel_close(); return;
+        memset(join_pw, 0, sizeof(join_pw)); joining.name[0] = 0; panel_close(); return;
     }
     if (c_button(&rw, &rui, x + inner - 140, y, 140, 32, "Join", 1) || go) {
         char name[33];
-        snprintf(name, sizeof(name), "%s", join_name);
+        snprintf(name, sizeof(name), "%s", joining.name);
         wifi_join_start(name, join_pw);
         memset(join_pw, 0, sizeof(join_pw));
         panel_close();
@@ -1091,7 +1089,7 @@ static int nearby_networks(const CWifiStatus *w, int y) {
         int ry = sy + i * C_ROW_H, ty = ry + (C_ROW_H - c_font_height(C_FONT_NORMAL)) / 2, here = w->state >= 3 && !strcmp(w->ssid, nets[i].ssid);
         int hover = c_ui_hover(&ui, CX, ry, CW, C_ROW_H) && !panel_draw;
         const char *right = here ? (w->state == 4 ? "Connected" : "Joining ...") : nets[i].secure == 2 ? "Cannot be joined" :
-                            join_name[0] && !strcmp(join_name, nets[i].ssid) ? "Joining ..." : nets[i].secure ? "Password" : "Open";
+                            joining.name[0] && !strcmp(joining.name, nets[i].ssid) ? "Joining ..." : nets[i].secure ? "Password" : "Open";
         if (i > 0) c_fill(&win, CX + 52, ry, CW - 68, 1, c_theme.line);
         if (hover && !here && nets[i].secure != 2) c_round_rect(&win, CX + 4, ry + 4, CW - 8, C_ROW_H - 8, 8, c_theme.surface2);
         c_draw_wifi(&win, CX + 16, ry + (C_ROW_H - 22) / 2, 22, nets[i].signal >= 66 ? 3 : nets[i].signal >= 40 ? 2 : 1, c_theme.text, c_theme.line);
@@ -1099,8 +1097,7 @@ static int nearby_networks(const CWifiStatus *w, int y) {
         c_text_right(&win, CX + CW - 16, ty, c_tr(right), C_FONT_NORMAL, here && w->state == 4 ? C_COLOR_GOOD : c_theme.text_dim);
         if (hover && ui.clicked && !here && nets[i].secure != 2 && nets[i].ssid[0]) {
             if (nets[i].secure) {                       /* a password first */
-                snprintf(join_name, sizeof(join_name), "%s", nets[i].ssid);
-                join_since = c_millis() + 3600000;      /* (not counting while it is asked) */
+                snprintf(joining.name, sizeof(joining.name), "%s", nets[i].ssid);   /* (not checked while it is asked) */
                 panel_open(wifi_password_draw);
             } else wifi_join_start(nets[i].ssid, "");
         }
@@ -1199,13 +1196,8 @@ static int network(int y) {
     c_net_info(&n);
     on = w.card == 2 && !w.off;
     if (on && c_millis() - nets_looked > 3000) { nets_looked = c_millis(); net_count = c_wifi_networks(nets, 12); if (net_count < 0) net_count = 0; }
-    if (join_name[0] && !panel_draw) {                     /* joining: did it work? */
-        if (w.state == 4 && !strcmp(w.ssid, join_name)) join_name[0] = 0;
-        else if (c_millis() - join_since > 25000) {
-            snprintf(net_msg, sizeof(net_msg), c_tr("Could not join \"%s\". Wrong password?"), join_name);
-            join_name[0] = 0;
-        }
-    }
+    if (joining.name[0] && !panel_draw && !c_wifi_join_check(&joining, &w) && joining.message[0])   /* joining: did it work? */
+        snprintf(net_msg, sizeof(net_msg), "%s", joining.message);
     if (sub == 1) return wifi_page(&w, y);
     if (sub == 2) return connection_page(&n, y);
     if (sub == 3) return connection_test(y);

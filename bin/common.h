@@ -40,6 +40,8 @@ enum { C_FOLDER, C_DIM, C_OK, C_WARN, C_OFF };
 enum { COL_TEXT, COL_DIM, COL_GREEN, COL_YELLOW, COL_ERROR, COL_FOLDER };
 void out(int color, const char *fmt, ...);
 extern int out_failed;                  /* something went to COL_ERROR: the exit status */
+void out_report(char *text);            /* a report of the kernel's, line by line: problems red, "ready" green */
+void out_sensors(void);                 /* the temperature, battery and fan sensors */
 int net_resolve(const char *name, unsigned *ip);       /* a name (or address) -> ip; says why not. 1 = ok */
 
 /* Text commands: every line of the files given (or of stdin when none) to fn.

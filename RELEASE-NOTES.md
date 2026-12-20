@@ -148,3 +148,17 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Sound:** an Intel HD Audio driver and the `sound` command.
 - **2048 threads** system-wide instead of 256.
 - **Name lookups for Linux programs fixed** (FIONREAD on UDP).
+
+## 0.9.3.0
+
+- **Java 8, 17, 21 and 25 side by side.** Programs ask the system for a Java version ("java 8", "java>=21").
+  When it is missing, Colibri asks whether to download it: size and source are shown, the package is signed and
+  checked, then the sudo password and the install. This works for every runtime, not only Java. In the Terminal:
+  `runtimes find java 8`, `runtimes need java 25`; `java` is always the newest one installed.
+- **Onyx 1.1** takes the Java that Mojang names for each Minecraft version and asks for it when it is missing.
+- **CountBird 2.5:** the formula engine is its own file and is tested on the host (41 checks). Fixed on the way:
+  `DATE()` counted with the machine's time zone and could be one day off.
+- **Cleaned up:** every duplicate from the code review now exists once (Wi-Fi joining, Undo in PageBird 2.8 and
+  PowerBird 2.9, byte and UTF-8 helpers shared by kernel and programs, the viewer skeleton, driver helpers, button
+  widths, sorting); dead boot code removed.
+- **Downloads over 48 MB** are possible for programs now (with progress).

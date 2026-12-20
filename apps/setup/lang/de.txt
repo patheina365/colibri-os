@@ -68,12 +68,8 @@ Solid
 # Internet
 Unknown maker
 = Unbekannter Hersteller
-Could not start joining.
-= Verbinden ließ sich nicht starten.
 Joining "%s" ...
 = Verbinde mit „%s“ …
-Could not join "%s". Wrong password?
-= Verbinden mit „%s“ hat nicht geklappt. Falsches Passwort?
 Connected by Wi-Fi -- address %s
 = Über WLAN verbunden – Adresse %s
 Connected by cable -- address %s

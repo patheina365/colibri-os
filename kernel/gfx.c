@@ -113,23 +113,6 @@ static void pgfx_gradient(int x, int y, int w, int h, Color top, Color bottom) {
 /* How much of pixel (px,py) lies inside the circle around (cx,cy) with radius r?
    Exact: distance from the pixel centre to the edge, in 1/256 pixel.
    Result 0..256 (256 = fully inside) -- smooth edges with 256 steps. */
-static u32 isqrt64(u64 n) {
-    u64 r = 0, b = 1ull << 62;
-    while (b > n) b >>= 2;
-    while (b) {
-        if (n >= r + b) { n -= r + b; r = (r >> 1) + b; }
-        else r >>= 1;
-        b >>= 2;
-    }
-    return (u32)r;
-}
-
-static int circle_coverage(int px, int py, int cx, int cy, int r) {
-    i64 dx = (i64)px * 256 + 128 - (i64)cx * 256, dy = (i64)py * 256 + 128 - (i64)cy * 256;
-    i64 d = (i64)r * 256 - isqrt64((u64)(dx * dx + dy * dy)) + 128;
-    return d <= 0 ? 0 : d >= 256 ? 256 : (int)d;
-}
-
 static void gfx_plot(int x, int y, u32 c, u32 a) {
     if (x < gfx_clip_x0 || y < gfx_clip_y0 || x >= gfx_clip_x1 || y >= gfx_clip_y1 || a == 0) return;
     u32 *p = gfx_back + (u64)y * phys_w + x;
@@ -149,7 +132,7 @@ static void pgfx_round_rect(int x, int y, int w, int h, int r, Color col) {
         pgfx_fill(x + r, ty, w - 2 * r, 1, col);
         pgfx_fill(x + r, by, w - 2 * r, 1, col);
         for (i = 0; i < r; i++) {
-            int d = circle_coverage(i, j, r, r, r);
+            int d = c_circle_coverage(i, j, r, r, r);
             u32 aa = a * d / 256;
             gfx_plot(x + i, ty, c, aa);
             gfx_plot(x + w - 1 - i, ty, c, aa);
@@ -170,7 +153,7 @@ static void pgfx_round_outline(int x, int y, int w, int h, int r, Color col) {
     pgfx_fill(x + w - 1, y + r, 1, h - 2 * r, col);
     for (j = 0; j < r; j++)
         for (i = 0; i < r; i++) {
-            int d = circle_coverage(i, j, r, r, r) - circle_coverage(i, j, r, r, r - 1);
+            int d = c_circle_coverage(i, j, r, r, r) - c_circle_coverage(i, j, r, r, r - 1);
             u32 aa = a * (d < 0 ? 0 : d) / 256;
             gfx_plot(x + i, y + j, c, aa);
             gfx_plot(x + w - 1 - i, y + j, c, aa);
@@ -243,10 +226,10 @@ static void box_blur_cols(u32 *b, int w, int h, int r) {
 /* Coverage of a pixel in a rectangle with round corners (0..256) */
 static int round_rect_coverage(int lx, int ly, int w, int h, int r) {
     if (r <= 0) return 256;
-    if (lx < r && ly < r) return circle_coverage(lx, ly, r, r, r);
-    if (lx >= w - r && ly < r) return circle_coverage(w - 1 - lx, ly, r, r, r);
-    if (lx < r && ly >= h - r) return circle_coverage(lx, h - 1 - ly, r, r, r);
-    if (lx >= w - r && ly >= h - r) return circle_coverage(w - 1 - lx, h - 1 - ly, r, r, r);
+    if (lx < r && ly < r) return c_circle_coverage(lx, ly, r, r, r);
+    if (lx >= w - r && ly < r) return c_circle_coverage(w - 1 - lx, ly, r, r, r);
+    if (lx < r && ly >= h - r) return c_circle_coverage(lx, h - 1 - ly, r, r, r);
+    if (lx >= w - r && ly >= h - r) return c_circle_coverage(w - 1 - lx, h - 1 - ly, r, r, r);
     return 256;
 }
 
@@ -384,8 +367,8 @@ static void pgfx_blit_scaled(int x, int y, int dw, int dh, const u32 *src, int s
             }
             if (corner) {
                 int d = 256;
-                if (lx < bottom_radius) d = circle_coverage(lx, dh - 1 - ly, bottom_radius, bottom_radius, bottom_radius);
-                else if (lx >= dw - bottom_radius) d = circle_coverage(dw - 1 - lx, dh - 1 - ly, bottom_radius, bottom_radius, bottom_radius);
+                if (lx < bottom_radius) d = c_circle_coverage(lx, dh - 1 - ly, bottom_radius, bottom_radius, bottom_radius);
+                else if (lx >= dw - bottom_radius) d = c_circle_coverage(dw - 1 - lx, dh - 1 - ly, bottom_radius, bottom_radius, bottom_radius);
                 a = a * d / 256;
             }
             row[i] = gfx_blend(row[i], p & 0xFFFFFF, a);
@@ -408,8 +391,8 @@ static void pgfx_blit(int x, int y, int w, int h, const u32 *src, int src_pitch,
             u32 p = q[i], a = use_alpha ? p >> 24 : 255;
             if (corner) {
                 int lx = i - x, d = 256;
-                if (lx < bottom_radius) d = circle_coverage(lx, h - 1 - ly, bottom_radius, bottom_radius, bottom_radius);
-                else if (lx >= w - bottom_radius) d = circle_coverage(w - 1 - lx, h - 1 - ly, bottom_radius, bottom_radius, bottom_radius);
+                if (lx < bottom_radius) d = c_circle_coverage(lx, h - 1 - ly, bottom_radius, bottom_radius, bottom_radius);
+                else if (lx >= w - bottom_radius) d = c_circle_coverage(w - 1 - lx, h - 1 - ly, bottom_radius, bottom_radius, bottom_radius);
                 a = a * d / 256;
             }
             row[i] = gfx_blend(row[i], p & 0xFFFFFF, a);
@@ -505,16 +488,6 @@ static void pgfx_drop_shadow(int x, int y, int w, int h, int r, int spread, int 
 }
 
 /* --- Text -------------------------------------------------------------- */
-static int utf8_next(const char **s) {
-    const u8 *p = (const u8 *)*s;
-    int c = *p++;
-    if (c >= 0xF0 && p[0] && p[1] && p[2]) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
-    else if (c >= 0xE0 && p[0] && p[1]) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
-    else if (c >= 0xC0 && p[0]) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
-    *s = (const char *)p;
-    return c;
-}
-
 static int glyph_index(int c) {
     int i;
     if (c >= 32 && c < 127) return c - 32;
@@ -525,7 +498,7 @@ static int glyph_index(int c) {
 
 static int p_text_width(const char *t, int font) {
     int w = 0;
-    while (*t) w += fonts[font].g[glyph_index(utf8_next(&t))].adv;
+    while (*t) w += fonts[font].g[glyph_index(c_utf8_step(&t))].adv;
     return w;
 }
 
@@ -534,7 +507,7 @@ static int pgfx_text(int x, int y, const char *t, int font, Color col) {
     int start = x, baseline = y + fn->ascent;
     u32 a = col >> 24, c = col & 0xFFFFFF;
     while (*t) {
-        const Glyph *g = &fn->g[glyph_index(utf8_next(&t))];
+        const Glyph *g = &fn->g[glyph_index(c_utf8_step(&t))];
         int gx = x + g->x0, gy = baseline + g->y0, i, j;
         for (j = 0; j < g->h; j++) {
             int py = gy + j;
@@ -690,7 +663,7 @@ static void pgfx_disc(i64 cx, i64 cy, i64 r, Color col) {
     for (y = y0; y <= y1; y++)
         for (x = x0; x <= x1; x++) {
             i64 dx = (i64)x * 256 + 128 - cx, dy = (i64)y * 256 + 128 - cy;
-            u32 k = edge_cover(r - (i64)isqrt64((u64)(dx * dx + dy * dy)));
+            u32 k = edge_cover(r - (i64)c_isqrt64((u64)(dx * dx + dy * dy)));
             if (k) gfx_plot(x, y, c, a * k / 256);
         }
 }
@@ -713,7 +686,7 @@ static void pgfx_line(i64 ax, i64 ay, i64 bx, i64 by, i64 width, Color col) {
             }
             qx = px - (len2 ? ex * t / len2 : 0);
             qy = py - (len2 ? ey * t / len2 : 0);
-            k = edge_cover(half - (i64)isqrt64((u64)(qx * qx + qy * qy)));
+            k = edge_cover(half - (i64)c_isqrt64((u64)(qx * qx + qy * qy)));
             if (k) gfx_plot(x, y, c, a * k / 256);
         }
 }

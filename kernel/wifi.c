@@ -65,7 +65,6 @@ static SYSV void wfc_log(const char *line) {
     if (wf_said_n && wf_said[wf_said_n - 1] != '\n') wf_said[wf_said_n++] = '\n';
     wf_said[wf_said_n] = 0;
 }
-static SYSV const void *wfc_file(const char *path, wfb_u64 *size) { return module_file(path, (u64 *)size); }
 static SYSV void wfc_rx(const void *frame, wfb_u32 len) {
     int next = (wf_head + 1) % WF_RING;
     if (len > sizeof(wf_ring[0]) || next == wf_tail) return;     /* full: dropped */
@@ -74,14 +73,9 @@ static SYSV void wfc_rx(const void *frame, wfb_u32 len) {
     __sync_synchronize();                    /* first the frame, then the sign that it is there */
     wf_head = next;
 }
-static SYSV wfb_u64 wfc_random(void) {
-    u64 f = irq_save(), v = random_u64();
-    irq_restore(f);
-    return v;
-}
 static const WfColibri wf_colibri = {
     WIFIMOD_VERSION, wfc_log, bridge_pages_alloc, bridge_pages_free, bridge_pci_read, bridge_pci_write,
-    bridge_map, bridge_time_ns, wfc_file, wfc_rx, wfc_random,
+    bridge_map, bridge_time_ns, bridge_file, wfc_rx, bridge_random,
 };
 
 /* --- Calling the module (only ever from the worker: one thing at a time) ---- */

@@ -6,15 +6,13 @@
 #include <math.h>
 #include "browser.h"
 
-static unsigned le16(const unsigned char *p) { return p[0] | p[1] << 8; }
-static unsigned le32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 
 /* an .ico picture stored as a bitmap without file header (32, 24, 8 or 4 bits) */
 static uint32_t *ico_dib(const unsigned char *d, size_t n, int *W, int *H, int *alpha) {
     if (n < 40) return 0;
-    unsigned hs = le32(d);
-    int w = (int)le32(d + 4), h = (int)le32(d + 8) / 2, bpp = le16(d + 14);
-    unsigned colors = le32(d + 32);
+    unsigned hs = c_le32(d);
+    int w = (int)c_le32(d + 4), h = (int)c_le32(d + 8) / 2, bpp = c_le16(d + 14);
+    unsigned colors = c_le32(d + 32);
     if (hs < 40 || hs > n || w <= 0 || h <= 0 || w > 512 || h > 512) return 0;
     if (bpp != 32 && bpp != 24 && bpp != 8 && bpp != 4) return 0;
     const unsigned char *pal = d + hs;
@@ -31,11 +29,11 @@ static uint32_t *ico_dib(const unsigned char *d, size_t n, int *W, int *H, int *
         const unsigned char *row = px + stride * (h - 1 - y);     /* bottom-up */
         for (int x = 0; x < w; x++) {
             uint32_t c;
-            if (bpp == 32) { c = le32(row + x * 4); if (c >> 24) any_alpha = 1; }
+            if (bpp == 32) { c = c_le32(row + x * 4); if (c >> 24) any_alpha = 1; }
             else if (bpp == 24) c = 0xFF000000u | row[x * 3] | row[x * 3 + 1] << 8 | row[x * 3 + 2] << 16;
             else {
                 unsigned i = bpp == 8 ? row[x] : (row[x / 2] >> (x & 1 ? 0 : 4)) & 15;
-                c = i < npal ? (0xFF000000u | le32(pal + i * 4)) : 0xFF000000u;
+                c = i < npal ? (0xFF000000u | c_le32(pal + i * 4)) : 0xFF000000u;
             }
             out[(size_t)y * w + x] = c;
         }
@@ -55,7 +53,7 @@ static uint32_t *ico_dib(const unsigned char *d, size_t n, int *W, int *H, int *
 
 /* .ico: several sizes in one file -- take the one nearest to 64 pixels */
 static uint32_t *ico_decode(const unsigned char *d, size_t n, int *W, int *H, int *alpha) {
-    int count = le16(d + 4), best = -1, best_score = 1 << 30;
+    int count = c_le16(d + 4), best = -1, best_score = 1 << 30;
     for (int i = 0; i < count && 6 + i * 16 + 16 <= (int)n; i++) {
         const unsigned char *e = d + 6 + i * 16;
         int w = e[0] ? e[0] : 256;
@@ -64,7 +62,7 @@ static uint32_t *ico_decode(const unsigned char *d, size_t n, int *W, int *H, in
     }
     if (best < 0) return 0;
     const unsigned char *e = d + 6 + best * 16;
-    size_t size = le32(e + 8), off = le32(e + 12);
+    size_t size = c_le32(e + 8), off = c_le32(e + 12);
     if (off >= n || size > n - off) return 0;
     const unsigned char *p = d + off;
     if (size >= 8 && !memcmp(p, "\x89PNG", 4)) return c_image_decode(p, size, W, H, alpha);

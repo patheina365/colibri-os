@@ -57,9 +57,9 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 
 | Package | Version | What it is | Size |
 |---|---|---|---|
-| [CountBird](../../tree/package/countbird) | 2.4 | Spreadsheets made simple: formulas with SUM, AVERAGE, IF and more, formats, sorting, undo and redo - saves as .count or .csv | 0.4 MB |
-| [PageBird](../../tree/package/pagebird) | 2.7 | Write letters, homework and reports on real A4 pages: bold, italic, underline, fonts, sizes, colours, headings, lists, alignment, undo and redo | 0.3 MB |
-| [PowerBird](../../tree/package/powerbird) | 2.8 | Make presentations like the real thing: slides, text, shapes and pictures, 7 designs, 14 transitions, animations and a Designer - and show them full screen | 0.4 MB |
+| [CountBird](../../tree/package/countbird) | 2.5 | Spreadsheets made simple: formulas with SUM, AVERAGE, IF and more, formats, sorting, undo and redo - saves as .count or .csv | 0.4 MB |
+| [PageBird](../../tree/package/pagebird) | 2.8 | Write letters, homework and reports on real A4 pages: bold, italic, underline, fonts, sizes, colours, headings, lists, alignment, undo and redo | 0.3 MB |
+| [PowerBird](../../tree/package/powerbird) | 2.9 | Make presentations like the real thing: slides, text, shapes and pictures, 7 designs, 14 transitions, animations and a Designer - and show them full screen | 0.4 MB |
 
 ### Tools
 
@@ -73,7 +73,10 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 | Package | Version | What it is | Size |
 |---|---|---|---|
 | [Firefox](../../tree/package/firefox) | 153.9.0esr-1 | The real Firefox from Mozilla, unchanged: the Linux build of Firefox ESR, running on Colibri's Linux layer | 300.4 MB |
-| [Java](../../tree/package/java) | 21.0.13-3 | Java 21 for programs written in Java | 159.0 MB |
+| [Java 17](../../tree/package/java-17) | 17.0.21-2 | Java 17 (LTS) for programs written in Java, e.g | 136.4 MB |
+| [Java 21](../../tree/package/java-21) | 21.0.13-3 | Java 21 (LTS) for programs written in Java, e.g | 159.0 MB |
+| [Java 25](../../tree/package/java-25) | 25.0.5-2 | Java 25 (LTS) for programs written in Java, e.g | 191.9 MB |
+| [Java 8](../../tree/package/java-8) | 8.0.514-1 | Java 8 (LTS) for programs written in Java, e.g | 104.8 MB |
 | [Linux Base](../../tree/package/linux) | 2.3 | What Linux programs need to start: glibc 2.41 from Debian, the C library almost every Linux program is built for (Java, Python, graphics drivers ...), what they need for windows: Wayland's library and the keyboard descriptions (xkb), and small building blocks many programs share, once for all: the C++ library, glib and zlib | 7.4 MB |
 | [Python](../../tree/package/python) | 3.13.18-4 | Python 3.13 for scripts and programs written in Python: python3 and python in the Terminal, pip for packages (python3 -m pip install --user NAME) | 47.3 MB |
 | [Linux Sound](../../tree/package/sound) | 1.2.14-2 | Sound for Linux programs: ALSA's library (libasound), the way Linux programs play sound, and PulseAudio's library made on top of it (apulse), for programs like Firefox | 3.5 MB |
@@ -90,7 +93,7 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 
 | Package | Version | What it is | Size |
 |---|---|---|---|
-| [Onyx](../../tree/package/onyx) | 1.0 | Every Minecraft version from Mojang, Fabric and mods from Modrinth in one click, sign-in with your Microsoft account (or an offline name) | 0.8 MB |
+| [Onyx](../../tree/package/onyx) | 1.1 | Every Minecraft version from Mojang, Fabric and mods from Modrinth in one click, sign-in with your Microsoft account (or an offline name) | 0.8 MB |
 <!-- /packages -->
 
 If a PC restarts again and again while Colibri starts, put an empty file

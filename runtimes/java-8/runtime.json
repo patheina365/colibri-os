@@ -1,0 +1,12 @@
+{
+  "name": "Java 8",
+  "family": "java",
+  "group": "Runtimes",
+  "version": "8.0.514-1",
+  "author": "Eclipse Adoptium",
+  "description": "Java 8 (LTS) for programs written in Java, e.g. Minecraft up to 1.16 and old mods. Official Temurin build for Linux (glibc), running on Colibri's Linux layer.",
+  "folder": "extern.nosync/linux-dl/java-glibc/root/jdk8u514-b01-jre",
+  "needs": [
+    "linux"
+  ]
+}

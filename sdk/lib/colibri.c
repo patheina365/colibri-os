@@ -246,6 +246,26 @@ char *c_paste_text(size_t *n) {
 int c_meminfo(CMemInfo *m) { return (int)c_syscall(SYS_MEMINFO, (long)m, 0, 0, 0, 0); }
 int c_wifi(int what, char *text, int max) { return (int)c_syscall(SYS_WIFI, what, (long)text, max, 0, 0); }
 int c_wifi_status(CWifiStatus *st) { return c_wifi(7, (char *)st, sizeof(*st)) == (int)sizeof(*st) ? 0 : -1; }
+
+int c_wifi_join_start(CWifiJoin *j, const char *name, const char *password) {
+    snprintf(j->name, sizeof(j->name), "%s", name);
+    j->since = c_millis();
+    j->message[0] = 0;
+    if (c_wifi_join(name, password) == 0) return 0;
+    snprintf(j->message, sizeof(j->message), c_tr("Could not start joining \"%s\"."), name);
+    j->name[0] = 0;
+    return -1;
+}
+
+/* joined (the card is connected to it), or no luck within 25 seconds */
+int c_wifi_join_check(CWifiJoin *j, const CWifiStatus *status) {
+    if (!j->name[0]) return 0;
+    if (status->state == 4 && !strcmp(status->ssid, j->name)) { j->name[0] = 0; j->message[0] = 0; return 0; }
+    if (c_millis() - j->since <= 25000) return 1;
+    snprintf(j->message, sizeof(j->message), c_tr("Could not join \"%s\". Wrong password?"), j->name);
+    j->name[0] = 0;
+    return 0;
+}
 int c_wifi_networks(CWifiNet *list, int max) { int n = c_wifi(8, (char *)list, max * (int)sizeof(CWifiNet)); return n < 0 ? 0 : n; }
 int c_wifi_join(const char *name, const char *password) {
     char buf[128], out[512];
@@ -603,23 +623,6 @@ static void p_fill(CWindow *win, int x, int y, int w, int h, CColor c) {
 
 /* How much of a pixel lies inside a circle: exact distance from the pixel
    centre to the edge, in 1/256 pixel. Result 0..256 -> 256 smooth steps. */
-static uint32_t isqrt64(uint64_t n) {
-    uint64_t r = 0, b = 1ull << 62;
-    while (b > n) b >>= 2;
-    while (b) {
-        if (n >= r + b) { n -= r + b; r = (r >> 1) + b; }
-        else r >>= 1;
-        b >>= 2;
-    }
-    return (uint32_t)r;
-}
-
-static int coverage(int px, int py, int cx, int cy, int r) {
-    int64_t dx = (int64_t)px * 256 + 128 - (int64_t)cx * 256, dy = (int64_t)py * 256 + 128 - (int64_t)cy * 256;
-    int64_t d = (int64_t)r * 256 - isqrt64((uint64_t)(dx * dx + dy * dy)) + 128;
-    return d <= 0 ? 0 : d >= 256 ? 256 : (int)d;
-}
-
 static void p_round_rect(CWindow *win, int x, int y, int w, int h, int r, CColor c) {
     int i, j;
     if (r * 2 > w) r = w / 2;
@@ -630,7 +633,7 @@ static void p_round_rect(CWindow *win, int x, int y, int w, int h, int r, CColor
         p_fill(win, x + r, y + j, w - 2 * r, 1, c);
         p_fill(win, x + r, y + h - 1 - j, w - 2 * r, 1, c);
         for (i = 0; i < r; i++) {
-            uint32_t a = coverage(i, j, r, r, r) * 255 / 256;
+            uint32_t a = c_circle_coverage(i, j, r, r, r) * 255 / 256;
             if (!a) continue;
             plot(win, x + i, y + j, c, a);
             plot(win, x + w - 1 - i, y + j, c, a);
@@ -650,7 +653,7 @@ static void p_round_outline(CWindow *win, int x, int y, int w, int h, int r, CCo
     p_fill(win, x + w - 1, y + r, 1, h - 2 * r, c);
     for (j = 0; j < r; j++)
         for (i = 0; i < r; i++) {
-            int d = coverage(i, j, r, r, r) - coverage(i, j, r, r, r - 1);
+            int d = c_circle_coverage(i, j, r, r, r) - c_circle_coverage(i, j, r, r, r - 1);
             uint32_t a = (d < 0 ? 0 : d) * 255 / 256;
             if (!a) continue;
             plot(win, x + i, y + j, c, a);
@@ -999,6 +1002,18 @@ static CColor brighten(CColor c, int by) {
 
 /* Buttons and fields get a little depth: a soft line below, a light edge on
    top, a thin border -- like on the Mac. */
+/* how wide a button must be for its (translated) label, at least min */
+int c_button_width(const char *label, int min) {
+    int w = c_text_width(c_tr(label), C_FONT_BOLD) + 28;
+    return w > min ? w : min;
+}
+
+/* the order of a file list: folders first, then by name without caring about capitals (for qsort) */
+int c_name_order(int a_folder, const char *a, int b_folder, const char *b) {
+    if (a_folder != b_folder) return b_folder - a_folder;
+    return strcasecmp(a, b);
+}
+
 int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text, int style) {
     /* The same shape language as the cards (c_row_group) and fields: flat, softly rounded, no frame, no shadow.
        style 1: the main button, in the accent colour; 0: a quiet one in the "a bit stronger" surface colour */

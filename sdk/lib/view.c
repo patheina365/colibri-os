@@ -553,3 +553,29 @@ int c_quick_look(CWindow *parent, const char *const *files, int n, int *at) {
     if (open_it) c_open_path(files[i]);
     return 1;
 }
+
+/* --- A viewer that is one text view ----------------------------------------------- */
+static CTextView **tv;
+
+static void tv_draw(CWindow *c, CUi *ui) { c_textview_draw(*tv, c, ui, 0, 0, c->w, c->h); }
+static int tv_event(const CEvent *e, CUi *ui) { (void)ui; return c_textview_event(*tv, e); }
+static int tv_command(int what, int number, const char *text) {
+    size_t n;
+    char *t;
+    if (what != C_VIEW_COPY) return c_textview_do(*tv, what, number, text);
+    t = c_textview_marked(*tv, &n);                 /* (a viewer may not touch the clipboard: its host does) */
+    c_viewer_give_text(t, n);
+    free(t);
+    return 0;
+}
+static void tv_info(CViewInfo *i) {
+    i->zoom = c_textview_font_size(*tv) * 100 / 14;
+    c_textview_found(*tv, &i->found, &i->found_at);
+}
+
+int c_textview_viewer(int (*open)(const char *path, int w, int h, CViewInfo *info), CTextView **view, int argc, char **argv) {
+    static CViewer v = {C_VIEW_CAN_ZOOM | C_VIEW_CAN_FIND | C_VIEW_CAN_COPY, 0, tv_draw, tv_event, tv_command, tv_info, 0};
+    tv = view;
+    v.open = open;
+    return c_viewer_main(&v, argc, argv);
+}

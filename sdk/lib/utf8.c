@@ -1,15 +1,7 @@
 /* Colibri SDK -- text is UTF-8: one character can be up to 4 bytes */
 #include "colibri.h"
 
-int c_utf8_decode(const char **s) {
-    const unsigned char *p = (const unsigned char *)*s;
-    int c = *p++;
-    if (c >= 0xF0 && p[0] && p[1] && p[2]) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
-    else if (c >= 0xE0 && p[0] && p[1]) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
-    else if (c >= 0xC0 && p[0]) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
-    *s = (const char *)p;
-    return c;
-}
+int c_utf8_decode(const char **s) { return c_utf8_step(s); }   /* (sdk/shared.h: the kernel reads text the same way) */
 int c_utf8_encode(char *dst, int c) {
     if (c < 0x80) { dst[0] = (char)c; return 1; }
     if (c < 0x800) { dst[0] = (char)(0xC0 | (c >> 6)); dst[1] = (char)(0x80 | (c & 63)); return 2; }

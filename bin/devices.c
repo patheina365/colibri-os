@@ -8,17 +8,6 @@
 static int argc_;
 static char **argv_;
 
-static void out_lines(char *text) {
-    char *line, *end;
-    for (line = text; *line; line = end + 1) {
-        end = strchr(line, '\n');
-        if (end) *end = 0;
-        out(strstr(line, "not ") || strstr(line, "No ") || strstr(line, "stopped") ? COL_ERROR :
-            strstr(line, "ready") || strstr(line, "connected --") ? COL_GREEN : COL_TEXT, "%s", line);
-        if (!end) break;
-    }
-}
-
 static void b_devices(void) {
         char t[1200];
         int what = argc_ < 2 ? 0 : !strcmp(argv_[1], "off") ? 3 : !strcmp(argv_[1], "usual") ? 4
@@ -33,7 +22,7 @@ static void b_devices(void) {
             out(COL_YELLOW, "Check new keyboards and mice: %s", mode == 0 ? "off (every one works at once)"
                 : mode == 2 ? "on (only the remembered ones work; a new one must show a code)"
                 : "usual (the ones there at start work; one plugged in later must show a code)");
-            if (l && l[1]) { out(COL_TEXT, "Remembered:"); out_lines(l + 1); }
+            if (l && l[1]) { out(COL_TEXT, "Remembered:"); out_report(l + 1); }
             else out(COL_DIM, "Nothing remembered yet.");
             out(COL_DIM, "sudo devices on | off | usual | forget");
         }

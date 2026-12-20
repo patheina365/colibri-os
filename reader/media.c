@@ -11,12 +11,6 @@
 #include "reader.h"
 
 typedef struct { const unsigned char *d; size_t n; } Mem;
-static unsigned be16(const unsigned char *p) { return (unsigned)p[0] << 8 | p[1]; }
-static uint32_t be32(const unsigned char *p) { return (uint32_t)be16(p) << 16 | be16(p + 2); }
-static uint64_t be64(const unsigned char *p) { return (uint64_t)be32(p) << 32 | be32(p + 4); }
-static unsigned le16(const unsigned char *p) { return p[0] | (unsigned)p[1] << 8; }
-static uint32_t le32(const unsigned char *p) { return le16(p) | (uint32_t)le16(p + 2) << 16; }
-static uint64_t le64(const unsigned char *p) { return le32(p) | (uint64_t)le32(p + 4) << 32; }
 
 static int fd_get(int fd, uint64_t at, void *buf, size_t n) {     /* how many bytes there are */
     size_t got = 0;
@@ -56,13 +50,13 @@ static void comment(CMediaInfo *m, const char *s, size_t n) {    /* "TITLE=..." 
 static void comments(CMediaInfo *m, const unsigned char *p, size_t n) {   /* vendor, count, entries (little endian lengths) */
     size_t at;
     uint32_t count;
-    if (n < 8 || le32(p) > n - 8) return;
-    at = 4 + le32(p);
+    if (n < 8 || c_le32(p) > n - 8) return;
+    at = 4 + c_le32(p);
     if (at + 4 > n) return;
-    count = le32(p + at);
+    count = c_le32(p + at);
     at += 4;
     for (uint32_t i = 0; i < count && i < 1000 && at + 4 <= n; i++) {
-        uint32_t l = le32(p + at);
+        uint32_t l = c_le32(p + at);
         if (l > n - at - 4) break;
         comment(m, (const char *)p + at + 4, l);
         at += 4 + l;
@@ -76,7 +70,7 @@ static void id3(CMediaInfo *m, const unsigned char *d, size_t n) {
     if (size > n - 10) size = n - 10;
     while (at + 10 <= size + 10) {
         const unsigned char *f = d + at;
-        size_t fs = ver >= 4 ? (size_t)(f[4] & 127) << 21 | (size_t)(f[5] & 127) << 14 | (size_t)(f[6] & 127) << 7 | (f[7] & 127) : be32(f + 4);
+        size_t fs = ver >= 4 ? (size_t)(f[4] & 127) << 21 | (size_t)(f[5] & 127) << 14 | (size_t)(f[6] & 127) << 7 | (f[7] & 127) : c_be32(f + 4);
         if (!f[0] || fs > size + 10 - at - 10) break;
         if (fs > 1) {
             char *to = !memcmp(f, "TIT2", 4) ? m->title : !memcmp(f, "TPE1", 4) ? m->artist : !memcmp(f, "TALB", 4) ? m->album : !memcmp(f, "TYER", 4) || !memcmp(f, "TDRC", 4) ? m->year : 0;
@@ -99,7 +93,7 @@ static void mp3(CMediaInfo *m, int fd, const unsigned char *d, size_t n, uint64_
         snprintf(m->codec, sizeof(m->codec), "MP3");
         m->rate = rate; m->channels = mono ? 1 : 2; m->kbits = br;
         if (at + 4 + side + 16 <= n && (!memcmp(d + at + 4 + side, "Xing", 4) || !memcmp(d + at + 4 + side, "Info", 4)) && (d[at + 4 + side + 7] & 1) && rate)
-            m->seconds = (double)be32(d + at + 4 + side + 8) * (ver ? 576 : 1152) / rate;      /* frames, from the Xing head */
+            m->seconds = (double)c_be32(d + at + 4 + side + 8) * (ver ? 576 : 1152) / rate;      /* frames, from the Xing head */
         else if (br) m->seconds = (double)(size - at) * 8 / (br * 1000.0);
     }
     (void)tag;
@@ -115,10 +109,10 @@ static void mp3(CMediaInfo *m, int fd, const unsigned char *d, size_t n, uint64_
 static void mp4_box(CMediaInfo *m, const unsigned char *d, size_t n, int depth, uint32_t handler) {
     size_t at = 0;
     while (at + 8 <= n && depth < 12) {
-        uint64_t size = be32(d + at);
+        uint64_t size = c_be32(d + at);
         size_t head = 8;
         const unsigned char *b;
-        if (size == 1 && at + 16 <= n) { size = be64(d + at + 8); head = 16; }
+        if (size == 1 && at + 16 <= n) { size = c_be64(d + at + 8); head = 16; }
         if (size == 0) size = n - at;
         if (size < head || size > n - at) break;
         b = d + at + head;
@@ -129,14 +123,14 @@ static void mp4_box(CMediaInfo *m, const unsigned char *d, size_t n, int depth, 
             else if (!memcmp(t, "trak", 4)) mp4_box(m, b, bn, depth + 1, 0);
             else if (!memcmp(t, "meta", 4) && bn > 4) mp4_box(m, b + 4, bn - 4, depth + 1, handler);
             else if (!memcmp(t, "mvhd", 4) && bn >= 32) {
-                uint32_t scale = b[0] == 1 ? be32(b + 20) : be32(b + 12);
-                uint64_t dur = b[0] == 1 ? be64(b + 24) : be32(b + 16);
+                uint32_t scale = b[0] == 1 ? c_be32(b + 20) : c_be32(b + 12);
+                uint64_t dur = b[0] == 1 ? c_be64(b + 24) : c_be32(b + 16);
                 if (scale) m->seconds = (double)dur / scale;
             } else if (!memcmp(t, "tkhd", 4) && bn >= 84) {
                 size_t o = b[0] == 1 ? 88 : 76;
-                if (bn >= o + 8 && be32(b + o) >> 16 && !m->width) { m->width = (int)(be32(b + o) >> 16); m->height = (int)(be32(b + o + 4) >> 16); }
+                if (bn >= o + 8 && c_be32(b + o) >> 16 && !m->width) { m->width = (int)(c_be32(b + o) >> 16); m->height = (int)(c_be32(b + o + 4) >> 16); }
             } else if (!memcmp(t, "hdlr", 4) && bn >= 12) {
-                handler = be32(b + 8);
+                handler = c_be32(b + 8);
                 /* the rest of the track comes after its hdlr box: the caller goes on with it */
                 mp4_box(m, d + at + (size_t)size, n - at - (size_t)size, depth + 1, handler);
                 return;
@@ -146,11 +140,11 @@ static void mp4_box(CMediaInfo *m, const unsigned char *d, size_t n, int depth, 
                 if (handler == 0x76696465 && !m->codec2[0]) snprintf(m->codec2, sizeof(m->codec2), "%s", c);     /* "vide" */
                 if (handler == 0x736F756E && !m->codec[0]) {                                                       /* "soun" */
                     snprintf(m->codec, sizeof(m->codec), "%s", c);
-                    if (bn >= 8 + 36) { m->channels = (int)be16(e + 24); m->rate = (int)(be32(e + 32) >> 16); }
+                    if (bn >= 8 + 36) { m->channels = (int)c_be16(e + 24); m->rate = (int)(c_be32(e + 32) >> 16); }
                 }
             } else if ((t[0] == 0xA9 && (!memcmp(t + 1, "nam", 3) || !memcmp(t + 1, "ART", 3) || !memcmp(t + 1, "alb", 3) || !memcmp(t + 1, "day", 3))) && bn > 16 && !memcmp(b + 4, "data", 4)) {
                 char *to = t[1] == 'n' ? m->title : t[1] == 'A' ? m->artist : t[1] == 'a' ? m->album : m->year;
-                tag_text(3, b + 16, bn - 16 < be32(b) - 16 ? bn - 16 : be32(b) - 16, to, to == m->year ? (int)sizeof(m->year) : (int)sizeof(m->title));
+                tag_text(3, b + 16, bn - 16 < c_be32(b) - 16 ? bn - 16 : c_be32(b) - 16, to, to == m->year ? (int)sizeof(m->year) : (int)sizeof(m->title));
                 if (to == m->year && strlen(m->year) > 4) m->year[4] = 0;
             }
         }
@@ -163,8 +157,8 @@ static void mp4(CMediaInfo *m, int fd, uint64_t size) {
     for (int i = 0; i < 1000 && at + 8 <= size; i++) {             /* the boxes on top: the one called moov */
         uint64_t s;
         if (fd_get(fd, at, h, 16) < 8) break;
-        s = be32(h);
-        if (s == 1) s = be64(h + 8);
+        s = c_be32(h);
+        if (s == 1) s = c_be64(h + 8);
         if (s == 0) s = size - at;
         if (s < 8 || s > size - at) break;
         if (!memcmp(h + 4, "moov", 4) && s < ((uint64_t)32 << 20)) {
@@ -191,8 +185,8 @@ static int ebml_num(const unsigned char *d, size_t n, size_t *at, uint64_t *v, i
     return len;
 }
 static double ebml_float(const unsigned char *p, size_t n) {
-    if (n == 4) { uint32_t u = be32(p); float f; memcpy(&f, &u, 4); return f; }
-    if (n == 8) { uint64_t u = be64(p); double f; memcpy(&f, &u, 8); return f; }
+    if (n == 4) { uint32_t u = c_be32(p); float f; memcpy(&f, &u, 4); return f; }
+    if (n == 8) { uint64_t u = c_be64(p); double f; memcpy(&f, &u, 8); return f; }
     return 0;
 }
 static void mkv_walk(CMediaInfo *m, const unsigned char *d, size_t n, int depth, double *scale, double *duration, int *video) {
@@ -236,10 +230,10 @@ static void wav(CMediaInfo *m, const unsigned char *d, size_t n, uint64_t size) 
     uint32_t byte_rate = 0;
     snprintf(m->kind, sizeof(m->kind), "WAV");
     for (size_t at = 12; at + 8 <= n;) {
-        uint32_t cs = le32(d + at + 4);
+        uint32_t cs = c_le32(d + at + 4);
         if (!memcmp(d + at, "fmt ", 4) && cs >= 16 && at + 24 <= n) {
-            unsigned fmt = le16(d + at + 8);
-            m->channels = (int)le16(d + at + 10); m->rate = (int)le32(d + at + 12); byte_rate = le32(d + at + 16); m->bits = (int)le16(d + at + 22);
+            unsigned fmt = c_le16(d + at + 8);
+            m->channels = (int)c_le16(d + at + 10); m->rate = (int)c_le32(d + at + 12); byte_rate = c_le32(d + at + 16); m->bits = (int)c_le16(d + at + 22);
             snprintf(m->codec, sizeof(m->codec), "%s", fmt == 1 ? "PCM" : fmt == 3 ? "PCM (float)" : fmt == 0xFFFE ? "PCM (extensible)" : fmt == 0x55 ? "MP3" : "other");
         } else if (!memcmp(d + at, "data", 4) && byte_rate) { m->seconds = (double)(cs > size - at - 8 ? size - at - 8 : cs) / byte_rate; break; }
         if (cs > size) break;
@@ -252,8 +246,8 @@ static void avi(CMediaInfo *m, const unsigned char *d, size_t n) {
     for (size_t at = 12; at + 8 <= n; at++) {
         if (!memcmp(d + at, "avih", 4) && at + 8 + 40 <= n) {
             const unsigned char *h = d + at + 8;
-            uint32_t us = le32(h), frames = le32(h + 16);
-            m->width = (int)le32(h + 32); m->height = (int)le32(h + 36);
+            uint32_t us = c_le32(h), frames = c_le32(h + 16);
+            m->width = (int)c_le32(h + 32); m->height = (int)c_le32(h + 36);
             m->seconds = (double)frames * us / 1e6;
         }
         if (!memcmp(d + at, "strh", 4) && at + 8 + 8 <= n) {
@@ -273,7 +267,7 @@ static void flac(CMediaInfo *m, const unsigned char *d, size_t n) {
         const unsigned char *b = d + at + 4;
         if (len > n - at - 4) break;
         if (type == 0 && len >= 18) {
-            uint64_t total = ((uint64_t)(b[13] & 15) << 32) | be32(b + 14);
+            uint64_t total = ((uint64_t)(b[13] & 15) << 32) | c_be32(b + 14);
             m->rate = (int)((uint32_t)b[10] << 12 | (uint32_t)b[11] << 4 | b[12] >> 4);
             m->channels = ((b[12] >> 1) & 7) + 1;
             m->bits = (((b[12] & 1) << 4) | (b[13] >> 4)) + 1;
@@ -295,8 +289,8 @@ static void ogg(CMediaInfo *m, int fd, const unsigned char *d, size_t n, uint64_
         if (body + len > n) break;
         {
             const unsigned char *p = d + body;
-            if (len >= 16 && !memcmp(p, "\001vorbis", 7)) { snprintf(m->codec, sizeof(m->codec), "Vorbis"); m->channels = p[11]; m->rate = (int)le32(p + 12); }
-            else if (len >= 16 && !memcmp(p, "OpusHead", 8)) { snprintf(m->codec, sizeof(m->codec), "Opus"); m->channels = p[9]; m->rate = (int)le32(p + 12); opus = 1; }
+            if (len >= 16 && !memcmp(p, "\001vorbis", 7)) { snprintf(m->codec, sizeof(m->codec), "Vorbis"); m->channels = p[11]; m->rate = (int)c_le32(p + 12); }
+            else if (len >= 16 && !memcmp(p, "OpusHead", 8)) { snprintf(m->codec, sizeof(m->codec), "Opus"); m->channels = p[9]; m->rate = (int)c_le32(p + 12); opus = 1; }
             else if (len > 7 && !memcmp(p, "\003vorbis", 7)) comments(m, p + 7, len - 7);
             else if (len > 8 && !memcmp(p, "OpusTags", 8)) comments(m, p + 8, len - 8);
         }
@@ -307,7 +301,7 @@ static void ogg(CMediaInfo *m, int fd, const unsigned char *d, size_t n, uint64_
         unsigned char *t = malloc(tail);
         if (t && fd_get(fd, size - tail, t, tail) == (int)tail)
             for (size_t i = tail >= 14 ? tail - 14 : 0; i > 0; i--)
-                if (!memcmp(t + i, "OggS", 4)) { uint64_t g = le64(t + i + 6); int r = opus ? 48000 : m->rate; if (r && g != ~0ull) m->seconds = (double)g / r; break; }
+                if (!memcmp(t + i, "OggS", 4)) { uint64_t g = c_le64(t + i + 6); int r = opus ? 48000 : m->rate; if (r && g != ~0ull) m->seconds = (double)g / r; break; }
         free(t);
     }
 }
@@ -329,12 +323,12 @@ int c_media_info(const char *path, CMediaInfo *m, char *why, int max) {
     else if (n >= 4 && !memcmp(d, "OggS", 4)) ogg(m, fd, d, n, size);
     else if (n >= 14 && !memcmp(d, "MThd", 4)) {
         snprintf(m->kind, sizeof(m->kind), "MIDI");
-        m->tracks = (int)be16(d + 10);
-        m->format = (int)be16(d + 8);
+        m->tracks = (int)c_be16(d + 10);
+        m->format = (int)c_be16(d + 8);
     } else if (n >= 12 && !memcmp(d + 4, "ftyp", 4)) {
         snprintf(m->kind, sizeof(m->kind), "MPEG-4");
         mp4(m, fd, size);
-    } else if (n >= 4 && be32(d) == 0x1A45DFA3) {
+    } else if (n >= 4 && c_be32(d) == 0x1A45DFA3) {
         double scale = 1000000, duration = 0;
         int video = 0;
         snprintf(m->kind, sizeof(m->kind), "Matroska");

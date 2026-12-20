@@ -221,6 +221,7 @@ struct CFetch {
     CBuf in;                         /* bytes not handled yet */
     uint64_t last_activity;
     int redirects;
+    long long max_body;             /* 0 = MAX_BODY (c_fetch_allow) */
     /* the answer */
     int status;
     long content_length;
@@ -489,11 +490,13 @@ static int parse_head(CFetch *f, size_t end) {
     return 0;
 }
 
+static size_t body_limit(const CFetch *f) { return f->max_body > 0 ? (size_t)f->max_body : MAX_BODY; }
+
 /* move the received body bytes from f->in into f->body; returns 1 when the body is complete */
 static int take_body(CFetch *f) {
     if (!f->chunked) {
         if (f->in.len) {
-            if (f->body.len + f->in.len > MAX_BODY) return -1;
+            if (f->body.len + f->in.len > body_limit(f)) return -1;
             c_buf_add(&f->body, f->in.data, f->in.len);
             f->in.len = 0;
         }
@@ -518,7 +521,7 @@ static int take_body(CFetch *f) {
             size_t have = f->in.len - pos;
             if (!have) break;
             size_t take = have < (size_t)f->chunk_left ? have : (size_t)f->chunk_left;
-            if (f->body.len + take > MAX_BODY) return -1;
+            if (f->body.len + take > body_limit(f)) return -1;
             c_buf_add(&f->body, f->in.data + pos, take);
             pos += take;
             f->chunk_left -= (long)take;
@@ -709,6 +712,14 @@ int c_fetch_pump(CFetch *f) {
 
 int c_fetch_done(const CFetch *f) { return f->state == F_DONE || f->state == F_ERROR; }
 int c_fetch_ok(const CFetch *f) { return f->state == F_DONE; }
+/* a bigger answer than MAX_BODY is fine for this one (a package of some 100 MB; it is held in memory) */
+void c_fetch_allow(CFetch *f, long long bytes) { if (f) f->max_body = bytes; }
+
+/* bytes of the body so far, and how many there will be (-1: the server did not say) -- for a progress bar */
+long long c_fetch_progress(const CFetch *f, long long *total) {
+    if (total) *total = f->state >= F_BODY ? f->content_length : -1;
+    return f->state >= F_BODY ? (long long)f->body.len : 0;
+}
 int c_fetch_status(const CFetch *f) { return f->status; }
 const char *c_fetch_error(const CFetch *f) { return f->error; }
 const char *c_fetch_detail(const CFetch *f) { return f->detail; }

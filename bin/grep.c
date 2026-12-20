@@ -5,14 +5,8 @@
 static int opt_i, opt_n, opt_v, opt_c, opt_r, found, count, line_no, many;
 static const char *pat, *label;
 
-static const char *find_nocase(const char *h, const char *n) {
-    size_t l = strlen(n);
-    for (; *h; h++) if (!strncasecmp(h, n, l)) return h;
-    return l ? 0 : h;
-}
-
 static void line(const char *t, const char *file) {
-    int m = (opt_i ? find_nocase(t, pat) : strstr(t, pat)) != 0;
+    int m = (opt_i ? strcasestr(t, pat) : strstr(t, pat)) != 0;
     (void)file;
     line_no++;
     if (m == opt_v) return;

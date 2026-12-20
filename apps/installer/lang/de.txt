@@ -136,3 +136,29 @@ Install it anyway?
 = „%s“ ist nicht unterschrieben. Colibri kann nicht sagen, wer es gemacht hat oder ob jemand etwas daran verändert hat. Installier es nur, wenn du der Quelle vertraust.
 Install Anyway
 = Trotzdem installieren
+%s is needed
+= %s wird gebraucht
+A program needs %s, which is not on this PC yet. Colibri can download it for you. You see what it is before anything is installed.
+= Ein Programm braucht %s, das auf diesem PC noch fehlt. Colibri kann es für dich herunterladen. Bevor etwas installiert wird, siehst du, was es ist.
+Package
+= Paket
+Version
+= Version
+Download
+= Herunterladen
+%s from %s
+= %s von %s
+Downloading ...
+= Wird heruntergeladen ...
+%s: %s of %s
+= %s: %s von %s
+%s is installed already.
+= %s ist schon installiert.
+A program needs %s, but Colibri knows no package of it to download.
+= Ein Programm braucht %s, aber Colibri kennt kein Paket davon zum Herunterladen.
+The download did not work: %s
+= Der Download hat nicht geklappt: %s
+The download did not work (the server answered %d).
+= Der Download hat nicht geklappt (der Server hat mit %d geantwortet).
+The download could not be saved (stick full?).
+= Der Download konnte nicht gespeichert werden (Stick voll?).

@@ -14,8 +14,6 @@
 #define ETH_MTU   1500
 #define FRAME_MAX 1536
 
-static u16 get16(const u8 *p) { return (u16)(p[0] << 8 | p[1]); }
-static u32 get32(const u8 *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
 static void put16(u8 *p, u16 v) { p[0] = (u8)(v >> 8); p[1] = (u8)v; }
 static void put32(u8 *p, u32 v) { p[0] = (u8)(v >> 24); p[1] = (u8)(v >> 16); p[2] = (u8)(v >> 8); p[3] = (u8)v; }
 
@@ -293,10 +291,10 @@ static void arp_ask(u32 ip) {
 static void arp_in(const u8 *a, int len) {
     u32 sip, tip;
     dbg_arp_in++;
-    if (len < 28 || get16(a) != 1 || get16(a + 2) != 0x0800) return;
-    sip = get32(a + 14); tip = get32(a + 24);
+    if (len < 28 || c_be16(a) != 1 || c_be16(a + 2) != 0x0800) return;
+    sip = c_be32(a + 14); tip = c_be32(a + 24);
     if (sip) arp_learn(sip, a + 8);
-    if (get16(a + 6) == 1 && my_ip && tip == my_ip) arp_send(2, a + 8, sip);
+    if (c_be16(a + 6) == 1 && my_ip && tip == my_ip) arp_send(2, a + 8, sip);
 }
 
 /* --- IPv4 ------------------------------------------------------------------ */
@@ -338,8 +336,8 @@ static void icmp_in(u32 src, u8 *p, int len) {
         int ohl = (in[0] & 15) * 4;
         if (ohl < 20 || len < 8 + ohl + 8 || in[9] != 1) return;
         ic = in + ohl;                                          /* the start of our own ping, sent back */
-        if (ic[0] == 8 && get16(ic + 4) == 0xC01B) {
-            u16 seq = get16(ic + 6);
+        if (ic[0] == 8 && c_be16(ic + 4) == 0xC01B) {
+            u16 seq = c_be16(ic + 6);
             int i = seq & 15;
             if (pings[i].seq == seq && !pings[i].got) { pings[i].got = ticks; pings[i].from = src; pings[i].kind = p[0]; }
         }
@@ -351,8 +349,8 @@ static void icmp_in(u32 src, u8 *p, int len) {
         memcpy(o, p, len);
         o[0] = 0; put16(o + 2, 0); put16(o + 2, csum(o, len));
         ip_send(src, 1, len);
-    } else if (p[0] == 0 && get16(p + 4) == 0xC01B) {  /* answer to our ping */
-        u16 seq = get16(p + 6);
+    } else if (p[0] == 0 && c_be16(p + 4) == 0xC01B) {  /* answer to our ping */
+        u16 seq = c_be16(p + 6);
         int i = seq & 15;
         if (pings[i].seq == seq && pings[i].ip == src && !pings[i].got) { pings[i].got = ticks; pings[i].from = src; pings[i].kind = 0; }
     }
@@ -426,7 +424,7 @@ static void dhcp_send(int type) {
     }
 }
 static void dhcp_start(void) {
-    dhcp_xid = (u32)(ticks * 2654435761u) ^ get32(nic.mac + 2);
+    dhcp_xid = (u32)(ticks * 2654435761u) ^ c_be32(nic.mac + 2);
     dhcp_phase = 1; dhcp_tries = 0;
     dhcp_send(1);
     dhcp_next = ticks + 2000;
@@ -436,7 +434,7 @@ static void dhcp_in(const u8 *d, int len) {
     const u8 *o, *end = d + len;
     int type = 0;
     u32 mask = 0, router = 0, dns = 0, server = 0, lease = 3600;
-    if (len < 240 || d[0] != 2 || get32(d + 4) != dhcp_xid || get32(d + 236) != 0x63825363) return;
+    if (len < 240 || d[0] != 2 || c_be32(d + 4) != dhcp_xid || c_be32(d + 236) != 0x63825363) return;
     for (o = d + 240; o < end && *o != 255; ) {
         int t = *o++, l;
         if (t == 0) continue;
@@ -444,21 +442,21 @@ static void dhcp_in(const u8 *d, int len) {
         l = *o++;
         if (o + l > end) break;
         if (t == 53 && l >= 1) type = o[0];
-        if (t == 1 && l >= 4) mask = get32(o);
-        if (t == 3 && l >= 4) router = get32(o);
-        if (t == 6 && l >= 4) dns = get32(o);
-        if (t == 54 && l >= 4) server = get32(o);
-        if (t == 51 && l >= 4) lease = get32(o);
+        if (t == 1 && l >= 4) mask = c_be32(o);
+        if (t == 3 && l >= 4) router = c_be32(o);
+        if (t == 6 && l >= 4) dns = c_be32(o);
+        if (t == 54 && l >= 4) server = c_be32(o);
+        if (t == 51 && l >= 4) lease = c_be32(o);
         o += l;
     }
     if (type == 2 && dhcp_phase == 1) {                 /* offer: ask for it */
-        dhcp_offer = get32(d + 16); dhcp_server = server;
+        dhcp_offer = c_be32(d + 16); dhcp_server = server;
         dhcp_phase = 2; dhcp_tries = 0;
         dhcp_send(3);
         dhcp_next = ticks + 2000;
     } else if (type == 5 && (dhcp_phase == 2 || dhcp_phase == 3)) {   /* ack: we have it */
-        int fresh = my_ip != get32(d + 16) || net_state != NET_UP;
-        my_ip = get32(d + 16); my_mask = mask; my_gw = router; my_dns = dns ? dns : router;
+        int fresh = my_ip != c_be32(d + 16) || net_state != NET_UP;
+        my_ip = c_be32(d + 16); my_mask = mask; my_gw = router; my_dns = dns ? dns : router;
         dhcp_phase = 3;
         if (lease < 60) lease = 60;
         dhcp_renew = ticks + (u64)lease * 500;          /* half the lease time */
@@ -543,10 +541,10 @@ static void dns_in(const u8 *d, int len) {
     int an, i;
     DnsEntry *e = 0;
     if (len < 12) return;
-    for (i = 0; i < 16; i++) if (dns_tab[i].state == DNS_ASKING && dns_tab[i].id == get16(d)) e = &dns_tab[i];
+    for (i = 0; i < 16; i++) if (dns_tab[i].state == DNS_ASKING && dns_tab[i].id == c_be16(d)) e = &dns_tab[i];
     if (!e) return;
     if ((d[3] & 15) != 0) { e->state = DNS_FAILED; e->expires = ticks + 10000; return; }   /* name unknown */
-    an = get16(d + 6);
+    an = c_be16(d + 6);
     p = dns_skip_name(d + 12, end);
     if (!p) return;
     p += 4;
@@ -555,11 +553,11 @@ static void dns_in(const u8 *d, int len) {
         u32 ttl;
         p = dns_skip_name(p, end);
         if (!p || p + 10 > end) break;
-        type = get16(p); cls = get16(p + 2); ttl = get32(p + 4); rl = get16(p + 8);
+        type = c_be16(p); cls = c_be16(p + 2); ttl = c_be32(p + 4); rl = c_be16(p + 8);
         p += 10;
         if (p + rl > end) break;
         if (type == 1 && cls == 1 && rl == 4) {
-            e->ip = get32(p); e->state = DNS_DONE;
+            e->ip = c_be32(p); e->state = DNS_DONE;
             if (ttl < 30) ttl = 30;
             if (ttl > 3600) ttl = 3600;
             e->expires = ticks + (u64)ttl * 1000;
@@ -689,7 +687,7 @@ static u16 tcp_mss_of(const u8 *t, int hl) {            /* the MSS option of the
         if (k == 0) break;
         if (k == 1) { o++; continue; }
         if (t[o + 1] < 2) break;
-        if (k == 2 && t[o + 1] == 4 && o + 4 <= hl) mss = get16(t + o + 2);
+        if (k == 2 && t[o + 1] == 4 && o + 4 <= hl) mss = c_be16(t + o + 2);
         o += t[o + 1];
     }
     return mss > 1460 ? 1460 : mss < 64 ? 536 : mss;    /* (0 would make tcp_output loop for ever) */
@@ -702,7 +700,7 @@ static void tcp_in(u32 src, u8 *t, int len) {
     int hl, flags, dlen;
     Tcp *c = 0;
     if (len < 20) return;
-    sport = get16(t); dport = get16(t + 2); seq = get32(t + 4); ack = get32(t + 8);
+    sport = c_be16(t); dport = c_be16(t + 2); seq = c_be32(t + 4); ack = c_be32(t + 8);
     hl = (t[12] >> 4) * 4; flags = t[13];
     if (hl < 20 || hl > len) return;
     dlen = len - hl;
@@ -728,7 +726,7 @@ static void tcp_in(u32 src, u8 *t, int len) {
         if ((flags & (TCP_SYN | TCP_ACK)) != (TCP_SYN | TCP_ACK) || ack != c->iss + 1) return;
         c->una = c->nxt = ack;
         c->rcv_nxt = seq + 1;
-        c->peer_wnd = get16(t + 14);
+        c->peer_wnd = c_be16(t + 14);
         c->mss = tcp_mss_of(t, hl);
         c->state = T_OPEN; c->tries = 0; c->rto = 1000; c->rto_at = 0;
         tcp_ack(c);
@@ -747,7 +745,7 @@ static void tcp_in(u32 src, u8 *t, int len) {
             c->tries = 0; c->rto = 1000;
             c->rto_at = c->una == c->nxt ? 0 : ticks + c->rto;
         }
-        c->peer_wnd = get16(t + 14);
+        c->peer_wnd = c_be16(t + 14);
     }
     if (dlen > 0 || (flags & TCP_FIN)) {
         if (seq == c->rcv_nxt && !c->fin_in) {
@@ -946,7 +944,7 @@ static void tcp_knock(u32 src, const u8 *t, int hl, u16 sport, u16 dport, u32 se
     c->rip = src; c->rport = sport; c->lport = dport;
     c->iss = (u32)random_u64();
     c->una = c->iss; c->nxt = c->iss + 1; c->rcv_nxt = seq + 1;
-    c->peer_wnd = get16(t + 14); c->mss = tcp_mss_of(t, hl);
+    c->peer_wnd = c_be16(t + 14); c->mss = tcp_mss_of(t, hl);
     c->rto = 1000; c->rto_at = ticks + 1000;
     c->born = c->quiet_since = ticks;
     tcp_seg(c, TCP_SYN | TCP_ACK, c->iss, 0, 0);                     /* SYN + ACK */
@@ -969,10 +967,10 @@ static void ip_in(u8 *h, int len) {
     int hl, tot, proto;
     u32 src, dst;
     if (len < 20 || (h[0] >> 4) != 4) return;
-    hl = (h[0] & 15) * 4; tot = get16(h + 2);
+    hl = (h[0] & 15) * 4; tot = c_be16(h + 2);
     if (hl < 20 || tot > len || tot < hl) return;
-    if (get16(h + 6) & 0x3FFF) return;                  /* pieces of a split packet: not supported */
-    proto = h[9]; src = get32(h + 12); dst = get32(h + 16);
+    if (c_be16(h + 6) & 0x3FFF) return;                  /* pieces of a split packet: not supported */
+    proto = h[9]; src = c_be32(h + 12); dst = c_be32(h + 16);
     dbg_ip_in++;
     if (dst != my_ip && dst != 0xFFFFFFFF && my_ip && (dst | my_mask) != 0xFFFFFFFF) return;
     dbg_ip_mine++;
@@ -982,10 +980,10 @@ static void ip_in(u8 *h, int len) {
     else if (proto == 6 && my_ip && dst == my_ip) tcp_in(src, h + hl, tot - hl);
     else if (proto == 17 && tot - hl >= 8) {
         u8 *u = h + hl;
-        int ul = get16(u + 4);
+        int ul = c_be16(u + 4);
         if (ul < 8 || ul > tot - hl) return;
-        if (get16(u + 2) == 68 && get16(u) == 67) dhcp_in(u + 8, ul - 8);
-        else if (get16(u + 2) == 0xC0DE && get16(u) == 53) { dbg_dns_in++; dns_in(u + 8, ul - 8); }
+        if (c_be16(u + 2) == 68 && c_be16(u) == 67) dhcp_in(u + 8, ul - 8);
+        else if (c_be16(u + 2) == 0xC0DE && c_be16(u) == 53) { dbg_dns_in++; dns_in(u + 8, ul - 8); }
     }
 }
 
@@ -1005,8 +1003,8 @@ void net_service(void) {
         if (n < 14) continue;
         rx_count++;
         rx_bytes += (u64)n;
-        if (get16(frame_in + 12) == 0x0806) arp_in(frame_in + 14, n - 14);
-        else if (get16(frame_in + 12) == 0x0800) ip_in(frame_in + 14, n - 14);
+        if (c_be16(frame_in + 12) == 0x0806) arp_in(frame_in + 14, n - 14);
+        else if (c_be16(frame_in + 12) == 0x0800) ip_in(frame_in + 14, n - 14);
     }
     if (ticks - link_checked >= 500) {
         int up = nic.link();

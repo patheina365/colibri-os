@@ -137,16 +137,42 @@ static u64 stack_put(Vm *v, u64 *sp, const void *data, u64 n) {
     return *sp;
 }
 
+/* "java-25" -> its kind's length (4) and number (25); "python" -> 6 and -1 */
+static int runtime_kind(const char *id, long *number) {
+    int n = (int)strlen(id), i = n;
+    while (i > 0 && id[i - 1] >= '0' && id[i - 1] <= '9') i--;
+    *number = -1;
+    if (i == n || i < 2 || id[i - 1] != '-') return n;
+    *number = 0;
+    for (int j = i; j < n; j++) *number = *number * 10 + (id[j] - '0');
+    return i - 1;
+}
+
+/* the newer of two runtimes of one kind comes first (java-25 before java-8): on PATH, "java" is the newest */
+static int runtime_before(const char *a, const char *b) {
+    long na, nb;
+    int la = runtime_kind(a, &na), lb = runtime_kind(b, &nb);
+    if (la == lb && !memcmp(a, b, la) && na != nb) return na > nb;
+    return strcmp(a, b) < 0;
+}
+
 /* PATH: the commands, then each runtime's (python3 -> /system/runtimes/python/bin), then installed apps' (/apps/<x>/bin). Programs such as Python
    find out where they lie by looking for their own name on it. */
 static void search_path(char *out, int max) {
-    Node *r = node_find("/system/runtimes");
+    Node *r = node_find("/system/runtimes"), *order[48];
+    int count = 0;
     if (!node_find("/tmp")) node_create("/tmp", 1);         /* (their scratch place: in memory only, fat.c) */
     int n = format(out, max, "PATH=/system/bin");
-    for (Node *k = r ? r->child : 0; k && n < max - 1; k = k->next) {
+    for (Node *k = r ? r->child : 0; k && count < 48; k = k->next)
+        if (k->is_dir) {
+            int at = count++;
+            while (at > 0 && runtime_before(k->name, order[at - 1]->name)) { order[at] = order[at - 1]; at--; }
+            order[at] = k;
+        }
+    for (int i = 0; i < count && n < max - 1; i++) {
+        Node *k = order[i];
         char bin[128];
         Node *b;
-        if (!k->is_dir) continue;
         format(bin, sizeof(bin), "/system/runtimes/%s/bin", k->name);
         if (!(b = node_find(bin)) || !b->is_dir || n + (int)strlen(bin) + 2 > max) continue;
         n += format(out + n, max - n, ":%s", bin);

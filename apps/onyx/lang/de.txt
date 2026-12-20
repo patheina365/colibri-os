@@ -92,8 +92,6 @@ Java arguments
 = Java-Argumente
 Java could not be started
 = Java konnte nicht gestartet werden
-Java is not installed: install the Java runtime package first.
-= Java ist nicht installiert: Installiere zuerst das Java-Runtime-Paket.
 Loading the game's files ...
 = Die Spieldateien werden geladen ...
 Log
@@ -120,8 +118,6 @@ Minecraft %s is not in Mojang's list
 = Minecraft %s steht nicht in Mojangs Liste
 Minecraft %s is starting (its messages: Log)
 = Minecraft %s startet (Meldungen: Protokoll)
-Minecraft %s needs Java %d; Colibri has Java %d so far. Choose an older version for now.
-= Minecraft %s braucht Java %d; Colibri hat bisher Java %d. Nimm vorerst eine ältere Version.
 Minecraft could not be made ready
 = Minecraft konnte nicht vorbereitet werden
 Minecraft's service does not allow this app ID yet (Mojang has to allow it)
@@ -266,3 +262,9 @@ Mods
 = Mods
 Out of memory
 = Nicht genug Arbeitsspeicher
+Minecraft %s needs Java %d, which is not installed.
+= Minecraft %s braucht Java %d, das nicht installiert ist.
+Java is not installed.
+= Java ist nicht installiert.
+not installed (Onyx asks for it when a game needs it)
+= nicht installiert (Onyx fragt danach, wenn ein Spiel es braucht)

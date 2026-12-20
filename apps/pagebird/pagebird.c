@@ -1338,16 +1338,6 @@ static int draw(int what) {
 }
 
 /* --- Moving the caret ------------------------------------------------------------- */
-static int word_left(const Para *p, int b) {
-    while (b > 0 && p->t[b - 1] == ' ') b--;
-    while (b > 0 && p->t[b - 1] != ' ') b = prev_char(p, b);
-    return b;
-}
-static int word_right(const Para *p, int b) {
-    while (b < p->n && p->t[b] != ' ') b = next_char(p, b);
-    while (b < p->n && p->t[b] == ' ') b++;
-    return b;
-}
 
 static void vertical(int dir, int page) {
     Para *p;

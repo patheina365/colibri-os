@@ -34,12 +34,7 @@ int c_net_info(CNetInfo *out) { *out = net; return 0; }
 int c_ping(unsigned ip, int timeout_ms) { (void)ip; (void)timeout_ms; return ping_at < 64 ? pings[ping_at++] : -1; }
 int c_dns_lookup(const char *name, unsigned *ip, int timeout_ms) { (void)name; (void)timeout_ms; *ip = 0x5DB8D822; return dns_ok ? 0 : -1; }
 
-uint32_t c_crc32(const void *data, size_t len) {
-    const unsigned char *p = data;
-    uint32_t c = ~0u;
-    while (len--) { c ^= *p++; for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320 & -(c & 1)); }
-    return ~c;
-}
+#include "crc32.h"
 int c_save_file(const char *path, const void *d, size_t n) { (void)path; (void)d; (void)n; return -1; }
 
 static int texts;               /* (the "Aa" symbol is a font's letters) */

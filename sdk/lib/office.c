@@ -694,3 +694,4 @@ int c_office_start(COffice *of, const COfficeStart *st) {
     }
     return result;
 }
+

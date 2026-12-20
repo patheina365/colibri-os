@@ -70,8 +70,7 @@ static int type_ok(const char *name, const char *types) {
 }
 static int ent_cmp(const void *a, const void *b) {
     const Entry *x = a, *y = b;
-    if (x->dir != y->dir) return y->dir - x->dir;
-    return strcasecmp(x->name, y->name);
+    return c_name_order(x->dir, x->name, y->dir, y->name);
 }
 static void read_dir(const char *dir, const char *types) {
     DIR *d = opendir(dir);

@@ -21,8 +21,6 @@
 
 #define ONYX_DIR "/documents/Onyx"
 #define ONYX_AGENT "Onyx/1.0 (Colibri OS; Minecraft launcher)"
-#define JAVA_PATH "/system/runtimes/java/bin/java"
-#define JAVA_MAJOR 21                      /* the Java runtime Colibri has (runtimes/java) */
 
 /* --- Instances --------------------------------------------------------------- */
 typedef struct {
@@ -73,7 +71,8 @@ extern McVersion *mc_versions;
 extern int mc_version_count;
 int game_load_versions(char *err, int max);                 /* Mojang's list (cached for an hour) */
 int game_prepare(Instance *in, char *err, int max);         /* queue every file the instance needs; 0 = ok */
-int game_java_needed(const Instance *in);                   /* the Java version the game wants (0 = unknown) */
+int game_java_needed(const Instance *in);
+int game_java(const Instance *in, int ask, char *bin, int max, char *why, int why_max);   /* its Java (asked of Colibri) */                   /* the Java version the game wants (0 = unknown) */
 int game_write_args(const Instance *in, const char *player, const char *uuid, const char *token, int microsoft,
                     char *argfile, int max, char *err, int errmax);   /* the command line, as a Java @file */
 

@@ -40,11 +40,6 @@ static const CSidebarItem pages[PAGES] = {
 static int page;
 
 /* a button as wide as its word in the language now (c_button writes it bold), at least min */
-static int button_w(const char *label, int min) {
-    int w = c_text_width(c_tr(label), C_FONT_BOLD) + 28;
-    return w > min ? w : min;
-}
-
 /* --- Measuring ---------------------------------------------------------------- */
 typedef struct { int pid; unsigned long long cpu_ms; } Seen;
 static CProcess procs[64];
@@ -273,7 +268,7 @@ static void ask_end(void) {
 static void ask_bar(int x, int y, int w) {
     CProcess *p = selected();
     char t[200];
-    int we = button_w("End", 94), wc = button_w("Cancel", 90);
+    int we = c_button_width("End", 94), wc = c_button_width("Cancel", 90);
     if (!p) { asking = ASK_NONE; return; }
     c_round_rect(&win, x, y, w, 64, 10, c_theme.surface);
     snprintf(t, sizeof(t), c_tr(p->system ? "End %s? It is part of Colibri: the screen may stop working until a restart."
@@ -621,7 +616,7 @@ static void draw(void) {
     y = c_toolbar(&win, C_SIDEBAR_W, pages[page].label) + 12;
     if (page == P_PROGRAMS) {
         CProcess *p = selected();
-        if (p && !asking && c_toolbar_button(&win, &ui, &right, button_w(p->system ? "End..." : "End", 110), p->system ? "End..." : "End", 1)) ask_end();
+        if (p && !asking && c_toolbar_button(&win, &ui, &right, c_button_width(p->system ? "End..." : "End", 110), p->system ? "End..." : "End", 1)) ask_end();
     }
     switch (page) {
     case P_PROGRAMS: programs_page(y); break;

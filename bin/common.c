@@ -160,3 +160,42 @@ int each_line(int argc, char **argv, int first, void (*fn)(const char *, const c
     if (!any) lines_of(stdin, "-", fn);
     return bad;
 }
+
+/* A report the kernel wrote (devices, gpu, wifi ...): line by line, problems red, ready ones green */
+void out_report(char *text) {
+    char *line, *end;
+    for (line = text; *line; line = end + 1) {
+        end = strchr(line, '\n');
+        if (end) *end = 0;
+        out(strstr(line, "not ") || strstr(line, "No ") || strstr(line, "stopped") ? COL_ERROR :
+            strstr(line, "ready") || strstr(line, "connected --") ? COL_GREEN : COL_TEXT, "%s", line);
+        if (!end) break;
+    }
+}
+
+/* The temperature, battery and fan sensors (hardware, sensors) */
+void out_sensors(void) {
+    CHwSensor l[8];
+    int n = c_sensors(l, 8);
+    if (n <= 0) { out(COL_DIM, "No sensors known on this PC yet (temperature: AMD Ryzen and Intel Core)."); return; }
+    out(COL_YELLOW, "%-12s %-10s %s", "sensor", "value", "device");
+    for (int i = 0; i < n; i++) {
+        char v[24];
+        int col = COL_GREEN;
+        if (l[i].kind == C_SENSOR_TEMP) {
+            snprintf(v, sizeof(v), "%d.%d C", l[i].value / 10, l[i].value % 10);
+            if (l[i].hot && l[i].value >= l[i].hot) col = COL_ERROR;
+            else if (l[i].hot && l[i].value >= l[i].hot - 150) col = COL_YELLOW;
+        } else if (l[i].kind == C_SENSOR_BATTERY) {
+            CBattery b;
+            char t[100];
+            snprintf(v, sizeof(v), "%d %%", l[i].value);
+            if (c_battery(&b) == 0) {
+                c_battery_text(&b, t, sizeof(t));
+                out(b.state == C_BATTERY_DISCHARGING && b.percent <= C_BATTERY_LOW ? COL_ERROR : col, "%-12s %-10s %s  (%s)", l[i].name, v, l[i].device, t);
+                continue;
+            }
+        } else snprintf(v, sizeof(v), "%d rpm", l[i].value);
+        out(col, "%-12s %-10s %s", l[i].name, v, l[i].device);
+    }
+}
