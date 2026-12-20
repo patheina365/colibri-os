@@ -27,7 +27,9 @@ LEAVE_OUT = ("updater", "updater.ini", "update-settings.ini", "crashreporter", "
 
 # Firefox's own settings for Colibri ("policies", the way companies set up Firefox): it is updated as a
 # runtime, not by itself; nothing is sent to Mozilla on its own. Its windows get Colibri's title bar
-# (the tabs not in it: Firefox's own buttons would sit next to Colibri's)
+# (the tabs not in it: Firefox's own buttons would sit next to Colibri's). The page cache is in memory (256 MB),
+# not in the profile: on a USB stick every cached picture would be one more file to save, and saving was slow;
+# the open tabs are noted every minute instead of every 15 s, for the same reason
 POLICIES = """{
   "policies": {
     "DisableAppUpdate": true,
@@ -37,7 +39,11 @@ POLICIES = """{
     "OverrideFirstRunPage": "",
     "OverridePostUpdatePage": "",
     "Preferences": {
-      "browser.tabs.inTitlebar": {"Value": 0, "Status": "default"}
+      "browser.tabs.inTitlebar": {"Value": 0, "Status": "default"},
+      "browser.cache.disk.enable": {"Value": false, "Status": "default"},
+      "browser.cache.memory.enable": {"Value": true, "Status": "default"},
+      "browser.cache.memory.capacity": {"Value": 262144, "Status": "default"},
+      "browser.sessionstore.interval": {"Value": 60000, "Status": "default"}
     }
   }
 }

@@ -14,6 +14,13 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.8.1 — 20.12.2026
+
+- **Firefox lädt schneller:** Sein Seiten-Zwischenspeicher liegt jetzt im Arbeitsspeicher (256 MB) statt auf dem
+  Stick bzw. der Platte – vorher war jedes zwischengespeicherte Bild eine Datei mehr zum Speichern (im Test bis
+  7 Sekunden pro Speichern). Offene Tabs merkt er sich jede Minute statt alle 15 Sekunden. Firefox-Runtime
+  153.9.0esr-3.
+
 ## 0.9.8.0 — 20.12.2026
 
 - **Nach der Einrichtung: die Kolibri-Reise.** Während Colibri die mitgelieferten Programme installiert (Firefox,

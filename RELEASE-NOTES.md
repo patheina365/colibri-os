@@ -319,3 +319,8 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Colibri's pointers for every program:** text, hand, cross, move and busy, chosen with `c_cursor_shape`;
   Linux programs get them through `wp_cursor_shape_v1`.
 - The Wi-Fi switch in the top bar slides; the lock screen slides in; the password field has a blinking cursor.
+
+## 0.9.8.1
+
+- **Firefox loads faster:** its page cache is in memory (256 MB) instead of on the stick or drive, and it notes
+  the open tabs every minute instead of every 15 seconds. Firefox runtime 153.9.0esr-3.
