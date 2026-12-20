@@ -14,6 +14,13 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.3.7 — 20.12.2026
+
+- **Firefox startet wieder:** Linux Base 2.4 enthält jetzt die C++-Bibliothek, glib und zlib (2.3 war ohne
+  sie gebaut). Firefox und GTK verlangen ab jetzt „Linux Base 2.4 oder neuer“.
+- **Installer:** nimmt jetzt auch Dateinamen mit + @ , = an (z. B. `libstdc++.so.6`). Der Bau prüft jeden
+  Dateinamen schon vorher, damit kein Paket mehr erst beim Installieren scheitert.
+
 ## 0.9.3.6 — 20.12.2026
 
 - **Programme können mit der Nvidia-Karte reden (erster Schritt zu Vulkan/OpenGL):** Sobald der Treiber die

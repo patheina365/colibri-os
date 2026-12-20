@@ -6,7 +6,7 @@
   "description": "For Linux programs with windows made with GTK (Firefox, GIMP, many tools): GTK 3 and the libraries they draw and write text with. Fonts are Colibri's own.",
   "folder": "extern.nosync/linux-dl/debian/gtk",
   "needs": [
-    "linux",
+    "linux>=2.4",
     "x11"
   ],
   "slim": true,

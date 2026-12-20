@@ -108,6 +108,8 @@ def make_package(manifest, app_id, folder, dst, kind=0):
             # A name all in capitals (ICON.RGBA, an old 8.3 name) becomes small, like at the start (kernel/boot.c);
             # any other keeps its spelling: Python finds xml/dom/NodeFilter.py only so (PowerBird.app too)
             rel = "/".join(p.lower() if p.upper() == p else p for p in rel.split("/"))
+            if not re.fullmatch(r"[A-Za-z0-9/._+@,=-]+", rel) or len(rel.encode()) > 103 or "/../" in "/" + rel + "/":
+                sys.exit("package %s: the Installer would refuse %r (letters, digits and / . _ - + @ , = only, 103 bytes)" % (app_id, rel))
             files.append((rel, open(full, "rb").read()))
     table, data = b"", b""
     start = 448 + 128 * len(files)

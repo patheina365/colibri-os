@@ -204,3 +204,10 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   go through the driver's worker to Nvidia's core, card memory can be mapped, events arrive. Nvidia's own
   Vulkan/OpenGL libraries are not included. Not yet tested on real hardware.
 - **Notifications** are over the apps, under the bar's menus.
+
+## 0.9.3.7
+
+- **Firefox starts again:** Linux Base 2.4 has the C++ library, glib and zlib (2.3 was built without them).
+  Firefox and GTK now need Linux Base 2.4 or newer.
+- **Installer:** accepts file names with + @ , = (e.g. `libstdc++.so.6`). The build checks every file name
+  beforehand, so no package fails only when it is installed.

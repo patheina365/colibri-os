@@ -182,7 +182,8 @@ static int safe_path(const char *p) {           /* no "..", no absolute paths: s
     if (!p[0] || p[0] == '/') return 0;
     for (const char *s = p; *s; s++)
         if (s[0] == '.' && s[1] == '.' && (s == p || s[-1] == '/')) return 0;
-    for (const char *s = p; *s; s++) if (*s != '/' && *s != '.' && *s != '-' && *s != '_' && !(*s >= '0' && *s <= '9') && !(*s >= 'a' && *s <= 'z') && !(*s >= 'A' && *s <= 'Z')) return 0;
+    for (const char *s = p; *s; s++)                    /* (+ @ , =: Linux files have them -- libstdc++.so.6, sr@latin) */
+        if (!strchr("/.-_+@,=", *s) && !(*s >= '0' && *s <= '9') && !(*s >= 'a' && *s <= 'z') && !(*s >= 'A' && *s <= 'Z')) return 0;
     return 1;
 }
 
