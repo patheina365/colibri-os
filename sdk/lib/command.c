@@ -33,5 +33,13 @@ int c_find_command(const char *name, char *path, int max) {
         fclose(f);
     }
     if (d) closedir(d);
+    if (found) return 1;
+    d = opendir("/apps");                                   /* last: the commands installed apps bring (apps/<x>/cli -> /apps/<x>/bin) */
+    while (d && !found && (e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(path, (size_t)max, "/apps/%s/bin/%s", e->d_name, name);
+        found = is_program(path);
+    }
+    if (d) closedir(d);
     return found;
 }

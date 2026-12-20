@@ -17,3 +17,6 @@ extern.nosync/
 ._*
 __pycache__/
 *.pyc
+
+# Firefox's own icon, copied from the download by tools/prepare_firefox.py (Mozilla's trademark: not in Git)
+apps/firefox/icon.png

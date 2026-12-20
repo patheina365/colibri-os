@@ -19,7 +19,7 @@
 #include "kernel.h"
 
 #define MAX_PROCS     64
-#define MAX_THREADS   256
+#define MAX_THREADS   2048                /* the whole system (Firefox with a video alone: 150+); loops stop at thread_top */
 #define KSTACK_SIZE   (32 * 1024)
 #define U_PROGRAM     0x0000400000000000ull
 #define U_MMAP        0x0000500000000000ull
@@ -95,6 +95,8 @@ typedef struct Thread {
     int waits_event;
     u64 cpu_time;
     u64 fs_base;                        /* its thread-local storage (FS register base) */
+    u64 gs_base;                        /* its GS register base (Linux arch_prctl ARCH_SET_GS; while in the kernel it
+                                           waits in MSR_KERNEL_GS_BASE, swapgs brings it back) */
     u64 clear_tid;                      /* at its end: write 0 there and wake who waits on it */
     u64 wait_addr;                      /* waits on this address (wait_on_address); 0 = not */
     u64 sig_mask, sig_pending;          /* signals (signal.c) */
@@ -109,6 +111,7 @@ typedef struct Thread {
 
 static Process *procs;
 static Thread *threads;
+static int thread_top = 1;          /* slots from here on were never used: every loop over threads stops here */
 /* What runs on THIS core (every core has its own, see kernel.h) */
 #define cur (this_cpu()->thread)        /* the running thread */
 #define current (this_cpu()->proc)      /* its program (= cur->proc) */
@@ -292,6 +295,7 @@ static i64 chardev_open(const char *path, int flags, struct CharOpen **out);
 static i64 chardev_read(struct CharOpen *c, u64 buf, u64 n);
 static i64 chardev_write(struct CharOpen *c, u64 buf, u64 n);
 static i64 chardev_rw_at(struct CharOpen *c, u64 buf, u64 n, u64 *pos, int write);
+static i64 shm_unlink_path(const char *path);              /* shm.c: /dev/shm */
 static int chardev_seekable(struct CharOpen *c);
 static u64 chardev_size(struct CharOpen *c);
 static i64 chardev_ioctl(struct CharOpen *c, u64 cmd, u64 arg);
@@ -338,6 +342,7 @@ static Thread *thread_alloc_slot(void) {
     for (i = 0; i < MAX_THREADS; i++)
         if (threads[i].state == TS_FREE) {
             memset(&threads[i], 0, sizeof(Thread));
+            if (i + 1 > thread_top) thread_top = i + 1;
             return &threads[i];
         }
     return 0;
@@ -549,8 +554,8 @@ static int fits(Thread *t, Cpu *c, int help) {
 
 static Thread *pick(Cpu *c) {
     for (int help = 0; help < 2; help++)
-        for (int i = 1; i <= MAX_THREADS; i++) {
-            int k = (c->rr + i) % MAX_THREADS;
+        for (int i = 1; i <= thread_top; i++) {
+            int k = (c->rr + i) % thread_top;
             if (fits(&threads[k], c, help)) { c->rr = k; return &threads[k]; }
         }
     return 0;
@@ -597,6 +602,7 @@ Frame *schedule(Frame *f) {
             __asm__ volatile("mov %0, %%cr3" ::"r"(c->cr3) : "memory");
         }
         if (next->fs_base != prev->fs_base) wrmsr(MSR_FS_BASE, next->fs_base);   /* thread-local storage */
+        if (next->gs_base != prev->gs_base) wrmsr(MSR_KERNEL_GS_BASE, next->gs_base);   /* (the program's GS: swapgs at the way out) */
         if (!next->proc->kernel) {
             *c->rsp0 = next->kstack + KSTACK_SIZE;  /* interrupts from the program land here */
             c->kstack_top = next->kstack + KSTACK_SIZE;   /* and system calls (syscall_entry) */
@@ -616,7 +622,7 @@ int schedule_needed(void) {
     int i;
     if (c->id == 0 && kernel_work && cur != kernel_thread) return 1;
     if (cur->idle || cur->state != TS_READY) {
-        for (i = 0; i < MAX_THREADS; i++) if (fits(&threads[i], c, 1)) return 1;
+        for (i = 0; i < thread_top; i++) if (fits(&threads[i], c, 1)) return 1;
         if (cur->state == TS_DEAD) return 1;
     }
     return 0;
@@ -851,7 +857,7 @@ static int is_core_program(const Process *p, const char *name) {
 
 /* All its threads wait (for the task manager) */
 static int proc_waiting(Process *p) {
-    for (int i = 0; i < MAX_THREADS; i++)
+    for (int i = 0; i < thread_top; i++)
         if (threads[i].proc == p && threads[i].state == TS_READY) return 0;
     return 1;
 }
@@ -1009,7 +1015,7 @@ void process_kill(int pid, const char *reason) {
     }
     exit_record(p, p->exited ? p->exit_code : 137);         /* 137: ended from outside (like kill -9) */
     for (int i = 0; i < MAX_FILES; i++) if (p->files[i].used) file_close(&p->files[i]);   /* pipes: the other side sees "the end" */
-    for (int i = 0; i < MAX_THREADS; i++)
+    for (int i = 0; i < thread_top; i++)
         if (threads[i].proc == p && threads[i].state != TS_FREE) {
             threads[i].state = TS_DEAD;
             threads[i].wait_addr = 0;
@@ -1076,7 +1082,7 @@ int programs_using(const char *path, int kill) {
 
 void process_reap(void) {
     int i;
-    for (i = 0; i < MAX_THREADS; i++) {         /* ended threads: their kernel stack (not the one we stand on) */
+    for (i = 0; i < thread_top; i++) {         /* ended threads: their kernel stack (not the one we stand on) */
         Thread *t = &threads[i];
         if (t->state != TS_DEAD || t->running || !t->krsp) continue;     /* (running: a core still stands on its stack) */
         pages_free(t->kstack, KSTACK_SIZE / PAGE_SIZE);
@@ -1570,6 +1576,7 @@ static i64 sys_unlink(u64 a) {
     Node *node;
     int fp_r;
     if ((fp_r = fetch_path(a, path, sizeof(path))) <= 0) return fp_r < 0 ? -C_EACCES : -C_EFAULT;
+    if ((fp_r = (int)shm_unlink_path(path)) != 1) return fp_r;     /* /dev/shm: shared memory by name (shm.c) */
     node = node_find(path);
     if (node && path_locked(path)) return -C_EPERM;
     if (node && programs_using(path, 0)) {      /* a program that is open: */
@@ -1632,6 +1639,7 @@ static i64 sys_dup(u64 nr, u64 a, u64 b) {
     if (to == (int)a) return to;
     if (current->files[to].used) file_close(&current->files[to]);
     current->files[to] = *o;
+    current->files[to].flags &= ~0x80000;           /* the copy stays open at execve (as Linux: FD_CLOEXEC is the fd's, not the file's) */
     file_ref(o);
     return to;
 }
@@ -1656,10 +1664,17 @@ static i64 sys_fcntl(u64 a, u64 b, u64 c) {
         current->files[to].flags = b == 1030 ? o->flags | 0x80000 : o->flags & ~0x80000;
         return to;
     }
+    if (b == 5 || b == 36) {                        /* F_GETLK, F_OFD_GETLK: nobody else holds a lock (SQLite asks) */
+        if (!user_ok(c, 32)) return -C_EFAULT;
+        *(short *)c = 2;                            /* l_type = F_UNLCK */
+        return 0;
+    }
     return 0;                                       /* locks (F_SETLK ...) and the rest: one program a file, nothing to do */
 }
 
 /* ioctl(fd, request, arg): the terminal calls on a Terminal pipe */
+static i64 sock_ioctl(Sock *s, u64 cmd, u64 arg);     /* sock.c */
+
 static i64 sys_ioctl(u64 a, u64 b, u64 c) {
     OpenFile *o = fd_get(a);
     Pipe *pp = o ? o->pipe : 0;
@@ -1673,7 +1688,12 @@ static i64 sys_ioctl(u64 a, u64 b, u64 c) {
         o->flags = b == 0x5451 ? o->flags | 0x80000 : o->flags & ~0x80000;   /* (LX_O_CLOEXEC, loader.c) */
         return 0;
     }
-    if (o->sock) return -C_ENOTTY;                  /* (no other ioctl on a socket) */
+    if (o->sock) return sock_ioctl(o->sock, b, c);  /* FIONREAD & co (sock.c) */
+    if (b == 0x541B && pp) {                        /* FIONREAD: bytes waiting in a pipe */
+        if (!user_ok(c, 4)) return -C_EFAULT;
+        *(int *)c = (int)pp->count;
+        return 0;
+    }
     if (o->chr) return chardev_ioctl(o->chr, b, c);    /* a driver's device */
     if (b == 0x5490 && pp) { pp->tty = 1; return 0; }  /* Colibri: "this pipe is a terminal" (the Terminal says so) */
     if (!pp || !pp->tty) return -C_ENOTTY;
@@ -1704,23 +1724,31 @@ static i64 sys_ioctl(u64 a, u64 b, u64 c) {
     return -C_EINVAL;
 }
 
-/* wait4(pid, status*, options): wait for a program it started */
+/* A program this one started that has ended: that one (pid > 0) or any (pid 0 and below: Colibri has no
+   process groups). Its pid (and exit code), forgotten when reap; 0 = none ended yet, but one still runs;
+   -ECHILD = there is none. For wait4 here and waitid (linux.c). */
+static int child_ended(int pid, int reap, int *code) {
+    for (int k = 0; k < 32; k++)
+        if (exits[k].pid && exits[k].parent == current->pid && (pid <= 0 || exits[k].pid == pid)) {
+            int got = exits[k].pid;
+            *code = exits[k].code;
+            if (reap) exits[k].pid = 0;
+            return got;
+        }
+    for (int i = 0; i < MAX_PROCS; i++)
+        if (procs[i].state != PS_FREE && procs[i].state != PS_DEAD && procs[i].parent == current->pid &&
+            (pid <= 0 || procs[i].pid == pid)) return 0;
+    return -C_ECHILD;
+}
+
+/* wait4(pid, status*, options): wait for a program it started (child_ended). WNOHANG: 0 when none ended yet. */
 static i64 sys_wait4(u64 a, u64 b, u64 c, int *wait) {
-    int pid = (int)a, found = -1;
-    Process *child = pid > 0 ? proc_find(pid) : 0;
+    int code, got;
     if (b && !user_ok(b, 4)) return -C_EFAULT;
-    if (pid <= 0) return -C_EINVAL;                 /* only one given program (enough for the shell) */
-    if (child && child->state != PS_DEAD) {
-        if (child->parent != current->pid) return -C_ECHILD;
-        if (c & 1) return 0;                        /* WNOHANG */
-        *wait = 1;
-        return 0;
-    }
-    for (int k = 0; k < 32; k++) if (exits[k].pid == pid && exits[k].parent == current->pid) found = k;
-    if (found < 0) return -C_ECHILD;
-    if (b) *(int *)b = (exits[found].code & 0xFF) << 8;
-    exits[found].pid = 0;
-    return pid;
+    got = child_ended((int)a, 1, &code);
+    if (got > 0 && b) *(int *)b = (code & 0xFF) << 8;
+    if (!got && !(c & 1)) *wait = 1;                /* (not WNOHANG: look again soon) */
+    return got;
 }
 
 /* getcwd(buf, size) */
@@ -2167,6 +2195,7 @@ static Frame *admin_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
         battery_get((CBattery *)a);
         ret = 0;
         break;
+    case SYS_SOUND: ret = sound_syscall(a, b, c); break;
     case SYS_HW_SENSORS:
         if (b <= 0 || b > 32 || !user_ok(a, (u64)b * sizeof(CHwSensor))) { ret = -C_EFAULT; break; }
         ret = hardware_sensors((CHwSensor *)a, (int)b);

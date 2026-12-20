@@ -1,4 +1,4 @@
-/* Colibri SDK -- checksums: SHA-1, SHA-256, SHA-512 (BearSSL's, crypto/bearssl, MIT licence).
+/* Colibri SDK -- checksums: MD5, SHA-1, SHA-256, SHA-512 (BearSSL's, crypto/bearssl, MIT licence).
    Downloads say which file is the right one with them (Mojang: SHA-1, Modrinth: SHA-512),
    so a program can check that nothing broke or was swapped on the way. */
 #include <stdio.h>
@@ -6,6 +6,13 @@
 #include <string.h>
 #include "colibri.h"
 #include "../../crypto/bearssl/inc/bearssl_hash.h"
+
+void c_md5(const void *data, size_t len, unsigned char out[16]) {      /* (old, not for security: names, version 3 UUIDs) */
+    br_md5_context c;
+    br_md5_init(&c);
+    br_md5_update(&c, data, len);
+    br_md5_out(&c, out);
+}
 
 void c_sha1(const void *data, size_t len, unsigned char out[20]) {
     br_sha1_context c;

@@ -265,6 +265,7 @@ void c_animate(int ms);         /* something moves for so long: c_event comes ba
    When the language changes, every window gets EV_REDRAW: draw again, the texts follow (menus
    and window titles are sent again by the SDK). Texts you keep yourself: build them again then. */
 const char *c_tr(const char *english);
+void c_tr_with(const char *lang_text, size_t n, const char *english, char *out, int max);   /* with a language file in memory (a package's) */
 int c_language(void);                       /* C_LANG_EN, C_LANG_DE ... */
 void c_language_set(int lang);              /* for everyone, at once (Setup, Settings, the command "language") */
 const char *c_language_code(int lang);      /* "en", "de" ("" = no such language) */
@@ -772,6 +773,7 @@ const char *c_json_text(const CJson *o);                         /* "" when it i
 void c_json_add_text(CBuf *out, const char *s);                  /* writing: "s" with quotes and escapes */
 
 /* --- Checksums (sdk/lib/hash.c) ----------------------------------------------------- */
+void c_md5(const void *data, size_t len, unsigned char out[16]);    /* old: names and version 3 UUIDs, never for security */
 void c_sha1(const void *data, size_t len, unsigned char out[20]);
 void c_sha256(const void *data, size_t len, unsigned char out[32]);
 void c_sha512(const void *data, size_t len, unsigned char out[64]);
@@ -869,6 +871,22 @@ int c_battery(CBattery *b);                /* charge, plug, time left -> 0; b->s
 void c_battery_text(const CBattery *b, char *out, int max);   /* "3 h 12 min left", "Charging, full in 40 min" ... */
 /* a battery lying on its side, as full as it is; on = the colour of the outline; red when low, a flash when plugged in */
 void c_draw_battery(CWindow *win, int x, int y, int w, int h, const CBattery *b, CColor on);
+/* Sound (sdk/lib/audio.c, kernel/sound.c): every program's sound is mixed; one volume for all */
+int c_audio_open(int rate, int channels);   /* a stream (4000..192000 a second, 1 or 2 channels) -> handle, < 0 = no sound */
+int c_audio_write(int h, const short *samples, int frames, int channels);   /* waits while full -> frames, -1 */
+int c_audio_room(int h);                    /* frames that fit now without waiting */
+int c_audio_waiting(int h);                 /* frames written but not heard yet */
+int c_audio_pause(int h, int pause);
+int c_audio_stop(int h);                    /* throw away what is not played yet */
+void c_audio_close(int h);                  /* plays what is left, then frees it */
+int c_audio_info(CSoundInfo *info);         /* the sound card, its output, the volume */
+int c_audio_volume(void);                   /* 0..100, the same for every program */
+void c_audio_set_volume(int percent);
+int c_audio_muted(void);
+void c_audio_mute(int on);
+int c_audio_notes(const int *notes, int count);   /* pairs (Hz, ms), 0 Hz = pause; returns when queued */
+int c_audio_tone(int hz, int ms);
+int c_audio_test(void);                     /* the test sound (Settings, "sound test") */
 int c_spawn_ex(const CSpawn *s);           /* start a command: arguments, its 0/1/2, sudo, confined (see CSpawn) -> pid */
 /* A program that writes to a pipe nobody reads any more is ended (good for commands: "yes | head").
    Who talks to programs it started calls this once: then write only says -1 (errno EPIPE) */
@@ -925,7 +943,11 @@ int c_wallpaper_picker(CWindow *win, CUi *ui, int x, int y, int w, int per_row, 
    (sidebars), c_draw_glyph: the drawing alone in a colour of your choice */
 enum { C_SYM_NONE, C_SYM_INFO, C_SYM_APPEARANCE, C_SYM_APPS, C_SYM_KEYBOARD, C_SYM_FOLDER,
        C_SYM_DESKTOP, C_SYM_DOCUMENTS, C_SYM_SYSTEM, C_SYM_COMPUTER, C_SYM_FONTS, C_SYM_DOWNLOADS, C_SYM_NETWORK, C_SYM_USERS, C_SYM_GLOBE,
-       C_SYM_GEAR, C_SYM_BATTERY, C_SYM_REMOTE, C_SYM_LOCK, C_SYM_SHIELD };
+       C_SYM_GEAR, C_SYM_BATTERY, C_SYM_REMOTE, C_SYM_LOCK, C_SYM_SHIELD,
+       C_SYM_SOUND,                                     /* a speaker with three waves (loud) */
+       C_SYM_SOUND_0, C_SYM_SOUND_1, C_SYM_SOUND_2,     /* ... with no, one, two waves (how loud it is: c_sound_symbol) */
+       C_SYM_SOUND_OFF };                               /* ... crossed out: muted */
+int c_sound_symbol(int volume, int muted);             /* the speaker for this volume (0..100) */
 /* The WiFi fan (like on the Mac) in a box of s x s points: level 0..3 = how
    many arcs are bright (the point at the bottom is always bright), the rest
    in "off". level < 0 = everything in "off" (not connected). */
@@ -1104,7 +1126,7 @@ enum { C_SIGNED_CHANGED = -1,   /* signed, but changed since: never install it *
        C_SIGNED_COLIBRI = 1 };  /* signed with Colibri's key */
 int c_package_signed(const void *data, size_t n, size_t *content);
 const char *c_package_key(void);                /* Colibri's public key for packages, as hex (Settings > Security) */
-int c_find_command(const char *name, char *path, int max);   /* "python3" -> its program: /system/bin, then the runtimes (also their second names, aliases.txt). 1 = found */
+int c_find_command(const char *name, char *path, int max);   /* "python3" -> its program: /system/bin, the runtimes (also their second names, aliases.txt), then installed apps' commands (/apps/<x>/bin). 1 = found */
 int c_app_version(const char *app, char *out, int max);     /* "powerbird" -> "2.7" (as installed); 0 = part of Colibri, no version of its own */
 long long c_folder_size(const char *path);                  /* bytes in it, with everything inside */
 /* the accent colours to choose from (Settings, "accent"); the colour itself: c_setting(SET_ACCENT) */
@@ -1125,6 +1147,7 @@ int c_shortcut_make(const char *app, const char *folder, char *name, int max);
 int c_shortcut_app(const char *path, char *app, int max);
 int c_is_system_path(const char *path);                    /* (whole path) part of the system: changing it needs sudo */
 void c_shown_name(const char *file, char *out, int max);    /* a file's name as people see it: "Settings.shortcut" -> "Settings" */
+void c_app_subtitle(const char *app, char *out, int max);   /* what it is, under its name: apps/<x>/subtitle.txt, translated ("" = none) */
 void c_app_title(const char *app, char *out, int max);  /* the name an app shows: "texteditor" -> "Text Editor" (in the system language: "Texteditor") */
 
 /* --- Office apps: the same layout for PowerBird, PageBird, CountBird --------------

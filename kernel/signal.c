@@ -139,7 +139,58 @@ static int signal_start(Frame *f, int sig, int code, u64 addr, int from_pid) {
 }
 
 /* A processor exception in a program (ring 3). 1 = its handler runs now */
+static int signal_fault_go(Frame *f, u64 addr);
+
+/* Which file an address of the program lies in (for a crash message): "libxul.so+0x1234". The node whose
+   pages a file mapping shows is looked for in the whole tree -- slow, but only when a program crashes. */
+static Node *where_node(Node *n, FileMem *fm, int depth) {
+    for (; n; n = n->next) {
+        Node *k;
+        if (!n->is_dir && n->fm == fm) return n;
+        if (n->is_dir && depth < 24 && (k = where_node(n->child, fm, depth + 1))) return k;
+    }
+    return 0;
+}
+
+static void signal_where(u64 addr, char *out, int max) {
+    VmRegion *r = vm_find(current->vm, addr);
+    Node *root = node_find("/"), *n = 0;
+    const char *name = "?";
+    u64 off = 0;
+    if (r && r->kind == VMK_FILE && r->fm && root) n = where_node(root->child, r->fm, 0);
+    if (n) { name = n->name; off = r->off + (addr - r->start); }
+    else if (r && r->kind == VMK_PROGRAM && addr >= LD_LOADER) { name = "ld-linux"; off = addr - LD_LOADER; }
+    else if (r && r->kind == VMK_PROGRAM) {
+        name = current->path;
+        for (const char *c = current->path; *c; c++) if (*c == '/' && c[1]) name = c + 1;
+        off = addr - LD_PROGRAM;
+    } else if (r) name = r->kind == VMK_STACK ? "(stack)" : r->kind == VMK_HEAP ? "(heap)" : r->kind == VMK_DEVICE ? "(device or shared memory)" :
+                         r->kind == VMK_FILE ? "(a file no longer there)" : "(memory)";
+    if (r && !n && r->kind != VMK_PROGRAM) {               /* where in the region, and what it may */
+        format(out, max, "%s+0x%lx of %lx..%lx %c%c%c", name, addr - r->start, r->start, r->end,
+               r->prot & VM_R ? 'r' : '-', r->prot & VM_W ? 'w' : '-', r->prot & VM_X ? 'x' : '-');
+        return;
+    }
+    format(out, max, "%s+0x%lx", name, off);
+}
+
+/* A crash the program does not catch: where it happened, for the log */
+static void signal_crash_log(Frame *f, u64 addr) {
+    char at[96], what[96];
+    if (!current->linux) return;
+    signal_where(f->rip, at, sizeof(at));
+    signal_where(addr, what, sizeof(what));
+    klog("Program %s (%d) crashed in %s, touching %p (%s)", current->name, current->pid, at, addr,
+         vm_find(current->vm, addr) ? what : "nothing there");
+}
+
 static int signal_fault(Frame *f, u64 addr) {
+    int r = signal_fault_go(f, addr);
+    if (!r) signal_crash_log(f, addr);
+    return r;
+}
+
+static int signal_fault_go(Frame *f, u64 addr) {
     int sig, code;
     switch (f->vector) {
     case 14: sig = 11; code = vm_find(current->vm, addr) ? 2 : 1; break;   /* SIGSEGV: ACCERR / MAPERR */
@@ -182,7 +233,7 @@ static int signal_send(int pid, int tid, int sig) {
     if (!p || p->state != PS_READY || p->kernel) return -3;           /* ESRCH */
     if (!sig) return 0;                                                /* "does it exist?" */
     if (sig == 9) { process_kill(p->pid, 0); return 0; }               /* SIGKILL: no handler */
-    for (int i = 0; i < MAX_THREADS; i++) {
+    for (int i = 0; i < thread_top; i++) {
         Thread *x = &threads[i];
         if (x->proc != p || x->state == TS_FREE || x->state == TS_DEAD) continue;
         if (tid ? x->tid == tid : !(x->sig_mask & sig_bit(sig))) { t = x; break; }

@@ -25,7 +25,7 @@
 typedef struct CharOpen { CharDev *dev; void *ctx; int refs; } CharOpen;
 
 #define MAX_CHARDEVS 32
-#define MAX_CHAROPENS 256
+#define MAX_CHAROPENS 2048              /* (eventfd, memfd, /dev/shm, /proc files are opens too) */
 static CharDev *chardevs[MAX_CHARDEVS];
 static int chardev_n;
 static CharOpen charopens[MAX_CHAROPENS];
@@ -109,6 +109,18 @@ static i64 chardev_rw_at(CharOpen *c, u64 buf, u64 n, u64 *pos, int write) {
 }
 static int chardev_seekable(CharOpen *c) { return c->dev->rw_at != 0; }
 static u64 chardev_size(CharOpen *c) { return c->dev->size ? c->dev->size(c->dev, c->ctx) : 0; }
+
+/* (a driver's ioctl that cannot go on yet, e.g. a full buffer) a program that waits (no O_NONBLOCK)
+   gets the same call again a moment later (syscall_again); for the others it is -EAGAIN.
+   Returns what the driver answers now. */
+i64 chardev_later(CharDev *d, void *ctx) {
+    for (int fd = 0; fd < MAX_FILES; fd++) {
+        OpenFile *o = &current->files[fd];
+        if (o->used && o->chr && o->chr->dev == d && o->chr->ctx == ctx && (o->flags & O_NONBLOCK_)) return -C_EAGAIN;
+    }
+    syscall_again();
+    return -C_EAGAIN;
+}
 
 static i64 chardev_ioctl(CharOpen *c, u64 cmd, u64 arg) {
     return c->dev->ioctl ? c->dev->ioctl(c->dev, c->ctx, cmd, arg) : -C_ENOTTY;

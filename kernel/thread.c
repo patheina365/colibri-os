@@ -27,6 +27,7 @@ static i64 thread_create(Frame *f, u64 stack, u64 tls, int set_tls) {
     t->krsp = (u64)cf;
     __asm__ volatile("fxsave %0" : "=m"(t->fpu));          /* the caller's floating point state */
     t->fs_base = set_tls ? tls : cur->fs_base;
+    t->gs_base = cur->gs_base;
     t->sig_mask = cur->sig_mask;
     t->state = TS_READY;
     return t->tid;
@@ -35,7 +36,7 @@ static i64 thread_create(Frame *f, u64 stack, u64 tls, int set_tls) {
 /* Wake up to n threads of program p that wait on addr. -> how many */
 static int wake_address(Process *p, u64 addr, int n) {
     int woken = 0;
-    for (int i = 0; i < MAX_THREADS && woken < n; i++) {
+    for (int i = 0; i < thread_top && woken < n; i++) {
         Thread *t = &threads[i];
         if (t->proc != p || t->state != TS_WAITING || t->wait_addr != addr) continue;
         t->wait_addr = 0;
@@ -50,7 +51,7 @@ static int wake_address(Process *p, u64 addr, int n) {
 /* Move up to n waiters from addr to addr2 (Linux FUTEX_REQUEUE) -> how many */
 static int move_waiters(Process *p, u64 addr, u64 addr2, int n) {
     int moved = 0;
-    for (int i = 0; i < MAX_THREADS && moved < n; i++) {
+    for (int i = 0; i < thread_top && moved < n; i++) {
         Thread *t = &threads[i];
         if (t->proc != p || t->state != TS_WAITING || t->wait_addr != addr) continue;
         t->wait_addr = addr2;

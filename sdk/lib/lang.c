@@ -69,6 +69,26 @@ const char *c_tr(const char *s) {
 char c_decimal_point(void) { return c_language() == C_LANG_DE ? ',' : '.'; }
 
 /* (c_app_title) s as the program in folder translates it: its own lang file, else the system's. -> out */
+/* A text in the system language from a language file in memory (an app's lang/<code>.txt inside a
+   package, before it is installed) -- else the system's word, else the English itself */
+void c_tr_with(const char *lang_text, size_t n, const char *s, char *out, int max) {
+    const char *t = 0;
+    LangTable own = {0, 0};
+    char *text = 0;
+    if (lang_text && n && c_language() != C_LANG_EN && (text = malloc(n + 1))) {
+        memcpy(text, lang_text, n);
+        text[n] = 0;
+        own.slots = lang_slots(text, n);
+        if ((own.pairs = calloc(own.slots, sizeof(LangPair)))) {
+            lang_parse(text, n, own.pairs, own.slots);
+            t = lang_find(own.pairs, own.slots, s);
+        }
+    }
+    snprintf(out, (size_t)max, "%s", t ? t : c_tr(s));
+    free(own.pairs);
+    free(text);
+}
+
 void lang_tr_in(const char *folder, const char *s, char *out, int max) {
     char path[200];
     const char *t = 0;

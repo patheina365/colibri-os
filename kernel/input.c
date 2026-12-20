@@ -114,6 +114,9 @@ void input_scancode(int sc) {
         case 0x5B: case 0x5C: key = K_SUPER; break;
         case 0x49: key = K_PAGE_UP; break;
         case 0x51: key = K_PAGE_DOWN; break;
+        case 0x30: sound_key(1, 0); return;             /* the volume keys of a PS/2 keyboard */
+        case 0x2E: sound_key(-1, 0); return;
+        case 0x20: sound_key(0, 1); return;
         default: return;
         }
     } else {

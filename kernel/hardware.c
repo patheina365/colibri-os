@@ -108,6 +108,8 @@ static int want_nvme(const HwPci *p) { return p->cls == 0x010802; }
 static int start_nvme(const HwPci *p) { return nvme_start(p->bus, p->dev, p->fn); }
 static int want_ahci(const HwPci *p) { return p->cls == 0x010601; }
 static int start_ahci(const HwPci *p) { return ahci_start(p->bus, p->dev, p->fn); }
+static int want_hda(const HwPci *p) { return p->cls == 0x040300; }
+static int start_hda(const HwPci *p) { return hda_add(p->bus, p->dev, p->fn, p->vendor, p->device); }
 
 static const HwDriver hw_drivers[] = {
     {"Colibri USB (xHCI)", want_xhci, start_xhci},
@@ -116,6 +118,7 @@ static const HwDriver hw_drivers[] = {
     {"Intel WiFi (from OpenBSD)", want_iwx, 0},
     {"Colibri NVMe", want_nvme, start_nvme},
     {"Colibri SATA", want_ahci, start_ahci},
+    {"Colibri HD Audio", want_hda, start_hda},
 };
 #define HW_DRIVERS ((int)(sizeof(hw_drivers) / sizeof(hw_drivers[0])))
 
@@ -195,6 +198,7 @@ static void hw_pci(const HwPci *p) {
         } else driver = "no driver yet";
     } else if (base == 0x04) {                               /* sound */
         kind = C_HW_SOUND; what = sub == 0x03 ? "sound (HD Audio)" : "sound";
+        if (sub == 0x03) { int s = hda_state(bus, dev, fn, &driver); if (s >= 0) state = s; }
     } else if (base == 0x0D) {
         kind = C_HW_BLUETOOTH; what = "Bluetooth";
     } else if (base == 0x0C && sub == 0x0A) {
@@ -402,6 +406,7 @@ void hardware_service(void) {
     char t[96];
     power_service();
     brightness_service();
+    sound_service();
     if (now < hw_next) return;
     hw_next = now + 700;
     hw_heat_check();

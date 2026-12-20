@@ -32,6 +32,8 @@
 #define LX_CLONE_CHILD_SETTID   0x1000000
 #define LX_ARCH_SET_FS          0x1002
 #define LX_ARCH_GET_FS          0x1003
+#define LX_ARCH_SET_GS          0x1001
+#define LX_ARCH_GET_GS          0x1004
 #define LX_FUTEX_CMD_MASK       0x7F         /* without PRIVATE (128) and CLOCK_REALTIME (256) */
 #define LX_AT_EMPTY_PATH        0x1000
 #define LX_POLLIN               1
@@ -44,13 +46,15 @@
 /* /lib/x, /usr/x, /etc/x ... -> LINUX_ROOT/lib/x when Colibri has no such file; or the same place in
    another runtime that brings it (X11: /usr/bin/Xwayland, /usr/lib/x86_64-linux-gnu/libX11.so.6).
    A few places are Colibri's own file (the shell, the root certificates in /system/certs). */
-static void linux_path(char *path, int max) {
+static void linux_path_map(char *path, int max) {
     static const char *const roots[] = {"/lib", "/lib64", "/usr", "/etc", "/bin", "/sbin", "/opt", "/var", 0};
     static const char *const same[][2] = {
         {"/bin/sh", "/system/bin/sh"},                                  /* the shell (system(), popen) */
         {"/etc/ssl/cert.pem", "/system/certs/roots.pem"},              /* the trusted root certificates (HTTPS): */
         {"/etc/ssl/certs/ca-certificates.crt", "/system/certs/roots.pem"},   /* OpenSSL, Debian's programs, */
         {"/etc/pki/tls/certs/ca-bundle.crt", "/system/certs/roots.pem"},     /* Fedora-built ones -- one file */
+        {"/etc/machine-id", "/proc/colibri/machine-id"},                 /* the computer's lasting number (procfs.c) */
+        {"/var/lib/dbus/machine-id", "/proc/colibri/machine-id"},
         {"", ""}};
     char t[300];
     for (int i = 0; roots[i]; i++) {
@@ -71,6 +75,36 @@ static void linux_path(char *path, int max) {
         if ((int)strlen(t) < max) format(path, max, "%s", t);
         return;
     }
+}
+
+/* Which files of the runtimes programs really use: with the setting "system.runtime_trace" on
+   (sudo settings set system.runtime_trace on), every file in /system/runtimes that a program opens,
+   looks at or starts is written to the kernel log once ("Runtime file: /system/runtimes/..."). From such
+   logs tools/slim_runtime.py makes a runtime smaller -- for every runtime, not one program. */
+#define TRACE_SLOTS 16384
+static u64 trace_seen[TRACE_SLOTS];             /* hashes of the paths already written (0 = free) */
+static int trace_on;
+static u64 trace_checked;
+
+static void runtime_trace(const char *path) {
+    u64 h = 1469598103934665603ull;
+    if (ticks - trace_checked > 1000 || !trace_checked) {          /* the setting: looked up about once a second */
+        trace_checked = ticks | 1;
+        trace_on = prefs_get_int("system.runtime_trace", 0) != 0;
+    }
+    if (!trace_on || memcmp(path, "/system/runtimes/", 17)) return;
+    for (const char *c = path; *c; c++) h = (h ^ (u8)*c) * 1099511628211ull;
+    if (!h) h = 1;
+    for (u32 i = 0, k = (u32)h % TRACE_SLOTS; i < TRACE_SLOTS; i++, k = (k + 1) % TRACE_SLOTS) {
+        if (trace_seen[k] == h) return;                           /* written before */
+        if (!trace_seen[k]) { trace_seen[k] = h; break; }
+    }                                                             /* (table full: written again, never left out) */
+    if (node_find(path)) klog("Runtime file: %s", path);
+}
+
+static void linux_path(char *path, int max) {
+    linux_path_map(path, max);
+    runtime_trace(path);
 }
 
 /* Full path of a file in the tree (fat.c's node_path, "/" for the top) */
@@ -221,7 +255,7 @@ static i64 lx_clock(int clock, u64 ts) {
     else if (clock < 0) {                                               /* another thread's CPU clock (pthread_getcpuclockid) */
         int tid = ~(clock >> 3);
         ns = 0;
-        for (int i = 0; i < MAX_THREADS; i++) if (threads[i].tid == tid && threads[i].state != TS_FREE) ns = threads[i].cpu_time * 1000000ull;
+        for (int i = 0; i < thread_top; i++) if (threads[i].tid == tid && threads[i].state != TS_FREE) ns = threads[i].cpu_time * 1000000ull;
     } else ns = ticks * 1000000ull;                                     /* MONOTONIC kinds and BOOTTIME */
     ((u64 *)ts)[0] = ns / 1000000000ull;
     ((u64 *)ts)[1] = ns % 1000000000ull;
@@ -279,7 +313,7 @@ static int fetch_list(u64 list, const char **out, int max, char *buf, int *used,
 #define LX_AGAIN (-100000)
 static int exec_stop_others(void) {
     int busy = 0;
-    for (int i = 0; i < MAX_THREADS; i++) {
+    for (int i = 0; i < thread_top; i++) {
         Thread *t = &threads[i];
         if (t->proc != current || t == cur || t->state == TS_FREE) continue;
         t->state = TS_DEAD;
@@ -318,7 +352,32 @@ static i64 lx_execve(Frame *f, int dirfd, u64 upath, u64 uargv, u64 uenvp) {
 static int lx_uid(void) { return current->sudo_until > ticks ? 0 : 1000; }
 
 /* Every call's answer: into rax; a waiting signal comes first (e.g. raise(): Linux delivers before returning) */
+/* Finding out why a Linux program fails: with the setting "system.syscall_trace" = a program's name
+   (sudo settings set system.syscall_trace firefox-bin; "*" = every Linux program), every Linux call of it
+   that the translator here answers with an error is written to the kernel log: number, first arguments,
+   error. Off when the setting is not there. */
+static void syscall_trace(u64 nr, const Frame *f, i64 ret) {
+    static char who[48];
+    static u64 checked;
+    if (ticks - checked > 1000 || !checked) {
+        int type;
+        checked = ticks | 1;
+        if (prefs_get("system.syscall_trace", &type, who, sizeof(who)) <= 0 || type != C_PREF_TEXT) who[0] = 0;
+    }
+    char name[160] = "";
+    u64 at = 0;
+    if (!who[0] || ret >= 0 || !current->linux || (strcmp(who, "*") && strcmp(who, current->name))) return;
+    switch (nr) {                                   /* calls with a path: which one */
+    case 2: case 4: case 6: case 21: case 59: case 83: case 84: case 87: case 89: case 137: at = f->rdi; break;
+    case 257: case 258: case 262: case 263: case 267: case 269: case 439: at = f->rsi; break;
+    }
+    if (at && !fetch_string(at, name, sizeof(name))) name[0] = 0;
+    klog("Linux call %lu (%lx, %lx, %lx, %lx, %lx) of %s: error %ld %s", nr, f->rdi, f->rsi, f->rdx, f->r10, f->r8,
+         current->name, -ret, name);
+}
+
 static Frame *lx_answer(Frame *f, i64 ret) {
+    syscall_trace(f->rax, f, ret);
     f->rax = ret;
     if (cur->sig_pending & ~cur->sig_mask) return signal_deliver(f);
     return f;
@@ -383,6 +442,7 @@ static i64 lx_child(Frame *f, u64 stack, int copy) {
     t->krsp = (u64)cf;
     __asm__ volatile("fxsave %0" : "=m"(t->fpu));
     t->fs_base = cur->fs_base;
+    t->gs_base = cur->gs_base;
     t->sig_mask = cur->sig_mask;
     p->start_tick = ticks;
     p->state = PS_READY;
@@ -410,7 +470,7 @@ static i64 lx_clone(Frame *f, u64 a, u64 b, u64 c, u64 d, u64 e) {
         if (ret > 0) {
             Process *p = proc_find((int)ret);
             Thread *t = 0;
-            for (int i = 0; i < MAX_THREADS; i++) if (threads[i].tid == ret) t = &threads[i];
+            for (int i = 0; i < thread_top; i++) if (threads[i].tid == ret) t = &threads[i];
             if ((a & LX_CLONE_PARENT_SETTID) && user_ok(c, 4)) *(u32 *)c = (u32)ret;
             if (p && (a & LX_CLONE_CHILD_SETTID)) { u32 tid = (u32)ret; vm_poke(p->vm, d, (const u8 *)&tid, 4); }
             if (t && (a & LX_CLONE_CHILD_CLEARTID)) t->clear_tid = d;
@@ -421,7 +481,7 @@ static i64 lx_clone(Frame *f, u64 a, u64 b, u64 c, u64 d, u64 e) {
     ret = thread_create(f, b, e, (a & LX_CLONE_SETTLS) != 0);
     if (ret > 0) {
         Thread *t = 0;
-        for (int i = 0; i < MAX_THREADS; i++) if (threads[i].tid == ret) t = &threads[i];
+        for (int i = 0; i < thread_top; i++) if (threads[i].tid == ret) t = &threads[i];
         if ((a & LX_CLONE_PARENT_SETTID) && user_ok(c, 4)) *(u32 *)c = (u32)ret;
         if (t && (a & LX_CLONE_CHILD_CLEARTID)) t->clear_tid = d;
         if (t && (a & LX_CLONE_CHILD_SETTID) && user_ok(d, 4)) *(u32 *)d = (u32)ret;
@@ -488,6 +548,11 @@ static Frame *lx_memory_threads(Frame *f) {
     case 158:                                                                       /* arch_prctl */
         if (a == LX_ARCH_SET_FS) { cur->fs_base = b; wrmsr(MSR_FS_BASE, b); ret = 0; }
         else if (a == LX_ARCH_GET_FS) { if (user_ok(b, 8)) { *(u64 *)b = cur->fs_base; ret = 0; } else ret = -C_EFAULT; }
+        else if (a == LX_ARCH_SET_GS) {                                             /* GS: the program's while it runs */
+            if (b >= U_END) ret = -C_EPERM;                                         /* (as Linux: only its own addresses) */
+            else { cur->gs_base = b; wrmsr(MSR_KERNEL_GS_BASE, b); ret = 0; }       /* (in the kernel it waits there: swapgs) */
+        }
+        else if (a == LX_ARCH_GET_GS) { if (user_ok(b, 8)) { *(u64 *)b = cur->gs_base; ret = 0; } else ret = -C_EFAULT; }
         else ret = -C_EINVAL;
         break;
     case 202: return lx_futex(f, a, b, c, d, e, g);                                 /* futex(addr, op, val, timeout, addr2, val3) */
@@ -587,11 +652,11 @@ static i64 lx_statfs(u64 nr, u64 a, u64 b) {
     int r;
     u64 buf = b;
     if (nr == 137 && (r = fetch_path(a, path, sizeof(path))) <= 0) return path_err(r);
-    if (nr == 137 && !node_find(path)) return -C_ENOENT;
+    if (nr == 137 && !node_find(path) && strcmp(path, "/dev/shm")) return -C_ENOENT;
     if (nr == 138 && !fd_get((int)a)) return -C_EBADF;
     if (!user_ok(buf, 120)) return -C_EFAULT;
     memset((void *)buf, 0, 120);
-    ((u64 *)buf)[0] = LX_MSDOS_SUPER_MAGIC;                                     /* f_type */
+    ((u64 *)buf)[0] = nr == 137 && !strcmp(path, "/dev/shm") ? 0x01021994 : LX_MSDOS_SUPER_MAGIC;   /* f_type (/dev/shm: tmpfs, shm.c) */
     ((u64 *)buf)[1] = 4096;                                                     /* f_bsize */
     ((u64 *)buf)[2] = memory_total() / 4096;                                    /* f_blocks */
     ((u64 *)buf)[3] = ((u64 *)buf)[4] = memory_free() / 4096;                   /* f_bfree, f_bavail */
@@ -693,6 +758,7 @@ static i64 lx_unlinkat(u64 a, u64 b, u64 c) {                                   
     char path[256];
     int r;
     if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) return path_err(r);
+    if (!(c & 0x200) && (r = (int)shm_unlink_path(path)) != 1) return r;       /* /dev/shm (shm.c) */
     return lx_remove(path, (c & 0x200) != 0);
 }
 
@@ -781,6 +847,38 @@ static i64 lx_select(int n, u64 rd, u64 wr, u64 ex, i64 timeout) {
     return ready;
 }
 
+/* waitid(idtype, id, siginfo, options): how a started program ended, like wait4, told as a siginfo.
+   P_PID (one program) and P_ALL (any of its own); WNOHANG: do not wait; WNOWAIT: ask again later.
+   Waits by looking again soon (net_wait), as wait4 does. */
+#define LX_P_ALL   0
+#define LX_P_PID   1
+#define LX_WNOHANG 1
+#define LX_WNOWAIT 0x1000000
+static i64 lx_waitid(u64 type, u64 id, u64 info, u64 opts, int *wait) {
+    int code, got;
+    if (type != LX_P_ALL && type != LX_P_PID) return -C_EINVAL;
+    if (info && !user_ok(info, 128)) return -C_EFAULT;
+    got = child_ended(type == LX_P_ALL ? -1 : (int)id, !(opts & LX_WNOWAIT), &code);   /* (process.c) */
+    if (got < 0) return got;
+    if (info) {
+        u8 *si = (u8 *)info;
+        memset(si, 0, 128);                             /* (none ended yet: si_pid 0) */
+        if (got) {
+            *(int *)(si + 0) = 17;                      /* si_signo: SIGCHLD */
+            *(int *)(si + 8) = 1;                       /* si_code: CLD_EXITED */
+            *(int *)(si + 16) = got;                    /* si_pid */
+            *(int *)(si + 24) = code & 0xFF;            /* si_status */
+        }
+    }
+    if (!got && !(opts & LX_WNOHANG)) *wait = 1;
+    return 0;
+}
+
+static i64 eventfd_new(u64 initval, u64 flags);         /* eventfd.c */
+static i64 proc_open(const char *path, int flags);      /* procfs.c */
+static i64 shm_open_path(const char *path, int flags);  /* shm.c */
+static i64 shm_unlink_path(const char *path);
+
 /* Files and starting programs; 0 if it is none of these */
 static Frame *lx_files(Frame *f) {
     u64 nr = f->rax, a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10;
@@ -791,6 +889,8 @@ static Frame *lx_files(Frame *f) {
     case 137: case 138: ret = lx_statfs(nr, a, b); break;                           /* statfs, fstatfs: one disk */
     case 257:                                                                       /* openat(dirfd, path, flags, mode) */
         if ((r = at_path((int)a, b, path, sizeof(path))) <= 0) { ret = path_err(r); break; }
+        if ((ret = proc_open(path, (int)c)) != 1) break;                            /* /proc: written now (procfs.c) */
+        if ((ret = shm_open_path(path, (int)c)) != 1) break;                        /* /dev/shm: shared memory (shm.c) */
         ret = file_open(path, (int)c);
         break;
     case 4: case 6:                                                                 /* stat, lstat */
@@ -871,6 +971,29 @@ static Frame *lx_files(Frame *f) {
         ret = lx_vfork(f, 0);
         if (ret > 0) return net_wait(f, nr);
         break;
+    case 247: {                                                                     /* waitid(type, id, info, options) */
+        int wait = 0;
+        ret = lx_waitid(a, b, c, d, &wait);
+        if (wait) return net_wait(f, nr);
+        break;
+    }
+    case 284: ret = eventfd_new(a, 0); break;                                       /* eventfd(initval) */
+    case 290: ret = eventfd_new(a, b); break;                                       /* eventfd2(initval, flags) */
+    case 187: case 221: ret = fd_get((int)a) ? 0 : -C_EBADF; break;                 /* readahead, fadvise64: only hints */
+    case 179: ret = -C_ENOSYS; break;                                               /* quotactl: FAT has no quotas (as Linux without them) */
+    case 436: {                                                                     /* close_range(first, last, flags) */
+        if (c & ~6ull || a > b) { ret = -C_EINVAL; break; }                         /* (UNSHARE 2: files are never shared; CLOEXEC 4) */
+        for (u64 fd = a; fd <= b && fd < MAX_FILES; fd++) {
+            OpenFile *o = fd_get((int)fd);
+            if (!o) continue;
+            if (c & 4) o->flags |= LX_O_CLOEXEC;
+            else file_close(o);
+        }
+        ret = 0;
+        break;
+    }
+    case 88: case 266: ret = -C_EPERM; break;                                       /* symlink, symlinkat: FAT has no links
+                                                                                       (Linux says the same on FAT) */
     case 213: ret = (int)a > 0 ? ep_create(0) : -C_EINVAL; break;                   /* epoll_create(size) */
     case 291: ret = a & ~(u64)LX_O_CLOEXEC ? -C_EINVAL : ep_create(a != 0); break;  /* epoll_create1(flags) */
     case 233: ret = ep_ctl((int)a, (int)b, (int)c, d); break;                       /* epoll_ctl(epfd, op, fd, event) */

@@ -14,7 +14,7 @@
    TIOCGWINSZ work on it. */
 
 #define PIPE_SIZE (16 * 1024)
-#define MAX_PIPES 64
+#define MAX_PIPES 1024                  /* (every local connection takes two; the buffer comes when used) */
 
 typedef struct Pipe {
     int used, readers, writers;

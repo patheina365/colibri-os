@@ -39,7 +39,7 @@ static void update_draw(void);
 static CUpdate update;
 
 enum { S_GENERAL, S_USERS, S_NETWORK, S_REMOTE, S_PRIVACY, S_SECURITY, S_DEVICES, S_APPEARANCE, S_POWER, S_REGION, S_KEYBOARD,
-       S_FONTS, S_APPS, S_DEFAULTS, SECTIONS };
+       S_FONTS, S_APPS, S_DEFAULTS, S_SOUND, SECTIONS };
 /* The sidebar in groups (a heading: no symbol, no colour); side_section says which section each row is */
 static const CSidebarItem side[] = {           /* each its own colour, like on a Mac: easy to find again */
     {"Users", C_SYM_USERS, C_RGB(255, 149, 0)},
@@ -56,6 +56,7 @@ static const CSidebarItem side[] = {           /* each its own colour, like on a
     {"Fonts", C_SYM_FONTS, C_RGB(175, 82, 222)},
     {"SYSTEM", 0, 0},
     {"General", C_SYM_GEAR, C_RGB(142, 146, 160)},
+    {"Sound", C_SYM_SOUND, C_RGB(255, 55, 95)},
     {"Battery & Power", C_SYM_BATTERY, C_RGB(52, 199, 89)},
     {"Devices", C_SYM_SYSTEM, C_RGB(0, 190, 180)},
     {"APPS", 0, 0},
@@ -63,7 +64,7 @@ static const CSidebarItem side[] = {           /* each its own colour, like on a
     {"Default Apps", C_SYM_DOCUMENTS, C_RGB(230, 70, 110)},
 };
 static const int side_section[] = {S_USERS, -1, S_NETWORK, S_REMOTE, -1, S_PRIVACY, S_SECURITY, -1, S_APPEARANCE, S_REGION, S_KEYBOARD,
-                                   S_FONTS, -1, S_GENERAL, S_POWER, S_DEVICES, -1, S_APPS, S_DEFAULTS};
+                                   S_FONTS, -1, S_GENERAL, S_SOUND, S_POWER, S_DEVICES, -1, S_APPS, S_DEFAULTS};
 #define SIDE ((int)(sizeof(side) / sizeof(side[0])))
 static const char *section_name(int sec) { for (int i = 0; i < SIDE; i++) if (side_section[i] == sec) return side[i].label; return ""; }
 
@@ -911,6 +912,41 @@ static int appearance(int y) {
     return y + 16;
 }
 
+/* --- Sound ------------------------------------------------------------------------ */
+static int sound_section(int y) {
+    CSoundInfo i;
+    int vol, muted, sy, fh = c_font_height(C_FONT_NORMAL), works;
+    char t[32];
+    if (c_audio_info(&i) < 0) { memset(&i, 0, sizeof(i)); i.volume = 50; }
+    works = i.state == C_SOUND_WORKS;
+    vol = i.volume;
+    muted = i.muted;
+    sy = c_group(&win, CX, y, CW, "OUTPUT", 2);
+    c_group_row(&win, CX, sy, CW, 0, "Sound chip", works ? i.card : c_tr(i.state == C_SOUND_WAIT ? "Starting ..." : "None"));
+    c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "Plays on", works ? c_tr(i.output) : "-");
+    y = sy + 2 * C_ROW_H + 16;
+    if (!works && i.state != C_SOUND_WAIT && i.why[0])
+        y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr(i.why), C_FONT_NORMAL, C_COLOR_BAD) + 16;
+    sy = c_group(&win, CX, y, CW, "VOLUME", 2);
+    c_group_row(&win, CX, sy, CW, 0, "Volume", 0);
+    c_draw_glyph(&win, CX + 118, sy + (C_ROW_H - 22) / 2, 22, c_sound_symbol(vol, muted), c_theme.text_dim);
+    if (c_slider(&win, &ui, CX + 150, sy + (C_ROW_H - 28) / 2, CW - 150 - 80, &vol, 0, 100)) {
+        c_audio_set_volume(vol);
+        if (muted) c_audio_mute(0);
+    }
+    snprintf(t, sizeof(t), "%d %%", vol);
+    c_text_right(&win, CX + CW - 16, sy + (C_ROW_H - fh) / 2, t, C_FONT_NORMAL, c_theme.text_dim);
+    c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "Mute", 0);
+    if (c_switch(&win, &ui, CX + CW - 64, sy + C_ROW_H + (C_ROW_H - 28) / 2, &muted)) c_audio_mute(muted);
+    y = sy + 2 * C_ROW_H + 16;
+    if (works && c_button(&win, &ui, CX, y, 190, 32, "Play Test Sound", 0)) c_audio_test();
+    if (works) y += 48;
+    y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr("One volume for everything: Colibri apps and Linux programs (Firefox ...) "
+                     "all play at it. The volume keys of a keyboard and the speaker at the top of the screen change it too."),
+                     C_FONT_NORMAL, c_theme.text_dim) + 8;
+    return y + 16;
+}
+
 /* --- Battery & Power ------------------------------------------------------------ */
 static int power(int y) {
     int on = c_setting(SET_POWER_SAVE), light = c_setting(SET_BRIGHTNESS), sy, fh = c_font_height(C_FONT_NORMAL);
@@ -1286,7 +1322,7 @@ static void remote(int y) {
 }
 
 /* --- Apps --------------------------------------------------------------------- */
-typedef struct { char name[48], dir[32], version[16], size[24]; uint32_t *icon; } AppInfo;
+typedef struct { char name[48], dir[32], version[16], size[24], sub[96]; uint32_t *icon; } AppInfo;
 static AppInfo apps[32];
 static int app_count = -1;
 
@@ -1306,6 +1342,7 @@ static void load_apps(void) {
         if ((f = fopen(p, "r"))) { fclose(f); continue; }          /* desktop, taskbar */
         snprintf(a->dir, sizeof(a->dir), "%s", e->d_name);
         c_app_title(e->d_name, a->name, sizeof(a->name));
+        c_app_subtitle(e->d_name, a->sub, sizeof(a->sub));
         snprintf(p, sizeof(p), "/apps/%s", e->d_name);
         a->icon = c_load_app_icon(p, 28);
         if (!c_app_version(e->d_name, a->version, sizeof(a->version))) a->version[0] = 0;
@@ -1323,6 +1360,7 @@ static int app_page(int y, const AppInfo *a) {
     snprintf(path, sizeof(path), "/apps/%s", a->dir);
     if (a->icon) c_image(&win, CX, y, 28, 28, a->icon); else c_draw_app_letter_icon(&win, CX, y, 28, a->name);
     c_text(&win, CX + 40, y + (28 - big) / 2, a->name, C_FONT_LARGE, c_theme.text);
+    if (a->sub[0]) { y += 34; c_text(&win, CX + 40, y, a->sub, C_FONT_NORMAL, c_theme.text_dim); y += 4; }   /* what it is */
     y += 48;
     sy = c_group(&win, CX, y, CW, "ABOUT", 3);
     if (a->version[0]) snprintf(t, sizeof(t), "%s", a->version); else snprintf(t, sizeof(t), "%s", c_tr("Part of Colibri"));
@@ -1346,6 +1384,12 @@ static int apps_section(int y) {
         if (apps[i].icon) c_image(&win, CX + 16, ry + 8, 28, 28, apps[i].icon);
         else c_draw_app_letter_icon(&win, CX + 16, ry + 8, 28, apps[i].name);
         c_text(&win, CX + 56, ry + (C_ROW_H - fh) / 2, apps[i].name, C_FONT_NORMAL, c_theme.text);
+        if (apps[i].sub[0]) {                                   /* what it is, after the name (as far as there is room) */
+            int sx = CX + 56 + c_text_width(apps[i].name, C_FONT_NORMAL) + 10;
+            c_clip(&win, sx, ry > C_TOOLBAR_H ? ry : C_TOOLBAR_H, CX + CW - 120 - sx, C_ROW_H);
+            c_text(&win, sx, ry + (C_ROW_H - fh) / 2, apps[i].sub, C_FONT_NORMAL, c_theme.text_dim);
+            c_clip(&win, C_SIDEBAR_W, C_TOOLBAR_H, win.w - C_SIDEBAR_W, win.h - C_TOOLBAR_H);    /* (the page's own clip again) */
+        }
         c_text_right(&win, CX + CW - 36, ry + (C_ROW_H - fh) / 2, apps[i].size, C_FONT_NORMAL, c_theme.text_dim);
         c_text_right(&win, CX + CW - 16, ry + (C_ROW_H - fh) / 2, "\xE2\x80\xBA", C_FONT_BOLD, c_theme.text_dim);
         if (hover && ui.clicked) { sub = 100 + i; sub_title = apps[i].name; }
@@ -1929,6 +1973,7 @@ static void draw(void) {
     case S_DEVICES: end = devices_section(y); break;
     case S_APPEARANCE: end = appearance(y); break;
     case S_POWER: end = power(y); break;
+    case S_SOUND: end = sound_section(y); break;
     case S_REGION: end = region(y); break;
     case S_KEYBOARD: end = keyboard(y); break;
     case S_FONTS: fonts_section(y); break;
@@ -1962,6 +2007,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && argv[1] && !strcmp(argv[1], "devices")) section = S_DEVICES;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "remote")) section = S_REMOTE;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "power")) section = S_POWER;
+    if (argc > 1 && argv[1] && !strcmp(argv[1], "sound")) section = S_SOUND;      /* from the speaker at the top */
     if (argc > 1 && argv[1] && !strcmp(argv[1], "users")) section = S_USERS;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "region")) section = S_REGION;
     if (argc > 1 && argv[1] && !strcmp(argv[1], "privacy")) section = S_PRIVACY;

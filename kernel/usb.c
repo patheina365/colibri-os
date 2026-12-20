@@ -397,6 +397,8 @@ static void part_report(UsbDev *d, HidPart *p, const u8 *r, int len) {
             if (b && keys_shown < 24) { keys_shown++; klog("USB: %04x:%04x special key %x", d->vid, d->pid, b); }
             if (d->trusted && (b == HID_BRIGHTER || b == HID_DARKER)) brightness_key(b == HID_BRIGHTER ? 1 : -1, 1);
             else if (p->cs_key == HID_BRIGHTER || p->cs_key == HID_DARKER) brightness_key(0, 0);
+            if (d->trusted && (b == HID_LOUDER || b == HID_QUIETER || b == HID_MUTE)) sound_key(b == HID_LOUDER ? 1 : b == HID_QUIETER ? -1 : 0, 1);
+            else if (p->cs_key == HID_LOUDER || p->cs_key == HID_QUIETER) sound_key(0, 0);
             p->cs_key = b;
         }
         b = 0;

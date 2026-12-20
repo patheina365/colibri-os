@@ -12,13 +12,14 @@
 
 static Frame *lx_answer(Frame *f, i64 ret);               /* (linux.c) */
 
-#define SOCK_MAX 128
+#define SOCK_MAX 1024                        /* sockets in the whole system (made when first needed) */
 #define SOCK_BACKLOG 16
-#define SOCK_PASS 8
+#define SOCK_PASS 64                         /* files sent along that wait for the reader, a connection */
+#define SOCK_MSG_FDS 32                      /* ... at most so many in one message (Linux allows 253) */
 #define NO_NETWORK "/system/privacy/no-network.txt"
 enum { SK_NEW = 1, SK_CONNECTING, SK_OPEN, SK_FAILED };
 enum { LX_EAFNOSUPPORT = 97, LX_EINPROGRESS = 115, LX_EALREADY = 114, LX_EISCONN = 106, LX_ENOTSOCK = 88, LX_EDESTADDRREQ = 89,
-       LX_EADDRINUSE = 98, LX_EOPNOTSUPP = 95, LX_EINVAL = 22 };
+       LX_EADDRINUSE = 98, LX_EOPNOTSUPP = 95, LX_EINVAL = 22, LX_EMSGSIZE = 90 };
 
 typedef struct Sock {
     int refs, stream, state, err, tcp, pid;
@@ -31,7 +32,8 @@ typedef struct Sock {
     char name[110];                     /* bound name: a path, or abstract ("\0name") */
     int name_len;
     u64 put, got;                       /* local: bytes the peer wrote into in, bytes read from in */
-    struct Passed { OpenFile f; u64 at; int used; } pass[SOCK_PASS];   /* files sent along, waiting for the reader */
+    struct Passed { OpenFile f; u64 at, seq; int used; } pass[SOCK_PASS];   /* files sent along, waiting for the reader (seq: their order) */
+    u64 pass_seq;
     u32 peer_ip;
     u16 peer_port;
     u64 deadline;                       /* connecting: give up then */
@@ -43,7 +45,7 @@ typedef struct Sock {
         u64 deadline;
     } ask[4];
 } Sock;
-static Sock socks[SOCK_MAX];
+static Sock *socks[SOCK_MAX];                   /* (a Sock is big: taken from kmalloc the first time a place is used) */
 
 /* --- Who may use the network --------------------------------------------------------------- */
 int net_allowed(const char *path) {
@@ -69,8 +71,9 @@ int net_allowed(const char *path) {
 /* --- One socket -------------------------------------------------------------------------- */
 static Sock *sock_new(int stream) {
     for (int i = 0; i < SOCK_MAX; i++)
-        if (!socks[i].refs) {
-            Sock *s = &socks[i];
+        if (!socks[i] || !socks[i]->refs) {
+            Sock *s = socks[i] ? socks[i] : (socks[i] = (Sock *)kmalloc(sizeof(Sock)));
+            if (!s) return 0;
             memset(s, 0, sizeof(*s));
             s->refs = 1; s->stream = stream; s->state = SK_NEW; s->tcp = -1; s->pid = current->pid;
             return s;
@@ -92,7 +95,8 @@ static void sock_unref(Sock *s) {
 /* --- Local connections (AF_UNIX) ----------------------------------------------------------- */
 static Sock *local_find(const char *name, int len) {    /* the program listening under this name */
     for (int i = 0; i < SOCK_MAX; i++)
-        if (socks[i].refs && socks[i].local && socks[i].bound && socks[i].name_len == len && len && !memcmp(socks[i].name, name, (u64)len)) return &socks[i];
+        if (socks[i] && socks[i]->refs && socks[i]->local && socks[i]->bound && socks[i]->name_len == len && len &&
+            !memcmp(socks[i]->name, name, (u64)len)) return socks[i];
     return 0;
 }
 static int local_join(Sock *a, Sock *b) {               /* two pipes crosswise: a writes what b reads, and back */
@@ -144,10 +148,12 @@ static int sock_waiting(Sock *s) { return s && s->nback > 0; }     /* someone kn
 /* The files that came with bytes already read: hand them to this program (recvmsg), or drop them (read) */
 static int local_take_files(Sock *s, int *fds, int max, int cloexec) {
     int n = 0;
-    for (int i = 0; i < SOCK_PASS; i++) {
-        struct Passed *q = &s->pass[i];
+    for (;;) {                                          /* in the order they were sent */
+        struct Passed *q = 0;
         int fd;
-        if (!q->used || q->at >= s->got) continue;
+        for (int i = 0; i < SOCK_PASS; i++)
+            if (s->pass[i].used && s->pass[i].at < s->got && (!q || s->pass[i].seq < q->seq)) q = &s->pass[i];
+        if (!q) break;
         if (n >= max || (fd = fd_free()) >= MAX_FILES) { q->used = 0; file_close(&q->f); continue; }
         current->files[fd] = q->f;                      /* (its references come along) */
         current->files[fd].used = 1;
@@ -295,7 +301,14 @@ static i64 sock_recv(Sock *s, u8 *buf, u64 n, u32 *from_ip, u16 *from_port) {
 static int sock_ready(Sock *s, int want) {
     int r = 0;
     if (s->listening) return s->nback ? want & 1 : 0;   /* a connection to take */
-    if (s->in) return pipe_ready(s->in, 0, want & 1) | pipe_ready(s->out, 1, want & 4);   /* a local connection */
+    if (s->in) {                                        /* a local connection: may write while the bytes and */
+        int r = pipe_ready(s->in, 0, want & 1) | pipe_ready(s->out, 1, want & 4), free = 0;   /* the files of one message fit */
+        if ((r & 4) && s->peer) {
+            for (int i = 0; i < SOCK_PASS; i++) free += !s->peer->pass[i].used;
+            if (free < SOCK_MSG_FDS) r &= ~4;
+        }
+        return r;
+    }
     if (s->local) return 0;
     if (!s->stream) return (want & 4) | (answered(s) ? want & 1 : 0);
     sock_update(s);
@@ -308,6 +321,29 @@ static int sock_ready(Sock *s, int want) {
         if (st < 0) r |= 16;
     }
     return r | (want & 4);
+}
+
+/* ioctl on a socket (process.c's ioctl hands it over): FIONREAD = SIOCINQ, how many bytes can be read now;
+   SIOCOUTQ, how many are not sent yet (always 0: sending is done at once). Event loops and proxies size
+   their reads with it (Firefox's Wayland proxy, Qt, libuv ...). */
+static i64 sock_ioctl(Sock *s, u64 cmd, u64 arg) {
+    u64 n = 0;
+    if (cmd != 0x541B && cmd != 0x5411) return -C_ENOTTY;
+    if (!user_ok(arg, 4)) return -C_EFAULT;
+    if (cmd == 0x541B) {
+        if (s->in) n = s->in->count;                    /* a local connection: what the other side wrote */
+        else if (!s->stream && !s->local) {             /* UDP (a name server's answer): the size of the next one, as on Linux
+                                                           (glibc asks this before it reads an answer: 0 made it think empty) */
+            struct Ask *q = answered(s);
+            n = q ? (u64)q->an : 0;
+        }
+        else if (s->stream && !s->local && s->state == SK_OPEN) {
+            Tcp *c = tcp_get(s->pid, s->tcp);
+            n = c ? c->rlen : 0;
+        }
+    }
+    *(int *)arg = (int)n;
+    return 0;
 }
 
 /* --- The system calls -------------------------------------------------------------------------- */
@@ -379,10 +415,11 @@ static i64 sock_pair(int family, int type, u64 fds) {
 /* sendmsg / recvmsg on a local connection: all pieces (iovec), and open files along (SCM_RIGHTS) */
 static i64 local_msg(Sock *s, int sending, u64 *m, u64 flags) {
     u64 *iov = (u64 *)m[2], n = m[3], done = 0;
-    if (n > 64 || (n && !user_ok((u64)iov, n * 16))) return -C_EFAULT;
+    if (n > 1024) return -LX_EMSGSIZE;                         /* (Linux: at most UIO_MAXIOV = 1024 pieces) */
+    if (n && !user_ok((u64)iov, n * 16)) return -C_EFAULT;
     for (u64 i = 0; i < n; i++) if (iov[2 * i + 1] && !user_ok(iov[2 * i], iov[2 * i + 1])) return -C_EFAULT;
     if (sending) {
-        int fds[16], nf = 0;
+        int fds[SOCK_MSG_FDS], nf = 0;
         u64 at;
         if (m[4] && m[5]) {                                     /* the extra data: which files go along */
             u64 c = m[4], end = m[4] + m[5];
@@ -392,8 +429,9 @@ static i64 local_msg(Sock *s, int sending, u64 *m, u64 flags) {
                 int level = *(int *)(c + 8), type = *(int *)(c + 12);
                 if (len < 16 || c + len > end) break;
                 if (level == 1 && type == 1)                    /* SOL_SOCKET, SCM_RIGHTS */
-                    for (u64 k = 16; k + 4 <= len && nf < 16; k += 4) {
+                    for (u64 k = 16; k + 4 <= len; k += 4) {
                         int fd = *(int *)(c + k);
+                        if (nf == SOCK_MSG_FDS) return -C_EINVAL;       /* more than one message may carry */
                         if (!fd_get(fd)) return -C_EBADF;
                         fds[nf++] = fd;
                     }
@@ -423,6 +461,7 @@ static i64 local_msg(Sock *s, int sending, u64 *m, u64 flags) {
                         q->f = current->files[fds[k]];
                         file_ref(&q->f);
                         q->at = at;
+                        q->seq = s->peer->pass_seq++;
                         q->used = 1;
                         break;
                     }
@@ -439,10 +478,10 @@ static i64 local_msg(Sock *s, int sending, u64 *m, u64 flags) {
         if ((u64)r < iov[2 * i + 1]) break;
     }
     {
-        int fds[16], nf = 0, room = 0, waiting = 0;
+        int fds[SOCK_MSG_FDS], nf = 0, room = 0, waiting = 0;
         int cloexec = (flags & 0x40000000) != 0;                /* MSG_CMSG_CLOEXEC */
         if (m[4] && m[5] >= 20 && user_ok(m[4], m[5])) room = (int)((m[5] - 16) / 4);
-        if (room > 16) room = 16;
+        if (room > SOCK_MSG_FDS) room = SOCK_MSG_FDS;
         for (int i = 0; i < SOCK_PASS; i++) waiting += s->pass[i].used && s->pass[i].at < s->got;
         nf = local_take_files(s, fds, room, cloexec);
         *(int *)&m[6] = waiting > nf ? 8 : 0;                   /* MSG_CTRUNC: no room for them all (the rest is closed) */
@@ -469,7 +508,7 @@ static i64 one_msg(Sock *s, int send, u64 b, int flags) {
     if (!user_ok(b, 56)) return -C_EFAULT;
     if (s->local) return local_msg(s, send, m, flags);
     iov = (u64 *)m[2];
-    if (!m[3] || !user_ok((u64)iov, 16) || !user_ok(iov[0], iov[1])) return -C_EFAULT;
+    if (!m[3] || !user_ok((u64)iov, 16) || (iov[1] && !user_ok(iov[0], iov[1]))) return -C_EFAULT;
     if (send) {
         if (m[0] && (ret = read_addr(m[0], (u32)m[1], &ip, &port))) return ret;
         return sock_send(s, (const u8 *)iov[0], iov[1], ip, port, m[0] != 0);
@@ -533,7 +572,7 @@ static Frame *lx_sockets(Frame *f) {
     case 44: {                                                                  /* sendto(fd, buf, n, flags, addr, len) */
         u32 ip = 0; u16 port = 0;
         if (!(s = sock_of((int)a, &ret))) break;
-        if (!user_ok(b, c)) { ret = -C_EFAULT; break; }
+        if (c && !user_ok(b, c)) { ret = -C_EFAULT; break; }
         if (e && (ret = read_addr(e, g, &ip, &port))) break;
         ret = sock_send(s, (const u8 *)b, c, ip, port, e != 0);
         may_wait = !(d & 0x40);                                                 /* MSG_DONTWAIT */
@@ -542,7 +581,7 @@ static Frame *lx_sockets(Frame *f) {
     case 45: {                                                                  /* recvfrom(fd, buf, n, flags, addr, len*) */
         u32 ip = 0; u16 port = 0;
         if (!(s = sock_of((int)a, &ret))) break;
-        if (!user_ok(b, c)) { ret = -C_EFAULT; break; }
+        if (c && !user_ok(b, c)) { ret = -C_EFAULT; break; }                   /* (length 0, no buffer: fine, as on Linux) */
         ret = sock_recv(s, (u8 *)b, c, &ip, &port);
         if (ret >= 0 && e) write_addr(e, g, ip, port);
         may_wait = !(d & 0x40);

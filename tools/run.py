@@ -10,6 +10,8 @@ Start Colibri OS in the emulator (QEMU).
     COLIBRI_BATTERY=battery.aml python3 tools/run.py ...  a laptop: pretend battery from tools/test_battery.py
     COLIBRI_NVME=ssd.img python3 tools/run.py ...     an NVMe SSD (M.2) with this image
     COLIBRI_SATA=hdd.img python3 tools/run.py ...     a SATA hard disk with this image (on the mainboard's AHCI)
+    COLIBRI_AUDIO=out.wav python3 tools/run.py ...    a sound chip (HD Audio): what Colibri plays goes into out.wav
+    COLIBRI_AUDIO=mac ...                             ... or out of this Mac's speakers
     COLIBRI_STICK_FIRST=1 ...                         start from the stick even when the SSD can start too
     COLIBRI_SSD_FIRST=1 ...                           start from the SSD (COLIBRI_NVME) first
 
@@ -83,6 +85,11 @@ def main():
         cmd += ["-drive", "if=none,id=ssd,format=raw,file=" + os.environ["COLIBRI_NVME"], "-device", "nvme,serial=COLIBRI-TEST-1,drive=ssd" + (",bootindex=0" if os.environ.get("COLIBRI_SSD_FIRST") else "")]
     if os.environ.get("COLIBRI_SATA"):
         cmd += ["-drive", "if=none,id=hdd,format=raw,file=" + os.environ["COLIBRI_SATA"], "-device", "ide-hd,drive=hdd,bus=ide.0,rotation_rate=7200"]
+    if os.environ.get("COLIBRI_AUDIO"):       # HD Audio like on a mainboard (controller + codec with a line out)
+        a = os.environ["COLIBRI_AUDIO"]
+        dev = "coreaudio,id=snd0" if a == "mac" else "wav,id=snd0,path=" + os.path.abspath(a)
+        cmd += ["-audiodev", dev + ",out.frequency=48000,out.channels=2,out.format=s16",
+                "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=snd0"]
     if os.environ.get("COLIBRI_BATTERY"):      # an ACPI table with a pretend battery (tools/test_battery.py)
         cmd += ["-acpitable", "file=" + os.environ["COLIBRI_BATTERY"]]
     if os.environ.get("COLIBRI_EDU"):          # QEMU's teaching device: tests that MSI arrives

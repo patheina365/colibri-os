@@ -189,6 +189,29 @@ def compile_program(name, folder, sdk):
     return program
 
 
+def compile_commands(name, folder, sdk):
+    """An app's Terminal commands: apps/<x>/cli/<command>.c, each linked with the app's own parts
+    (all its .c files but the window's, <x>.c) -> [(command, program)]. The Terminal finds them in
+    /apps/<x>/bin (apps/terminal: find_command)."""
+    cli = os.path.join(folder, "cli")
+    if not os.path.isdir(cli):
+        return []
+    obj_folder = os.path.join(BUILD, "apps", name)
+    parts = [os.path.join(obj_folder, f[:-2] + ".o") for f in sorted(os.listdir(folder))
+             if f.endswith(".c") and f != name + ".c"]
+    made = []
+    for f in sorted(os.listdir(cli)):
+        if not f.endswith(".c"):
+            continue
+        o = os.path.join(obj_folder, "cli-" + f[:-2] + ".o")
+        prog = os.path.join(obj_folder, "cli-" + f[:-2])
+        run(APP_FLAGS + ["-I" + folder, "-c", "-o", o, os.path.join(cli, f)])
+        run([LLD, "-static", "-pie", "--no-dynamic-linker", "-z", "norelro", "-z", "noexecstack",
+             "--gc-sections", "-e", "_start", "-o", prog, o] + parts + sdk)
+        made.append((f[:-2], prog))
+    return made
+
+
 def build_viewers(sdk):
     """Viewers: the small programs behind c_view, one for each group of files (docs/PREVIEW.md).
     viewers/<name>/ -> /system/viewers/<name>/<Name>.app and views.txt"""
@@ -232,6 +255,7 @@ def build_apps(sdk):
             dst = os.path.join(STICK, "COLIBRI", "SYSTEM", "CORE", name.upper())
         try:   # one broken app (maybe still being written) must not stop all the others
             program = compile_program(name, folder, sdk)
+            commands = compile_commands(name, folder, sdk)
         except SystemExit as e:
             print("  App        %-14s FAILED, left out (%s)" % (name, e))
             left_out.append(name)
@@ -254,6 +278,8 @@ def build_apps(sdk):
         shutil.copy(program, os.path.join(dst, exe))
         if os.path.exists(os.path.join(folder, "name.txt")):
             shutil.copy(os.path.join(folder, "name.txt"), os.path.join(dst, "NAME.TXT"))
+        if os.path.exists(os.path.join(folder, "subtitle.txt")):    # what it is, under its name (c_app_subtitle)
+            shutil.copy(os.path.join(folder, "subtitle.txt"), os.path.join(dst, "SUBTITLE.TXT"))
         if os.path.exists(os.path.join(folder, "opens.txt")):      # file endings this app opens
             shutil.copy(os.path.join(folder, "opens.txt"), os.path.join(dst, "OPENS.TXT"))
         if os.path.exists(os.path.join(folder, "needs.txt")):      # runtimes it needs (e.g. java)
@@ -265,6 +291,10 @@ def build_apps(sdk):
         if os.path.exists(os.path.join(folder, "hidden")):    # shell parts: not listed in the dock
             open(os.path.join(dst, "HIDDEN"), "w").close()
         copy_translations(folder, dst)
+        if commands:                                    # its Terminal commands (apps/<x>/cli): /apps/<x>/bin
+            os.makedirs(os.path.join(dst, "BIN"), exist_ok=True)
+            for cmd, prog in commands:
+                shutil.copy(prog, os.path.join(dst, "BIN", cmd))
         data = os.path.join(folder, "data")             # extra files go along
         if os.path.isdir(data):
             shutil.copytree(data, os.path.join(dst, "DATA"), dirs_exist_ok=True)
@@ -300,6 +330,8 @@ def build_runtimes():
     extern.nosync/ (not in Git). Packages: output/Runtimes/<ID>.COLIBRI (not on
     the stick by themselves: they are big). Missing downloads: skipped."""
     import json
+    sys.path.insert(0, os.path.join(HERE, "tools"))
+    import slim_runtime
     src_root = os.path.join(HERE, "runtimes")
     if not os.path.isdir(src_root):
         return
@@ -316,10 +348,13 @@ def build_runtimes():
             if not os.path.isdir(top):
                 print("  Runtime    %-14s skipped (download missing: %s)" % (rid, info["folder"]))
                 continue
+            used = slim_runtime.read_used(rid) if info.get("slim") else None   # only what programs use (tools/slim_runtime.py)
             for base, dirs, names in os.walk(top):
                 for n in names:
                     full = os.path.join(base, n)
-                    sources.append((os.path.relpath(full, top), full))
+                    rel = os.path.relpath(full, top)
+                    if used is None or slim_runtime.keep_file(rel, used, info.get("keep", [])):
+                        sources.append((rel, full))
         for rel, f in info.get("files", {}).items():
             if not os.path.exists(os.path.join(HERE, f)):
                 print("  Runtime    %-14s skipped (download missing: %s)" % (rid, f))

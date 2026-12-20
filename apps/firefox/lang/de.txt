@@ -1,0 +1,4 @@
+# Firefox -- German texts (format: sdk/langtab.h)
+
+Firefox is not installed yet: install the Firefox runtime first.
+= Firefox ist noch nicht installiert: Bitte zuerst die Firefox-Laufzeitumgebung installieren.

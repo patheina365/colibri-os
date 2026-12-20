@@ -158,6 +158,17 @@ static void parts(Parts *q, int sym) {
         c_path_curve(&q->fill, 8.4f, 18.4f, 5.4f, 15.6f, 5.4f, 11.4f);
         c_path_line(&q->fill, 5.4f, 6.4f); c_path_close(&q->fill);
         break;
+    case C_SYM_SOUND: case C_SYM_SOUND_0: case C_SYM_SOUND_1: case C_SYM_SOUND_2: case C_SYM_SOUND_OFF: {
+        int waves = sym == C_SYM_SOUND ? 3 : sym == C_SYM_SOUND_OFF ? 0 : sym - C_SYM_SOUND_0;
+        float dx = sym == C_SYM_SOUND_OFF || waves < 2 ? 1.5f : 0;     /* (fewer waves: the speaker a little to the right) */
+        c_path_move(&q->fill, 3.2f + dx, 9.4f); c_path_line(&q->fill, 6.8f + dx, 9.4f); c_path_line(&q->fill, 11.4f + dx, 5.2f);   /* a speaker */
+        c_path_line(&q->fill, 11.4f + dx, 18.8f); c_path_line(&q->fill, 6.8f + dx, 14.6f); c_path_line(&q->fill, 3.2f + dx, 14.6f);
+        c_path_close(&q->fill);
+        q->st.width = 1.6f;
+        for (int i = 0; i < waves; i++) arc(&q->line, 11.6f + dx, 12, 3.4f + 3.4f * i, -42, 42, 1);
+        if (sym == C_SYM_SOUND_OFF) { seg(&q->line, 15.6f, 9.6f, 20.4f, 14.4f); seg(&q->line, 20.4f, 9.6f, 15.6f, 14.4f); }
+        break;
+    }
     case C_SYM_BATTERY:                                 /* a battery, mostly full */
         q->st.width = 1.6f;
         rrect(&q->line, 2.9f, 7.6f, 15.4f, 8.8f, 2.3f);
@@ -209,6 +220,9 @@ void c_draw_icon(CWindow *win, int x, int y, int s, int sym, int style, CColor c
 }
 void c_draw_symbol(CWindow *win, int x, int y, int s, int sym, CColor color) { draw(win, x, y, s, sym, color, C_ICON_TILE); }
 void c_draw_glyph(CWindow *win, int x, int y, int s, int sym, CColor color) { draw(win, x, y, s, sym, color, C_ICON_PLAIN); }
+int c_sound_symbol(int volume, int muted) {
+    return muted ? C_SYM_SOUND_OFF : volume <= 0 ? C_SYM_SOUND_0 : volume < 34 ? C_SYM_SOUND_1 : volume < 67 ? C_SYM_SOUND_2 : C_SYM_SOUND;
+}
 
 /* A rectangle with round corners and smooth edges, lighter at the top (buttons, cards). Points, like
    c_round_rect; edge: a thin line around it (0 = none) */

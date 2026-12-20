@@ -460,6 +460,8 @@ int setting_get(int nr) {
     if (nr == SET_LANGUAGE) return lang_get();
     if (nr == SET_KEYBOARD) return input_layout();
     if (nr == SET_DOCK_SIZE) return cfg_dock_icon;
+    if (nr == SET_VOLUME) return sound_volume();
+    if (nr == SET_MUTE) return sound_muted();
     return 0;
 }
 
@@ -474,6 +476,8 @@ static void broadcast_event(int type) {
 
 void setting_set(int nr, int value) {
     if (nr == SET_BRIGHTNESS) { brightness_set(value); return; }    /* (saved by itself, nobody has to draw again) */
+    if (nr == SET_VOLUME) { sound_volume_set(value); return; }
+    if (nr == SET_MUTE) { sound_mute_set(value); return; }
     if (nr == SET_KEYBOARD) {                           /* only the keys change, nothing to draw */
         if (value < 0 || value >= C_KEYS_COUNT) return;
         input_layout_set(value);
@@ -1273,16 +1277,19 @@ static void draw_window(int id) { draw_animated(&windows[id], id == topmost()); 
 /* glass part of a window as drawn right now */
 static void include_window_glass(Window *w);
 
-/* --- The bar that shows the brightness after a key (brightness.c) --------------- */
+/* --- The bar that shows the brightness or the volume after a key (brightness.c, sound.c) --- */
 #define LIGHT_W 260
 #define LIGHT_H 52
 static int light_drawn = -1;                                    /* the percent on the screen, -1 = not there */
+static int light_sound, light_muted;                            /* it is the volume (a speaker), muted */
 static int light_x(void) { return (screen_w - LIGHT_W) / 2; }
 static int light_y(void) { return screen_h - DOCK_H - 40 - LIGHT_H; }
 static void light_step(void) {
-    int p = brightness_shown();
-    if (p == light_drawn) return;
+    int muted = 0, v = sound_shown(&muted), sound = v >= 0, p = sound ? v : brightness_shown();
+    if (p == light_drawn && sound == light_sound && muted == light_muted) return;
     light_drawn = p;
+    light_sound = sound;
+    light_muted = muted;
     mark_over(light_x() - 10, light_y() - 10, LIGHT_W + 20, LIGHT_H + 30);
 }
 static void draw_light(void) {
@@ -1291,12 +1298,28 @@ static void draw_light(void) {
     if (light_drawn < 0) return;
     glass_panel(x, y, LIGHT_W, LIGHT_H, 18, 1);
     if (cfg_glass) gfx_round_outline(x, y, LIGHT_W, LIGHT_H, 18, edge_color());
-    gfx_disc(cx * 256, cy * 256, 5 * 256, text_color());        /* a sun */
-    for (int i = 0; i < 8; i++)
-        gfx_line((cx * 256) + ray[i][0] * 256 * 8 / 10, (cy * 256) + ray[i][1] * 256 * 8 / 10,
-                 (cx * 256) + ray[i][0] * 256 * 11 / 10, (cy * 256) + ray[i][1] * 256 * 11 / 10, 400, text_color());
+    int level = light_sound && light_muted ? 0 : light_drawn;
+    if (light_sound) {                                          /* a speaker: box, cone, waves (or a cross: muted) */
+        static const short wave[5][2] = {{181, -181}, {236, -98}, {256, 0}, {236, 98}, {181, 181}};   /* (cos, sin) * 256 */
+        int waves = level <= 0 ? 0 : level <= 50 ? 1 : 2;
+        gfx_round_rect(cx - 10, cy - 4, 6, 8, 1, text_color());
+        for (int i = 0; i < 7; i++) gfx_line((cx - 5 + i) * 256, (cy - 4 - i) * 256, (cx - 5 + i) * 256, (cy + 4 + i) * 256, 300, text_color());
+        if (light_muted) {
+            gfx_line((cx + 5) * 256, (cy - 4) * 256, (cx + 13) * 256, (cy + 4) * 256, 400, text_color());
+            gfx_line((cx + 13) * 256, (cy - 4) * 256, (cx + 5) * 256, (cy + 4) * 256, 400, text_color());
+        } else
+            for (int r = 5; r <= 5 * waves; r += 5)
+                for (int i = 0; i < 4; i++)
+                    gfx_line((cx + 1) * 256 + wave[i][0] * r, cy * 256 + wave[i][1] * r, (cx + 1) * 256 + wave[i + 1][0] * r,
+                             cy * 256 + wave[i + 1][1] * r, 400, text_color());
+    } else {
+        gfx_disc(cx * 256, cy * 256, 5 * 256, text_color());    /* a sun */
+        for (int i = 0; i < 8; i++)
+            gfx_line((cx * 256) + ray[i][0] * 256 * 8 / 10, (cy * 256) + ray[i][1] * 256 * 8 / 10,
+                     (cx * 256) + ray[i][0] * 256 * 11 / 10, (cy * 256) + ray[i][1] * 256 * 11 / 10, 400, text_color());
+    }
     gfx_round_rect(x + 54, cy - 3, w, 6, 3, cfg_dark ? RGBA(255, 255, 255, 60) : RGBA(0, 0, 0, 40));
-    gfx_round_rect(x + 54, cy - 3, w * light_drawn / 100 < 6 ? 6 : w * light_drawn / 100, 6, 3, text_color());
+    if (level > 0) gfx_round_rect(x + 54, cy - 3, w * level / 100 < 6 ? 6 : w * level / 100, 6, 3, text_color());
 }
 
 

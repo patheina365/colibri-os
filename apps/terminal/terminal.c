@@ -217,6 +217,7 @@ static void b_help(void) {
     out(COL_TEXT, "  hardware              every device in the PC and its driver");
     out(COL_TEXT, "  sensors, battery      temperature and battery");
     out(COL_TEXT, "  brightness <5-100>    how bright the screen is");
+    out(COL_TEXT, "  sound [0-100|mute|test]  the volume, mute, a test sound (sound play x.wav)");
     out(COL_TEXT, "  gpu                   the graphics cards in this PC");
     out(COL_TEXT, "  disks / disk 0        SSDs, hard disks, sticks: parts and free space / one in detail");
     out(COL_TEXT, "  sudo disk 0 dump 0    one block of a drive as hex (only looks)");
@@ -1059,7 +1060,7 @@ static int history_expand(char *s, int max) {
 static const char *commands[] = {
     "accent", "apps", "battery", "brightness", "bytes", "cat", "cd", "clear", "cores", "cp", "gamemode", "curl", "date", "devices", "df", "disk", "disks", "du", "echo", "env", "exit", "export",
     "find", "free", "glass", "gpu", "grep", "hardware", "sensors", "head", "help", "history", "hollywood", "info", "ip", "keyboard", "kill", "language",
-    "ls", "mkdir", "mv", "nettest", "nslookup", "open", "ping", "ps", "pwd", "reset-pc", "rm", "rmdir", "runtimes", "settings", "sort", "start", "sudo",
+    "ls", "mkdir", "mv", "nettest", "nslookup", "open", "ping", "ps", "pwd", "reset-pc", "rm", "rmdir", "runtimes", "settings", "sort", "sound", "start", "sudo",
     "tail", "timezone", "top", "touch", "traceroute", "tree", "uname", "unset", "update", "unzip", "uptime", "version", "wc", "wget", "whoami", "wifi", 0};
 static char cand[200][128];
 static int cand_n;

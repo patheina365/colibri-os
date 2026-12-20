@@ -1583,6 +1583,20 @@ void c_app_title(const char *app, char *out, int max) {
     lang_tr_in(p, name, out, max);                              /* in the system language: the app's own word for it first */
 }
 
+/* An app's subtitle: the first line of its subtitle.txt, in the system language (its lang file) */
+void c_app_subtitle(const char *app, char *out, int max) {
+    char p[200], line[200] = "";
+    FILE *f;
+    out[0] = 0;
+    snprintf(p, sizeof(p), "/apps/%s/subtitle.txt", app);
+    if (!(f = fopen(p, "r"))) return;
+    if (fgets(line, sizeof(line), f)) line[strcspn(line, "\r\n")] = 0;
+    fclose(f);
+    if (!line[0]) return;
+    snprintf(p, sizeof(p), "/apps/%s", app);
+    lang_tr_in(p, line, out, max);
+}
+
 /* The same rule as the kernel's path_system (kernel/process.c), which has the last word:
    this is for asking for the password before trying. */
 int c_is_system_path(const char *path) {

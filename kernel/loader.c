@@ -137,7 +137,7 @@ static u64 stack_put(Vm *v, u64 *sp, const void *data, u64 n) {
     return *sp;
 }
 
-/* PATH: the commands, then each runtime's (python3 -> /system/runtimes/python/bin). Programs such as Python
+/* PATH: the commands, then each runtime's (python3 -> /system/runtimes/python/bin), then installed apps' (/apps/<x>/bin). Programs such as Python
    find out where they lie by looking for their own name on it. */
 static void search_path(char *out, int max) {
     Node *r = node_find("/system/runtimes");
@@ -151,6 +151,15 @@ static void search_path(char *out, int max) {
         if (!(b = node_find(bin)) || !b->is_dir || n + (int)strlen(bin) + 2 > max) continue;
         n += format(out + n, max - n, ":%s", bin);
     }
+    r = node_find("/apps");                                 /* last: the commands installed apps bring (c_find_command: the same order) */
+    for (Node *k = r ? r->child : 0; k && n < max - 1; k = k->next) {
+        char bin[128];
+        Node *b;
+        if (!k->is_dir) continue;
+        format(bin, sizeof(bin), "/apps/%s/bin", k->name);
+        if (!(b = node_find(bin)) || !b->is_dir || n + (int)strlen(bin) + 2 > max) continue;
+        n += format(out + n, max - n, ":%s", bin);
+    }
 }
 
 /* The new program's stack, like Linux: argc, argv[], 0, envp[], 0, auxv.
@@ -161,7 +170,7 @@ static u64 loader_stack(Process *p, int argc, const char *const *argv, int envc,
                         ElfInfo *prog, ElfInfo *interp) {
     Vm *v = p->vm;
     u64 sp = U_STACK_TOP, args[MAX_ARGS], envs[MAX_ENVS], rand_addr, platform, w[MAX_ARGS + MAX_ENVS + 48];
-    char env[10][160];
+    char env[10][160], path_env[1024];                      /* (PATH gets more room: every runtime and app adds to it) */
     int i = 0, ne = 0;
     u64 seed[2];
     if (!vm_reserve(v, U_STACK_TOP - LD_STACK, LD_STACK, VM_R | VM_W, 1, VMK_STACK)) return 0;
@@ -179,7 +188,7 @@ static u64 loader_stack(Process *p, int argc, const char *const *argv, int envc,
         if (envc > MAX_ENVS) envc = MAX_ENVS;
         for (ne = 0; ne < envc; ne++) envs[ne] = stack_put(v, &sp, envp[ne], strlen(envp[ne]) + 1);
     } else {
-        search_path(env[ne++], 160);
+        search_path(path_env, sizeof(path_env));
         format(env[ne++], 160, "PWD=%s", p->cwd[0] ? p->cwd : "/");
         format(env[ne++], 160, "HOME=/documents");
         format(env[ne++], 160, "TERM=colibri");
@@ -188,6 +197,8 @@ static u64 loader_stack(Process *p, int argc, const char *const *argv, int envc,
         format(env[ne++], 160, "WAYLAND_DISPLAY=wayland-0");
         if (node_find("/system/runtimes/x11")) format(env[ne++], 160, "DISPLAY=:0");
         for (int k = 0; k < ne; k++) envs[k] = stack_put(v, &sp, env[k], strlen(env[k]) + 1);
+        envs[ne] = stack_put(v, &sp, path_env, strlen(path_env) + 1);
+        ne++;
     }
     platform = stack_put(v, &sp, "x86_64", 7);
     sp &= ~15ull;
@@ -291,7 +302,7 @@ static int loader_exec(Frame *f, const char *path, int argc, const char *const *
         vm_free(old_vm);
     }
 
-    for (i = 0; i < MAX_THREADS; i++)                       /* the other threads end (Linux does the same) */
+    for (i = 0; i < thread_top; i++)                       /* the other threads end (Linux does the same) */
         if (threads[i].proc == current && &threads[i] != cur && threads[i].state != TS_FREE && threads[i].state != TS_DEAD) {
             threads[i].state = TS_DEAD;
             threads[i].wait_addr = 0;
@@ -304,6 +315,8 @@ static int loader_exec(Frame *f, const char *path, int argc, const char *const *
     signal_exec_reset(current);                             /* handlers are gone; "ignore" stays */
     cur->fs_base = 0;
     wrmsr(MSR_FS_BASE, 0);
+    cur->gs_base = 0;
+    wrmsr(MSR_KERNEL_GS_BASE, 0);                           /* (the program's GS, swapped in at the way out) */
     cur->alt_sp = cur->alt_size = 0;
     cur->clear_tid = 0;
     __asm__ volatile("fxrstor %0" ::"m"(fpu_template));

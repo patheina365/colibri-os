@@ -230,5 +230,8 @@ Close
 = Schließen
 The memory is almost full (%d %%). Close programs you do not need -- Ctrl+Shift+Esc shows them all.
 = Der Arbeitsspeicher ist fast voll (%d %%). Schließ Programme, die du nicht brauchst – Strg+Umschalt+Esc zeigt alle.
+
+The sound driver got stuck and was stopped. Everything else keeps running.
+= Der Ton-Treiber hing und wurde gestoppt. Alles andere läuft weiter.
 The picture now comes from the graphics card's own driver.
 = Das Bild kommt jetzt vom eigenen Treiber der Grafikkarte.

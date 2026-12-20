@@ -1,7 +1,7 @@
 {
   "name": "X11",
   "group": "Runtimes",
-  "version": "24.1.6-2",
+  "version": "24.1.6-3",
   "author": "X.Org (Xwayland, libX11 and friends: MIT/X11), Debian packages",
   "description": "For programs that only speak X11 (older games, Java Swing, many tools): Xwayland, the real X server of the X.Org project, runs on Colibri's Wayland and starts by itself when an X11 program opens a window. Its windows are Colibri windows. 2D only for now (no 3D drivers yet).",
   "folder": "extern.nosync/linux-dl/debian/x11",

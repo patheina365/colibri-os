@@ -1,0 +1,11 @@
+{
+  "name": "Linux Sound",
+  "group": "Runtimes",
+  "version": "1.2.14-2",
+  "author": "ALSA's alsa-lib (LGPL), apulse (MIT), Debian packages",
+  "description": "Sound for Linux programs: ALSA's library (libasound), the way Linux programs play sound, and PulseAudio's library made on top of it (apulse), for programs like Firefox. Everything they play goes into Colibri's mixer, together with all other programs, at the volume set in Colibri.",
+  "folder": "extern.nosync/linux-dl/debian/sound",
+  "needs": [
+    "linux"
+  ]
+}

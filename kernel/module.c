@@ -180,6 +180,14 @@ void module_alive(void) {
     ModuleRun *run = *thread_guard();
     if (run) run->alive = time_ms();
 }
+/* (from a driver's own loop run through module_run) it waits on purpose, e.g. until a program
+   wants something: the waiting does not count as hanging. ms 0 = until worker_wake. */
+void module_rest(u64 ms) {
+    ModuleRun *run = *thread_guard();
+    if (run) run->inside = 0;
+    worker_sleep(ms);
+    if (run) { run->alive = time_ms(); run->inside = 1; }
+}
 /* ms since the module last showed it works; 0 = it is not in the module now */
 u64 module_quiet(ModuleRun *run) {
     u64 alive = run->alive, now = time_ms();            /* (in this order: the module may talk meanwhile) */

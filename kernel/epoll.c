@@ -5,8 +5,8 @@
    Level-triggered; EPOLLET is taken as that too (a program that reads until "empty" is fine with it),
    EPOLLONESHOT switches an entry off after it was reported once. */
 
-#define EP_MAX 32                       /* epolls in the whole system */
-#define EP_WATCH 64                     /* files one epoll watches */
+#define EP_MAX 128                      /* epolls in the whole system */
+#define EP_WATCH 256                    /* files one epoll watches */
 enum { EPOLLIN = 0x1, EPOLLOUT = 0x4, EPOLLERR = 0x8, EPOLLHUP = 0x10, EPOLLONESHOT = 1u << 30 };
 
 typedef struct Epoll {

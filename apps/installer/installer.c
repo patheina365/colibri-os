@@ -56,6 +56,7 @@ static char installed_version[32];
 static int installed;
 static int runtime;                                 /* the package is a runtime */
 static char missing[160];                           /* runtimes it needs that are not there */
+static char clash[120];                             /* its Terminal commands (bin/x) that already are someone else's */
 static char needed_by[160];                         /* (a runtime) installed programs that need it */
 
 static int safe_path(const char *p);
@@ -111,6 +112,24 @@ static int needs_has(const char *text, long len, const char *id) {
     return 0;
 }
 
+/* An app's Terminal commands (bin/<name> in the package) may not take a name that already is a
+   command: of Colibri (always first), of a runtime or of another app (c_find_command finds those) */
+static void check_commands(void) {
+    char mine[200];
+    snprintf(mine, sizeof(mine), "/apps/%s/", head->id);
+    clash[0] = 0;
+    for (uint32_t i = 0; i < head->files; i++) {
+        const char *name;
+        char found[300];
+        if (strncmp(files[i].path, "bin/", 4) || strchr(files[i].path + 4, '/')) continue;
+        name = files[i].path + 4;
+        if (c_find_command(name, found, sizeof(found)) && strncmp(found, mine, strlen(mine))) {
+            size_t l = strlen(clash);
+            snprintf(clash + l, sizeof(clash) - l, "%s%s", l ? ", " : "", name);
+        }
+    }
+}
+
 /* Which runtimes does the package need that are missing? */
 static void check_needs(void) {
     for (uint32_t i = 0; i < head->files; i++) {
@@ -161,6 +180,8 @@ static int safe_path(const char *p) {           /* no "..", no absolute paths: s
     return 1;
 }
 
+static char subtitle[160];                         /* what the app is (its subtitle.txt), shown under its name */
+
 static int load_package(const char *path) {
     FILE *f = fopen(path, "r");
     struct stat st;
@@ -201,6 +222,22 @@ static int load_package(const char *path) {
         if (!strcmp(files[i].path, "icon.rgba") && files[i].size == C_ICON_SIZE * C_ICON_SIZE * 4)
             icon = c_icon_scaled((const uint32_t *)(pkg + files[i].offset), 80);
     }
+    {                                                   /* what it is (its subtitle.txt), in the language of its own lang file */
+        const char *sub = 0, *tr = 0;
+        size_t sub_n = 0, tr_n = 0;
+        char want[32], line[160];
+        snprintf(want, sizeof(want), "lang/%s.txt", c_language_code(c_language()));
+        for (uint32_t i = 0; i < head->files; i++) {
+            if (!strcmp(files[i].path, "subtitle.txt")) { sub = (const char *)pkg + files[i].offset; sub_n = files[i].size; }
+            if (!strcmp(files[i].path, want)) { tr = (const char *)pkg + files[i].offset; tr_n = files[i].size; }
+        }
+        if (sub && sub_n) {
+            size_t n = 0;
+            while (n < sub_n && n < sizeof(line) - 1 && sub[n] != '\n' && sub[n] != '\r') { line[n] = sub[n]; n++; }
+            line[n] = 0;
+            if (line[0]) c_tr_with(tr, tr_n, line, subtitle, sizeof(subtitle));
+        }
+    }
     for (const char *s = head->id; *s; s++) if (*s >= 'A' && *s <= 'Z') head->id[0] = 0;   /* folder names: small letters */
     if (!safe_path(head->id) || strchr(head->id, '/') || head->id[0] == '~' || !strcmp(head->id, "system")) {   /* (~ and system: kernel/process.c, prefs_owner) */ snprintf(problem, sizeof(problem), "%s", c_tr("The package has a bad name.")); return -1; }
     snprintf(app_dir, sizeof(app_dir), runtime ? "/system/runtimes/%s" : "/apps/%s", head->id);
@@ -212,7 +249,7 @@ static int load_package(const char *path) {
                     : c_pref_text(key, installed_version, sizeof(installed_version)) < 0) installed_version[0] = 0;
     }
     check_needs();
-    if (!runtime) check_opens();
+    if (!runtime) { check_opens(); check_commands(); }
     if (runtime && installed) check_needed_by();
     return 0;
 }
@@ -329,6 +366,7 @@ static void draw_intro(int x, int w) {
     int y = 34;
     c_text(&win, x, y, head->name, C_FONT_LARGE, c_theme.text);
     y += 40;
+    if (subtitle[0]) { c_text(&win, x, y - 6, subtitle, C_FONT_NORMAL, c_theme.text); y += 22; }   /* what it is */
     snprintf(line, sizeof(line), c_tr("Version %s  ·  by %s"), head->version, head->author[0] ? head->author : c_tr("unknown"));
     c_text(&win, x, y, line, C_FONT_NORMAL, c_theme.text_dim);
     y += 26;
@@ -352,6 +390,10 @@ static void draw_intro(int x, int w) {
         snprintf(line, sizeof(line), c_tr("Needs first: %s. Install that runtime, then this package."), missing);
         y += c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, C_RGB(230, 70, 70)) + 8;
     }
+    if (clash[0]) {
+        snprintf(line, sizeof(line), c_tr("Its command \"%s\" already belongs to Colibri or another app, so it cannot be installed."), clash);
+        y += c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, C_RGB(230, 70, 70)) + 8;
+    }
     if (needed_by[0]) {         /* one short note: the buttons are close below */
         snprintf(line, sizeof(line), c_tr("Installed. %s needs it, so it cannot be removed."), needed_by);
         c_text_wrap(&win, x, y, w, line, C_FONT_NORMAL, c_theme.accent);
@@ -364,7 +406,7 @@ static void draw_intro(int x, int w) {
     int mw = bw(main_label, 120), cw = bw("Cancel", 100);
     if (installed && !needed_by[0] && c_button(&win, &ui, x, H - 56, bw("Uninstall", 120), 34, "Uninstall", 0)) go_password(1);
     if (c_button(&win, &ui, W - 24 - mw - 12 - cw, H - 56, cw, 34, "Cancel", 0)) exit(0);
-    if (!missing[0] && (c_button(&win, &ui, W - 24 - mw, H - 56, mw, 34, main_label, 1) || ui.key == K_ENTER)) {
+    if (!missing[0] && !clash[0] && (c_button(&win, &ui, W - 24 - mw, H - 56, mw, 34, main_label, 1) || ui.key == K_ENTER)) {
         ui.key = 0;
         if (signature == C_SIGNED_COLIBRI) go_password(0);
         else { unsigned_asked = c_millis(); }    /* not signed: ask once more, in a window of its own */

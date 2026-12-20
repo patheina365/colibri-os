@@ -174,6 +174,24 @@ typedef struct CharDev {
     int lazy;                           /* 1 = mmap_page is asked when a page is touched, not for all at mmap */
 } CharDev;
 int chardev_register(CharDev *d);
+i64 chardev_later(CharDev *d, void *ctx);          /* (a driver's ioctl) cannot go on yet: waits, or -EAGAIN (O_NONBLOCK) */
+/* sound.c: one mixer for every program; hda.c: the HD Audio driver */
+int sound_volume(void);
+int sound_muted(void);
+void sound_volume_set(int percent);
+void sound_mute_set(int on);
+i64 sound_syscall(u64 what, u64 a, u64 b);
+int sound_busy(void);                              /* (the card's worker) something to play */
+void sound_mix(i16 *out, u32 frames, u32 lead);    /* (the card's worker) the next frames: stereo, 48000 a second */
+void sound_card_ready(const char *card, const char *out, void (*wake)(void));
+void sound_card_output(const char *out);
+void sound_card_gone(const char *why);
+void sound_card_none(int starting, const char *why);
+void sound_service(void);                          /* kernel loop: starts the sound, watches its worker */
+void sound_key(int dir, int held);                 /* the volume keys: 1 louder, -1 quieter, (0, 1) mute on / off, (0, 0) let go */
+int sound_shown(int *muted);                       /* the volume bar on the screen: the volume, -1 = not now */
+int hda_add(int bus, int dev, int fn, u16 vendor, u16 device);
+int hda_state(int bus, int dev, int fn, const char **driver);   /* C_HW_..., -1 = not one of them */
 u64 random_u64(void);                             /* cpu.c: RDRAND (if there) mixed with the time counter */
 void random_bytes(void *out, u64 n);
 int cores_syscall(int what, u64 a, u64 b);
@@ -575,6 +593,7 @@ void worker_stop(struct Thread *t);                    /* never runs again */
 typedef struct ModuleRun ModuleRun;                    /* module.c: the safety net around a driver module */
 ModuleRun **thread_guard(void);                        /* the running thread's net (0 = none) */
 void module_alive(void);                               /* (in a module's bridge) it is still working */
+void module_rest(u64 ms);                              /* (a driver's loop) waits on purpose: not counted as hanging */
 u64 module_quiet(ModuleRun *run);                      /* ms since its last sign of life, 0 = not in the module */
 int module_hangs(ModuleRun *run, struct Thread *worker, u64 limit);   /* quiet that long: worker stopped, 1 */
 int process_start(const char *path);

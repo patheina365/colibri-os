@@ -14,6 +14,24 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.2.1 — 20.12.2026
+
+- **Verlorene Tasten und Klicks behoben:** Die „faire“ Kern-Sperre aus 0.9.1.1 ließ den Kern, der den Bildschirm
+  zeichnet, bis zu 250 ms am Stück warten; Tastendrücke und Klicks gingen verloren. Zurück zur bewährten Sperre
+  (jetzt wieder ~30 ms). Die Treiber-Helfer bleiben auf eigenen Kernen.
+- **Onyx 1.0 – Minecraft-Launcher für Colibri:** Versionen, Fabric mit Fabric API, Mods über Modrinth, eigene
+  Instanzen, Offline-Namen; alles auch im Terminal mit dem Befehl `onyx`. Das Spiel selbst startet, bis es sein
+  Fenster öffnen will (dafür fehlt noch OpenGL).
+- **Apps bringen eigene Befehle mit:** Was eine App im Ordner `bin` mitbringt, findet das Terminal (und SSH)
+  automatisch; ein Name, den Colibri schon hat, wird bei der Installation abgelehnt.
+- **Untertitel unter App-Namen** (Einstellungen, Installer, Startmenü).
+- **Firefox (echt, von Mozilla) als App:** startet, zeigt Wikipedia und YouTube; Ton über den neuen Sound-Treiber.
+  Dazu viel Allgemeines im Linux-Unterbau (geteilter Speicher, /proc, Wayland-Unterflächen, GTK-Runtime, Ton für
+  Linux-Programme). Auf echter Hardware noch nicht getestet.
+- **Ton:** Treiber für Intel HD Audio (die meisten PCs) und der Befehl `sound`.
+- **2048 Threads** im ganzen System statt 256 (Firefox mit Video braucht mehr).
+- **Namensauflösung für Linux-Programme repariert** (sie brach durch eine neue Socket-Abfrage).
+
 ## 0.9.2.0 — 20.12.2026
 
 Mittlere Version: Birdwatcher wächst, Dateien teilen über Speicher, Skripte.

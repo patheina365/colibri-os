@@ -692,6 +692,34 @@ Morning
 Waves
 = Wellen
 
+# --- Sound (kernel/sound.c, hda.c: what Settings, the bar at the top and "sound" show) ---------------
+Sound
+= Ton
+Speakers
+= Lautsprecher
+Headphones
+= Kopfhörer
+Line out
+= Line-Out
+HDMI / DisplayPort
+= HDMI / DisplayPort
+No sound
+= Kein Ton
+This PC has no sound chip Colibri knows yet.
+= Dieser PC hat keinen Sound-Chip, den Colibri schon kennt.
+The sound driver got stuck and was stopped.
+= Der Ton-Treiber hing und wurde gestoppt.
+the sound driver crashed
+= Der Ton-Treiber ist abgestürzt.
+no speaker, headphone or HDMI output found
+= Kein Lautsprecher-, Kopfhörer- oder HDMI-Ausgang gefunden.
+not enough memory for the sound driver
+= Zu wenig Speicher für den Ton-Treiber.
+the sound chip cannot reach this memory
+= Der Sound-Chip kommt an diesen Speicher nicht heran.
+Not enough room for the sound driver.
+= Kein Platz für den Ton-Treiber.
+
 # --- Downloads: HTTP and HTTPS (fetch.c, tls.c) -----------------------------------
  (%llu packets in, %llu out).\n
 =  (%llu Pakete herein, %llu hinaus).\n

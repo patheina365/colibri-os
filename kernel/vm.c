@@ -398,6 +398,11 @@ int vm_fault(Vm *v, u64 addr, u64 err) {
         if (e && !(*e & PTE_PRESENT) && (*e & PTE_ZIP)) return vm_unzip(v, e, addr);
     }
     if (err & 1) {                          /* the page is there: the rights said no -- unless it is a page to copy now */
+        u64 *e = pt_entry(v->pml4, addr & ~0xFFFull, 0);
+        if (e && (*e & PTE_PRESENT) && (*e & PTE_USER) && (!(err & 2) || (*e & PTE_WRITE)) && (!(err & 16) || !(*e & PTE_NX))) {
+            __asm__ volatile("invlpg (%0)" ::"r"(addr & ~0xFFFull) : "memory");   /* the entry allows it already: another core changed */
+            return 1;                                                                  /* it (mprotect) and this one still had the old one */
+        }
         r = vm_find(v, addr);
         if (r && (err & 2) && (r->prot & VM_W)) {
             int c = vm_cow_break(v, addr);

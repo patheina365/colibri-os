@@ -40,6 +40,7 @@ that do the same job in two ways.
 | fault delivery (a saved register picture + a jump to the handler) | signal frame, rt_sigreturn | exception record, NtContinue |
 | loader | ELF + PT_INTERP | PE + its DLLs |
 | chardev (kernel/chardev.c): a driver's device under /dev | open, read, write, ioctl, mmap, poll | CreateFile, ReadFile, DeviceIoControl, MapViewOfFile |
+| sound (kernel/sound.c): one mixer, a stream per program; the card's driver (hda.c) only plays what it mixes | /dev/snd/pcmC0D0p + controlC0 as ALSA (kernel/alsa.c); libasound and apulse's libpulse on top (runtime "sound") | (later) WASAPI / waveOut on the same streams |
 
 The core works with Colibri's own words (a region, a thread, a fault). Only the
 translators know about Linux or Windows numbers and struct layouts.

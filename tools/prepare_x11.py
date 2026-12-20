@@ -4,7 +4,8 @@
     python3 tools/prepare_x11.py
 
   extern.nosync/linux-dl/debian/linux-extra  -> part of Linux Base (runtimes/linux): what every Linux program
-      needs to talk to apps/wayland (libwayland-client, libxkbcommon) and the keyboard descriptions (xkb-data)
+      needs to talk to apps/wayland (libwayland-client, libxkbcommon) and the keyboard descriptions (xkb-data),
+      and small building blocks many programs share: the C++ library, glib, zlib (BASE)
   extern.nosync/linux-dl/debian/x11          -> the X11 runtime (runtimes/x11): Xwayland, X11's libraries and
       xkbcomp, for programs that only speak X11 (Java Swing, older games ...). libgbm.so.1 there is ours
       (runtimes/x11/gbm.c): the real one would bring Mesa and LLVM (some 170 MB) for 3D that Colibri has not yet.
@@ -21,12 +22,16 @@ LLD = "/opt/homebrew/bin/ld.lld"
 GLIBC = os.path.join(HERE, "extern.nosync", "linux-dl", "glibc", "root", "usr", "lib", "x86_64-linux-gnu")
 
 WAYLAND = "libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 xkb-data libffi8".split()
+# small building blocks many Linux programs need, once for all of them (in Linux Base): the C++ library,
+# glib (GTK programs, apulse ...) and what glib needs, zlib
+BASE = """libstdc++6 libgcc-s1 libatomic1 libglib2.0-0t64 libpcre2-8-0 libmount1 libblkid1 libselinux1
+zlib1g""".split()
 X11 = """xwayland xserver-common x11-xkb-utils x11-common libbrotli1 libbz2-1.0 libcom-err2 libdecor-0-0 libdrm-common
 libdrm2 libepoxy0 libfontenc1 libfreetype6 libgcrypt20 libgl1 libglvnd0 libglx0 libgpg-error0 libgssapi-krb5-2 libice6
 libk5crypto3 libkeyutils1 libkrb5-3 libkrb5support0 libpixman-1-0 libpng16-16t64 libsm6 libssl3t64 libtirpc-common
 libtirpc3t64 libuuid1 libx11-6 libx11-data libxau6 libxaw7 libxcb1 libxcursor1 libxcvt0 libxdmcp6 libxext6 libxfixes3
 libxfont2 libxi6 libxkbfile1 libxmu6 libxpm4 libxrandr2 libxrender1 libxshmfence1 libxss1 libxt6t64 libxtst6 libzstd1
-zlib1g""".split()
+""".split()                                                     # (zlib: in Linux Base)
 
 
 def packages():
@@ -104,7 +109,7 @@ def build_gbm(out):
 
 def main():
     pk = packages()
-    for part, names in (("linux-extra", WAYLAND), ("x11", X11)):
+    for part, names in (("linux-extra", WAYLAND + BASE), ("x11", X11)):
         root, out = os.path.join(DL, "root-" + part), os.path.join(DL, part)
         shutil.rmtree(root, ignore_errors=True)
         shutil.rmtree(out, ignore_errors=True)

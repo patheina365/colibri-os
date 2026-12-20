@@ -1,0 +1,268 @@
+# Onyx -- German texts (format: sdk/langtab.h). Simple German, du-form.
+
+%d mods have a newer version
+= %d Mods haben eine neuere Version
+%d mods updated
+= %d Mods aktualisiert
+%d of %d files  ·  %s of %s
+= %d von %d Dateien  ·  %s von %s
+%s added
+= %s hinzugefügt
+%s came broken (its checksum is wrong)
+= %s kam kaputt an (Prüfsumme falsch)
+%s could not be loaded (the server said %d)
+= %s konnte nicht geladen werden (der Server sagt %d)
+%s could not be loaded: %s
+= %s konnte nicht geladen werden: %s
+%s could not be saved
+= %s konnte nicht gespeichert werden
+%s has no version for Minecraft %s with %s
+= %s hat keine Version für Minecraft %s mit %s
+%s installed (with what it needs)
+= %s installiert (mit allem, was es braucht)
+%s is ready to play
+= %s ist bereit zum Spielen
+%s removed
+= %s entfernt
++  New Instance
+= +  Neue Instanz
+1. Open this address on your phone or here:
+= 1. Öffne diese Adresse auf deinem Handy oder hier:
+2. Type this code and sign in there:
+= 2. Gib diesen Code ein und melde dich dort an:
+A name has 3 to 16 letters, digits or _ (no spaces)
+= Ein Name hat 3 bis 16 Buchstaben, Ziffern oder _ (keine Leerzeichen)
+A sign-in service gave a broken answer
+= Ein Anmeldedienst hat kaputt geantwortet
+ACCOUNTS
+= KONTEN
+Accounts
+= Konten
+Add
+= Hinzufügen
+App ID
+= App-ID
+Check for Updates
+= Nach Updates suchen
+Choose who plays first: sign in, or add an offline name.
+= Wähle zuerst, wer spielt: melde dich an oder lege einen Offline-Namen an.
+Delete %s?
+= %s löschen?
+Delete ...
+= Löschen ...
+Every mod is up to date
+= Alle Mods sind aktuell
+Everything lives in
+= Alles liegt in
+FIND MODS ON MODRINTH
+= MODS AUF MODRINTH FINDEN
+Fabric does not exist for Minecraft %s (yet)
+= Fabric gibt es für Minecraft %s (noch) nicht
+Fabric is not installed for this instance yet
+= Fabric ist für diese Instanz noch nicht installiert
+Fabric's file for Minecraft %s is broken
+= Die Fabric-Datei für Minecraft %s ist kaputt
+File
+= Ablage
+Game
+= Spiel
+Getting Minecraft %s ready ...
+= Minecraft %s wird vorbereitet ...
+Go
+= Gehe zu
+INSTALLED (%d)
+= INSTALLIERT (%d)
+INSTANCE
+= INSTANZ
+INSTANCE %s
+= INSTANZ %s
+INSTANCES
+= INSTANZEN
+Install
+= Installieren
+Installed
+= Installiert
+Installing %s ...
+= %s wird installiert ...
+Its folder
+= Ihr Ordner
+Its worlds, mods and settings go too. The game's own files stay for other instances.
+= Ihre Welten, Mods und Einstellungen werden mitgelöscht. Die Spieldateien selbst bleiben für andere Instanzen.
+Java arguments
+= Java-Argumente
+Java could not be started
+= Java konnte nicht gestartet werden
+Java is not installed: install the Java runtime package first.
+= Java ist nicht installiert: Installiere zuerst das Java-Runtime-Paket.
+Loading the game's files ...
+= Die Spieldateien werden geladen ...
+Log
+= Protokoll
+MICROSOFT SIGN-IN
+= MICROSOFT-ANMELDUNG
+Make Instance
+= Instanz anlegen
+Make an instance first (Play).
+= Lege zuerst eine Instanz an (Spielen).
+Make an instance to begin: a Minecraft version, with mods or without.
+= Leg eine Instanz an, um loszulegen: eine Minecraft-Version, mit oder ohne Mods.
+Memory for the game
+= Arbeitsspeicher für das Spiel
+Microsoft only lets registered apps sign people in: register one (free) at portal.azure.com as a public client, and Mojang has to allow it for Minecraft. Until then, offline names work for playing alone.
+= Microsoft lässt nur angemeldete Apps Leute anmelden: Registriere eine (kostenlos) auf portal.azure.com als öffentlichen Client, und Mojang muss sie für Minecraft freischalten. Bis dahin gehen Offline-Namen zum Alleinspielen.
+Microsoft said no
+= Microsoft hat abgelehnt
+Microsoft said no: %.150s
+= Microsoft hat abgelehnt: %.150s
+Minecraft %s  ·  Fabric
+= Minecraft %s  ·  Fabric
+Minecraft %s is not in Mojang's list
+= Minecraft %s steht nicht in Mojangs Liste
+Minecraft %s is starting (its messages: Log)
+= Minecraft %s startet (Meldungen: Protokoll)
+Minecraft %s needs Java %d; Colibri has Java %d so far. Choose an older version for now.
+= Minecraft %s braucht Java %d; Colibri hat bisher Java %d. Nimm vorerst eine ältere Version.
+Minecraft could not be made ready
+= Minecraft konnte nicht vorbereitet werden
+Minecraft's service does not allow this app ID yet (Mojang has to allow it)
+= Der Minecraft-Dienst erlaubt diese App-ID noch nicht (Mojang muss sie freischalten)
+Minecraft's service gave no profile
+= Der Minecraft-Dienst hat kein Profil geliefert
+Minecraft's service said %d
+= Der Minecraft-Dienst sagt %d
+Modrinth named no file to load
+= Modrinth hat keine Datei zum Laden genannt
+Modrinth said %d
+= Modrinth sagt %d
+Modrinth's answer is broken: %s
+= Die Antwort von Modrinth ist kaputt: %s
+Mods of %s
+= Mods von %s
+Mojang's list of versions could not be loaded.
+= Mojangs Versionsliste konnte nicht geladen werden.
+Mojang's list of versions is broken: %s
+= Mojangs Versionsliste ist kaputt: %s
+My World
+= Meine Welt
+Name (3-16 letters, digits, _)
+= Name (3-16 Buchstaben, Ziffern, _)
+New Instance
+= Neue Instanz
+New Instance ...
+= Neue Instanz ...
+No mods yet: find some below
+= Noch keine Mods: unten findest du welche
+Nobody yet
+= Noch niemand
+Nothing found for this version.
+= Für diese Version nichts gefunden.
+OFFLINE NAME (PLAYING ALONE, TESTING)
+= OFFLINE-NAME (ALLEIN SPIELEN, TESTEN)
+ONYX  ·  MINECRAFT LAUNCHER FOR COLIBRI
+= ONYX  ·  MINECRAFT-LAUNCHER FÜR COLIBRI
+Onyx needs an app ID from Microsoft first (Settings)
+= Onyx braucht zuerst eine App-ID von Microsoft (Einstellungen)
+Open in Browser
+= Im Browser öffnen
+Play
+= Spielen
+Playing
+= Läuft
+Please sign in again
+= Bitte melde dich neu an
+Search mods (e.g. Sodium, minimap)
+= Mods suchen (z. B. Sodium, Minimap)
+Sign in with Microsoft
+= Mit Microsoft anmelden
+Sign in with your Microsoft account that owns Minecraft: Java Edition. You type a code at microsoft.com -- Onyx never sees your password.
+= Melde dich mit deinem Microsoft-Konto an, das Minecraft: Java Edition besitzt. Du tippst einen Code auf microsoft.com ein -- Onyx sieht dein Passwort nie.
+Signed in as %s
+= Angemeldet als %s
+Snapshots
+= Snapshots
+Stop Game
+= Spiel beenden
+The answer of %s is broken
+= Die Antwort von %s ist kaputt
+The code ran out: start again
+= Der Code ist abgelaufen: fang neu an
+The file of Minecraft %s came broken
+= Die Datei von Minecraft %s kam kaputt an
+The file of Minecraft %s is broken: %s
+= Die Datei von Minecraft %s ist kaputt: %s
+The game ended (code %d). Its messages: Log
+= Das Spiel wurde beendet (Code %d). Meldungen: Protokoll
+The instance could not be made
+= Die Instanz konnte nicht angelegt werden
+The list of the game's sounds and pictures came broken
+= Die Liste der Klänge und Bilder des Spiels kam kaputt an
+The list of the game's sounds and pictures is broken
+= Die Liste der Klänge und Bilder des Spiels ist kaputt
+The mod could not be switched
+= Der Mod konnte nicht umgeschaltet werden
+The server said %d
+= Der Server sagt %d
+The sign-in was declined
+= Die Anmeldung wurde abgelehnt
+The start file could not be written
+= Die Startdatei konnte nicht geschrieben werden
+There are too many accounts
+= Es gibt zu viele Konten
+This Microsoft account has no Xbox profile yet: sign in once at xbox.com
+= Dieses Microsoft-Konto hat noch kein Xbox-Profil: melde dich einmal auf xbox.com an
+This account does not own Minecraft: Java Edition
+= Dieses Konto besitzt Minecraft: Java Edition nicht
+This instance plays Minecraft without mods. For mods, make an instance with Fabric (New Instance).
+= Diese Instanz spielt Minecraft ohne Mods. Für Mods leg eine Instanz mit Fabric an (Neue Instanz).
+This is a child's account: an adult must add it to a Microsoft family first
+= Das ist ein Kinderkonto: Ein Erwachsener muss es zuerst zu einer Microsoft-Familie hinzufügen
+Update All
+= Alle aktualisieren
+VERSION
+= VERSION
+Welcome
+= Willkommen
+When the game runs, its messages show here.
+= Wenn das Spiel läuft, stehen seine Meldungen hier.
+Who Plays
+= Wer spielt
+With mods (Fabric)
+= Mit Mods (Fabric)
+Xbox Live said %d
+= Xbox Live sagt %d
+as %s  ·  %s
+= als %s  ·  %s
+by %s  ·  %s downloads
+= von %s  ·  %s Downloads
+e.g. -XX:+UseSerialGC
+= z. B. -XX:+UseSerialGC
+newer version
+= neuere Version
+nobody signed in yet
+= noch niemand angemeldet
+not installed
+= nicht installiert
+offline
+= offline
+offline (only alone)
+= offline (nur allein)
+snapshot
+= Snapshot
+the client ID of your app at Microsoft
+= die Client-ID deiner App bei Microsoft
+waiting for you ...
+= wartet auf dich ...
+Minecraft launcher for Colibri
+= Minecraft-Launcher für Colibri
+Onyx
+= Onyx
+Show in Files
+= In „Dateien“ zeigen
+Saved
+= Gespeichert
+Version
+= Version
+Mods
+= Mods
+Out of memory
+= Nicht genug Arbeitsspeicher

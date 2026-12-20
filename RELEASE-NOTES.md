@@ -132,3 +132,19 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Shared file mappings:** MAP_SHARED with write goes into the file itself (SQLite WAL, LMDB, caches).
 - **ftruncate** can make a file longer.
 - **Scripts:** `sh FILE` runs a script line by line.
+
+## 0.9.2.1
+
+- **Lost keys and clicks fixed:** back to the plain kernel lock; the ticket lock made the screen's core hold it
+  for up to 250 ms.
+- **Onyx 1.0, a Minecraft launcher for Colibri:** versions, Fabric with Fabric API, mods from Modrinth,
+  instances, offline names; everything also as the `onyx` command. The game runs until it opens its window
+  (OpenGL is still missing).
+- **Apps can bring Terminal commands** (/apps/<app>/bin, found by the Terminal, SSH and PATH).
+- **App subtitles** under their names.
+- **Firefox** (Mozilla's own build) as an app: Wikipedia and YouTube render, with sound; much general work in the
+  Linux layer (shared memory, /proc, Wayland subsurfaces, a GTK runtime, sound for Linux programs). Not yet tested
+  on real hardware.
+- **Sound:** an Intel HD Audio driver and the `sound` command.
+- **2048 threads** system-wide instead of 256.
+- **Name lookups for Linux programs fixed** (FIONREAD on UDP).

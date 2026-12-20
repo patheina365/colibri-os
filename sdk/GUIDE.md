@@ -48,10 +48,15 @@ ColibriOS/apps/
   myapp/          ← folder name = internal name (lowercase, no spaces)
     myapp.c       ← every .c file in the folder gets compiled
     name.txt      ← the name people see, e.g. "My App"
+    subtitle.txt  ← optional: what it is, shown with its name (App list, Settings, the Installer),
+                    e.g. "Minecraft launcher for Colibri"; translated like other texts (lang/)
     icon.png      ← the icon, optional
     opens.txt     ← optional: file endings this program opens, e.g. "txt md"
     needs.txt     ← optional: runtimes it needs, e.g. "java" (see chapter 9)
     data/         ← optional: pictures and files that go onto the stick too
+    cli/          ← optional: Terminal commands of the app, cli/<command>.c each. They are built
+                    with the app's other .c files (not myapp.c, the window's) and land in
+                    /apps/myapp/bin -- the Terminal finds them by name (c_find_command)
 ```
 
 Without `icon.png` the program gets a coloured icon with its first letter.
@@ -673,6 +678,27 @@ but changed only with the password.
 ```c
 c_notify("Saved.");
 ```
+
+### Sound
+
+Every program's sound is mixed, and there is one volume for everything (Settings, the
+speaker at the top, the volume keys). Write 16-bit samples at any rate from 4000 to
+192000 a second, 1 or 2 channels (left/right after each other); writing waits while the
+stream is full, so you can simply write as you make the sound.
+
+```c
+short samples[2 * 4800];                     /* 0.1 s of stereo at 48000 */
+int h = c_audio_open(48000, 2);              /* < 0: this PC has no sound */
+/* ... fill samples ... */
+c_audio_write(h, samples, 4800, 2);
+c_audio_close(h);                            /* plays what is left, then frees it */
+```
+
+`c_audio_room(h)` says how much fits without waiting (games), `c_audio_waiting(h)` how
+much is not heard yet, `c_audio_pause` / `c_audio_stop` pause it or throw the rest away.
+A beep: `c_audio_tone(880, 120)`; a little tune: `c_audio_notes` (pairs of Hz and ms).
+The volume: `c_audio_volume()`, `c_audio_set_volume(40)`, `c_audio_mute(1)`.
+Linux programs play through the same mixer (/dev/snd, the runtime "Linux Sound").
 
 ### Light, dark, glass
 

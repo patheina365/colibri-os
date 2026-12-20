@@ -46,6 +46,7 @@ static CUi ui_top, ui_dock, ui_start, ui_menu, ui_drop;
 typedef struct {
     char dir[32];               /* folder name, e.g. "calculator" */
     char name[48];              /* shown name */
+    char sub[96];               /* what it is (subtitle.txt): shown in the start panel when the mouse is on it */
     uint32_t *icon, *icon_big;  /* DOCK_ICON and 64 px */
 } App;
 static App apps[MAX_APPS];
@@ -83,6 +84,7 @@ static void load_apps(void) {
         memset(a, 0, sizeof(*a));
         snprintf(a->dir, sizeof(a->dir), "%s", e->d_name);
         c_app_title(a->dir, a->name, sizeof(a->name));
+        c_app_subtitle(a->dir, a->sub, sizeof(a->sub));
         a->icon = c_load_app_icon(p, DOCK_ICON);
         a->icon_big = c_load_app_icon(p, 64);
         app_count++;
@@ -253,8 +255,14 @@ static int button_w(const char *label, int min) {
 static void draw_start(void) {
     const int cols = START_COLS, cell_w = CELL_W, cell_h = CELL_H;
     const char *hint = c_tr("Drag an app to the dock to keep it there");
+    char about[160];
+    int pointed = start_app_at(ui_start.mx, ui_start.my);
     c_fill(&start, 0, 0, start.w, start.h, C_RGBA(0, 0, 0, 0));      /* the system draws the glass below */
     c_text(&start, 24, 20, c_tr("Apps"), C_FONT_LARGE, c_theme.text);
+    if (pointed >= 0 && apps[pointed].sub[0]) {                 /* the app under the mouse says what it is (its cell is too small) */
+        snprintf(about, sizeof(about), "%s \xE2\x80\x94 %s", apps[pointed].name, apps[pointed].sub);
+        hint = about;
+    }
     c_text(&start, START_W - 24 - c_text_width(hint, C_FONT_NORMAL), 30, hint, C_FONT_NORMAL, c_theme.text_dim);
     for (int i = 0; i < app_count; i++) {
         int x = 20 + (i % cols) * cell_w, y = 64 + (i / cols) * cell_h;
@@ -508,17 +516,36 @@ static void wifi_close(void) {
     wifi_open = 0;
 }
 
-static void wifi_toggle(void) {
-    if (wifi_open) { wifi_close(); return; }
+/* The small windows under the bar's right side (Wi-Fi, Sound; the caller closes the other one): the menus
+   close. 0 = it opened */
+static void sound_close(void);
+static int panel_show(CWindow *win, CUi *ui, int w, int h, const char *title) {
     drop_close();
     if (menu_open) { c_window_close(&menu); menu_open = 0; }
     if (start_open) { c_window_close(&start); start_open = 0; }
+    if (c_window_open(win, w, h, title, WINDOW_PANEL | WINDOW_TRANSPARENT) < 0) return -1;
+    c_window_move(win, sw - w - 8, TOP_H + 4);
+    memset(ui, 0, sizeof(*ui));
+    ui->mx = ui->my = -1;
+    return 0;
+}
+/* their last row: a line, then "... Settings ..." that opens that page of Settings. Returns 1 when clicked. */
+static int panel_settings_row(CWindow *win, CUi *ui, int y, const char *label) {
+    int hover;
+    c_fill(win, 14, y, win->w - 28, 1, c_theme.line);
+    y += 7;
+    hover = c_ui_hover(ui, 6, y, win->w - 12, WIFI_ROW);
+    if (hover) c_round_rect(win, 6, y, win->w - 12, WIFI_ROW, 7, c_theme.accent);
+    c_text(win, 18, y + 8, c_tr(label), C_FONT_NORMAL, hover ? C_RGB(255, 255, 255) : c_theme.text);
+    return hover && ui->clicked;
+}
+
+static void wifi_toggle(void) {
+    if (wifi_open) { wifi_close(); return; }
+    sound_close();
     wifi_open = 1;                                          /* (wifi_poll reads the list only while open) */
     wifi_poll();
-    if (c_window_open(&wifi, WIFI_W, wifi_height(), "Wi-Fi", WINDOW_PANEL | WINDOW_TRANSPARENT) < 0) { wifi_open = 0; return; }
-    c_window_move(&wifi, sw - WIFI_W - 8, TOP_H + 4);
-    memset(&ui_wifi, 0, sizeof(ui_wifi));
-    ui_wifi.mx = ui_wifi.my = -1;
+    if (panel_show(&wifi, &ui_wifi, WIFI_W, wifi_height(), "Wi-Fi") < 0) wifi_open = 0;
 }
 
 static void wifi_join(const char *name, const char *pw) {
@@ -636,15 +663,7 @@ static void draw_wifi(void) {
         if (!shown) { c_text(&wifi, 18, y + 8, c_tr(wst.state == 2 ? "Looking for networks ..." : "No networks found."), C_FONT_NORMAL, c_theme.text_dim); y += WIFI_ROW; }
     }
     if (wifi_msg[0]) { c_text(&wifi, 18, y + 4, wifi_msg, C_FONT_NORMAL, C_RGB(255, 69, 58)); y += 26; }
-    y += 6;
-    c_fill(&wifi, 14, y, wifi.w - 28, 1, c_theme.line);
-    y += 7;
-    {
-        int hover = c_ui_hover(&ui_wifi, 6, y, wifi.w - 12, WIFI_ROW);
-        if (hover) c_round_rect(&wifi, 6, y, wifi.w - 12, WIFI_ROW, 7, c_theme.accent);
-        c_text(&wifi, 18, y + 8, c_tr("Network Settings ..."), C_FONT_NORMAL, hover ? C_RGB(255, 255, 255) : c_theme.text);
-        if (hover && ui_wifi.clicked) { wifi_close(); c_spawn_app("settings", "network"); }
-    }
+    if (panel_settings_row(&wifi, &ui_wifi, y + 6, "Network Settings ...")) { wifi_close(); c_spawn_app("settings", "network"); }
 }
 
 /* the fan in the bar (or a dimmed one: not connected) */
@@ -665,6 +684,58 @@ static void draw_wifi_icon(int x) {
     } else if (wst.card == 2 && wst.state == 4) c_draw_wifi(&top, x + 1, 7, 18, wifi_level(wst.signal), c_theme.text, dim);
     else c_draw_wifi(&top, x + 1, 7, 18, -1, c_theme.text, dim);
     if (hover && ui_top.clicked) wifi_toggle();
+}
+
+/* --- Sound (top right, like on the Mac) --------------------------------------------
+   The speaker shows how loud it is; a click opens the volume (the same for every
+   program, kernel/sound.c) and "mute" (a click on the speaker there). */
+#define SOUND_W 300
+#define SOUND_H 142
+static CWindow snd;
+static CUi ui_snd;
+static int snd_open;
+static CSoundInfo sinfo;
+static int sound_poll(void) {                               /* 1 = something to show changed */
+    CSoundInfo old = sinfo;
+    if (c_audio_info(&sinfo) < 0) memset(&sinfo, 0, sizeof(sinfo));
+    return old.state != sinfo.state || old.volume != sinfo.volume || old.muted != sinfo.muted || strcmp(old.output, sinfo.output);
+}
+static void sound_close(void) {
+    if (snd_open) c_window_close(&snd);
+    snd_open = 0;
+}
+static void sound_toggle(void) {
+    if (snd_open) { sound_close(); return; }
+    wifi_close();
+    sound_poll();
+    if (panel_show(&snd, &ui_snd, SOUND_W, SOUND_H, "Sound") == 0) snd_open = 1;
+}
+static void draw_sound(void) {
+    int y = 12, vol = sinfo.volume, muted = sinfo.muted;
+    c_fill(&snd, 0, 0, snd.w, snd.h, C_RGBA(0, 0, 0, 0));      /* the system draws the glass below */
+    c_text(&snd, 18, y + 8, c_tr("Sound"), C_FONT_BOLD, c_theme.text);
+    if (sinfo.state == C_SOUND_WORKS) c_text_right(&snd, snd.w - 18, y + 8, c_tr(sinfo.output), C_FONT_NORMAL, c_theme.text_dim);
+    y += 40;
+    if (sinfo.state == C_SOUND_WORKS) {
+        int hover = c_ui_hover(&ui_snd, 10, y, 34, 34);
+        if (hover) c_round_rect(&snd, 10, y + 2, 34, 30, 8, c_theme.surface);
+        c_draw_glyph(&snd, 15, y + 6, 24, c_sound_symbol(vol, muted), c_theme.text);
+        if (hover && ui_snd.clicked) { c_audio_mute(!muted); sound_poll(); }
+        else if (c_slider(&snd, &ui_snd, 56, y + 3, snd.w - 56 - 22, &vol, 0, 100)) {
+            c_audio_set_volume(vol);
+            if (muted) c_audio_mute(0);
+            sound_poll();
+        }
+    } else c_text(&snd, 18, y + 8, c_tr(sinfo.state == C_SOUND_WAIT ? "Starting ..." : "No sound"), C_FONT_NORMAL, c_theme.text_dim);
+    if (panel_settings_row(&snd, &ui_snd, y + 46, "Sound Settings ...")) { sound_close(); c_spawn_app("settings", "sound"); }
+}
+/* the speaker in the bar; a click: the volume */
+static void draw_sound_icon(int x) {
+    int hover = c_ui_hover(&ui_top, x - 6, 0, 34, TOP_H);
+    if (hover || snd_open) c_round_rect(&top, x - 6, 4, 34, TOP_H - 8, 8, c_theme.surface);
+    c_draw_glyph(&top, x, 5, 22, sinfo.state == C_SOUND_WORKS ? c_sound_symbol(sinfo.volume, sinfo.muted) : C_SYM_SOUND_OFF,
+                 sinfo.state == C_SOUND_WORKS ? c_theme.text : c_theme.text_dim);
+    if (hover && ui_top.clicked) sound_toggle();
 }
 
 /* --- Battery (only on PCs that have one) ------------------------------------- */
@@ -773,6 +844,7 @@ static void draw_top(void) {
     c_text(&top, top.w - 16 - c_text_width(t, C_FONT_BOLD), 7, t, C_FONT_BOLD, c_theme.text);
     right = draw_battery(top.w - 16 - c_text_width(t, C_FONT_BOLD) - 18);
     if (wst.card || wnet.state) { draw_wifi_icon(right - 22); right -= 40; }
+    if (sinfo.state != C_SOUND_NONE) { draw_sound_icon(right - 24); right -= 42; }
     draw_captures(right);
     if (hover_logo && ui_top.clicked) { drop_close(); menu_toggle(); }
 }
@@ -1147,6 +1219,7 @@ static void redraw_all(void) {
     if (start_open) { draw_start(); c_ui_end(&ui_start); if (start_open) c_present(&start); }
     if (menu_open) { draw_menu(); c_ui_end(&ui_menu); if (menu_open) c_present(&menu); }
     if (wifi_open) { draw_wifi(); c_ui_end(&ui_wifi); if (wifi_open) c_present(&wifi); else { draw_top(); c_present(&top); } }
+    if (snd_open) { draw_sound(); c_ui_end(&ui_snd); if (snd_open) c_present(&snd); else { draw_top(); c_present(&top); } }
     if (ask_open) { draw_ask(); c_ui_end(&ui_ask); if (ask_open) c_present(&ask); }
     if (drop_open >= 0) {
         draw_drop();
@@ -1175,6 +1248,7 @@ int main(void) {
     load_menus();
     wifi_poll();
     battery_poll();
+    sound_poll();
     redraw_all();
     for (;;) {
         int got = c_event(&e, animating ? 16 : 1000), wifi_new = 0, dropped = 0;
@@ -1183,6 +1257,7 @@ int main(void) {
         if (got) {
             CUi *ui = e.window == top.id ? &ui_top : e.window == dock.id ? &ui_dock : menu_open && e.window == menu.id ? &ui_menu
                     : drop_open >= 0 && e.window == drop.id ? &ui_drop : wifi_open && e.window == wifi.id ? &ui_wifi
+                    : snd_open && e.window == snd.id ? &ui_snd
                     : ask_open && e.window == ask.id ? &ui_ask : ctx_app >= 0 && e.window == ctx.id ? &ui_ctx : &ui_start;
             dropped = drag_event(&e);
             if (e.type == EV_WINDOWS) { load_windows(); load_menus(); pins_refresh(); }
@@ -1195,8 +1270,10 @@ int main(void) {
             else if (e.type == EV_FOCUS && !e.x && drop_open >= 0 && e.window == drop.id) drop_close();   /* click outside */
             else if (e.type == EV_FOCUS && !e.x && menu_open && e.window == menu.id) menu_toggle();   /* click outside */
             else if (e.type == EV_FOCUS && !e.x && wifi_open && e.window == wifi.id) wifi_close();    /* click outside */
+            else if (e.type == EV_FOCUS && !e.x && snd_open && e.window == snd.id) sound_close();
             else if (e.type == EV_CLOSE && ask_open && e.window == ask.id) { ask_close(); continue; }
             else if (e.type == EV_KEY && e.key == K_ESC && wifi_open) wifi_close();
+            else if (e.type == EV_KEY && e.key == K_ESC && snd_open) sound_close();
             else if (e.type == EV_FOCUS && !e.x && start_open && e.window == start.id) start_toggle();  /* click outside */
             else if (e.type == EV_CLOSE) return 0;
             else if (e.type == EV_MOUSE_MOVE && e.window != top.id) ui_top.mx = -1;
@@ -1208,13 +1285,14 @@ int main(void) {
                 if (ui != &ui_menu) ui_menu.mx = -1;
                 if (ui != &ui_drop) ui_drop.mx = -1;
                 if (ui != &ui_wifi) ui_wifi.mx = -1;
+                if (ui != &ui_snd) ui_snd.mx = -1;
                 if (ui != &ui_ctx) ui_ctx.mx = -1;
             }
             if (drag.state == 2) ui_dock.mx = ui_start.mx = -1;   /* carrying an app: nothing lights up */
             if (dropped) ui->clicked = 0;                   /* letting an app go is no click */
             if (e.type == EV_REDRAW) { dock_size_read(); apps_reload(); load_menus(); }   /* (the language may have changed: the names, the menus) */
         }
-        if (now_ms() - wifi_polled >= (wifi_open || join_name[0] ? 1000u : 3000u)) wifi_new = wifi_poll() | battery_poll();
+        if (now_ms() - wifi_polled >= (wifi_open || join_name[0] ? 1000u : 3000u)) wifi_new = wifi_poll() | battery_poll() | sound_poll();
         if (!got && !wifi_new && tm->tm_min == last_minute && !animating && !seen) continue;   /* nothing new: no redraw */
         last_minute = tm->tm_min;
         redraw_all();

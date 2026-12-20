@@ -72,10 +72,12 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 
 | Package | Version | What it is | Size |
 |---|---|---|---|
+| [Firefox](../../tree/package/firefox) | 153.9.0esr-1 | The real Firefox from Mozilla, unchanged: the Linux build of Firefox ESR, running on Colibri's Linux layer | 300.4 MB |
 | [Java](../../tree/package/java) | 21.0.13-3 | Java 21 for programs written in Java | 159.0 MB |
-| [Linux Base](../../tree/package/linux) | 2.2 | What Linux programs need to start: glibc 2.41 from Debian, the C library almost every Linux program is built for (Java, Python, graphics drivers ...), and what they need for windows: Wayland's library and the keyboard descriptions (xkb) | 7.4 MB |
+| [Linux Base](../../tree/package/linux) | 2.3 | What Linux programs need to start: glibc 2.41 from Debian, the C library almost every Linux program is built for (Java, Python, graphics drivers ...), what they need for windows: Wayland's library and the keyboard descriptions (xkb), and small building blocks many programs share, once for all: the C++ library, glib and zlib | 7.4 MB |
 | [Python](../../tree/package/python) | 3.13.18-4 | Python 3.13 for scripts and programs written in Python: python3 and python in the Terminal, pip for packages (python3 -m pip install --user NAME) | 47.3 MB |
-| [X11](../../tree/package/x11) | 24.1.6-2 | For programs that only speak X11 (older games, Java Swing, many tools): Xwayland, the real X server of the X.Org project, runs on Colibri's Wayland and starts by itself when an X11 program opens a window | 24.8 MB |
+| [Linux Sound](../../tree/package/sound) | 1.2.14-2 | Sound for Linux programs: ALSA's library (libasound), the way Linux programs play sound, and PulseAudio's library made on top of it (apulse), for programs like Firefox | 3.5 MB |
+| [X11](../../tree/package/x11) | 24.1.6-3 | For programs that only speak X11 (older games, Java Swing, many tools): Xwayland, the real X server of the X.Org project, runs on Colibri's Wayland and starts by itself when an X11 program opens a window | 24.8 MB |
 
 ### Tests
 
@@ -83,6 +85,12 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 |---|---|---|---|
 | [Crash Test](../../tree/package/crashtest) | 1.2 | Crashes Colibri on purpose -- to check the crash screen (kernel panic via sudo) and program isolation | 0.1 MB |
 | [Test Virus](../../tree/package/testvirus) | 1.2 | A HARMLESS test specimen (EICAR-style) to try out a defender -- signatures, spreading, mass writing, break-in and persistence attempts | 0.1 MB |
+
+### Other
+
+| Package | Version | What it is | Size |
+|---|---|---|---|
+| [Onyx](../../tree/package/onyx) | 1.0 | Every Minecraft version from Mojang, Fabric and mods from Modrinth in one click, sign-in with your Microsoft account (or an offline name) | 0.8 MB |
 <!-- /packages -->
 
 If a PC restarts again and again while Colibri starts, put an empty file

@@ -52,6 +52,8 @@ every kind of file
 = alle Arten von Dateien
 Needs first: %s. Install that runtime, then this package.
 = Braucht zuerst: %s. Installiere diese Laufzeitumgebung, dann dieses Paket.
+Its command "%s" already belongs to Colibri or another app, so it cannot be installed.
+= Sein Befehl „%s“ gehört schon zu Colibri oder einer anderen App, deshalb kann es nicht installiert werden.
 Installed. %s needs it, so it cannot be removed.
 = Installiert. %s braucht es, darum kann es nicht entfernt werden.
 Version %s is installed already -- it will be replaced.

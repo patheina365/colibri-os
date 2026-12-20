@@ -162,6 +162,7 @@
 #define SYS_DISKS           575 /* (what | drive << 8, block, &text, max) -> length: 0 = drives + parts, 1 = one drive, 2 = one block as hex (sudo) */
 #define SYS_RANDOM          574 /* (buffer, n <= 4096) unpredictable bytes from the kernel (kernel/cpu.c random_bytes) */
 #define SYS_BATTERY         578 /* (CBattery *) the battery, also whether there is one at all (kernel/power.c); (0) = C_BATTERY_FAILED: try again at the next start */
+#define SYS_SOUND           579 /* (C_SOUND_..., a, b): playing sound (kernel/sound.c); the volume is SET_VOLUME / SET_MUTE */
 #define SYS_CORES           568 /* (what, a, b): 0 = info into CCoreInfo a; 1 = I want a cores of my own (returns how many); 2 = sudo: several cores on (a=1) / off from the next start */
 #define SYS_PING            537 /* (ip, timeout ms, ttl, &CPingResult) -> round trip in ms; ttl 0 = normal (traceroute: 1, 2, 3 ...) */
 #define SYS_MENU_PICK       530 /* (id, item) taskbar only: sends EV_MENU with x = item to the window's program */
@@ -212,6 +213,8 @@ typedef struct {
 #define C_LANG_COUNT    2
 #define SET_DOCK_SIZE   13  /* the dock's icons, 36..72 points (52 usual); everyone gets EV_REDRAW ("system.dock_size") */
 #define SET_KEYBOARD    12  /* the keyboard layout: C_KEYS_... (kept as "system.keyboard"; PS/2 and USB alike) */
+#define SET_VOLUME      14  /* the sound's volume for every program, 0..100 ("system.volume", kernel/sound.c) */
+#define SET_MUTE        15  /* 1 = no sound at all ("system.mute") */
 #define C_KEYS_DE       0   /* German, QWERTZ */
 #define C_KEYS_US       1   /* US English, QWERTY */
 #define C_KEYS_COUNT    2
@@ -383,6 +386,24 @@ typedef struct {
     char name[32];          /* "Processor" */
     char device[48];        /* "AMD Ryzen 5 7600X 6-Core Processor" */
 } CHwSensor;
+
+/* sound (SYS_SOUND). A stream is a file: write 16-bit samples (interleaved when 2 channels) at its rate;
+   a full stream makes write wait. close plays what is left. All programs are mixed (kernel/sound.c). */
+#define C_SOUND_INFO     0   /* (CSoundInfo *) */
+#define C_SOUND_OPEN     1   /* (rate 4000..192000, channels 1 or 2) -> a file number to write to */
+#define C_SOUND_ROOM     2   /* (fd) -> frames that can be written now without waiting */
+#define C_SOUND_WAITING  3   /* (fd) -> frames written but not heard yet */
+#define C_SOUND_PAUSE    4   /* (fd, 1 = pause / 0 = go on) */
+#define C_SOUND_STOP     5   /* (fd) throw away what is not played yet */
+enum { C_SOUND_NONE, C_SOUND_WAIT, C_SOUND_WORKS, C_SOUND_FAILED };
+typedef struct {
+    int state;                  /* C_SOUND_... */
+    int volume, muted;          /* the same as SET_VOLUME / SET_MUTE */
+    int playing;                /* programs playing right now */
+    char card[64];              /* "Realtek ALC897" */
+    char output[48];            /* "Speakers", "Headphones", "Line out", "HDMI / DisplayPort" */
+    char why[96];               /* C_SOUND_NONE / FAILED: why not */
+} CSoundInfo;
 
 /* the battery (SYS_BATTERY); several batteries count as one */
 enum { C_BATTERY_NONE,          /* this PC has none */

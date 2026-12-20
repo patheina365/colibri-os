@@ -7,9 +7,9 @@
    each window of a Linux program is an ordinary Colibri window of this program: title bar, glass, dock.
 
    It speaks the core of Wayland: wl_compositor, wl_shm (pictures in shared memory), wl_seat (mouse and
-   keyboard), wl_output, xdg_wm_base (windows), server-side decorations, and empty stand-ins for what
-   toolkits ask for but do not need for a window (subsurfaces, the clipboard). Pictures are copied into the
-   window (no GPU yet). Windows of Xwayland (X11 programs, rootless) have no window role: each picture of
+   keyboard), wl_output, xdg_wm_base (windows), server-side decorations, subsurfaces (parts of a window's
+   picture: Firefox draws the page in one, video players the video), and an empty stand-in for the clipboard.
+   Pictures are copied into the window (no GPU yet). Windows of Xwayland (X11 programs, rootless) have no window role: each picture of
    theirs becomes a window as it is.
 
    X11 programs: the X11 runtime brings Xwayland as a service of its own (runtimes/x11/service.txt); it is
@@ -81,6 +81,11 @@ typedef struct Surface {
     int min_w, min_h, fullscreen, hide_cursor;
     unsigned xwin;                      /* Xwayland: the X11 window this is (xwm.c) */
     char title[128];
+    struct Surface *parent;             /* a subsurface: the surface it is part of, and where in it */
+    int sub_x, sub_y;
+    struct Surface *kids[16];           /* its own subsurfaces, bottom first */
+    int nkids;
+    int geo_x, geo_y, geo_w, geo_h;     /* xdg window geometry: the part that is the window (no shadow around); w 0 = all */
 } Surface;
 
 struct Client {
@@ -267,21 +272,75 @@ static void draw_buffer(Surface *s, Buffer *b) {
     CWindow *w = &s->win;
     int bs = s->scale > 0 ? s->scale : 1;
     if (!b->pool || !b->pool->map || (size_t)b->off + (size_t)b->stride * (size_t)b->h > b->pool->size) return;
+    int gx = s->geo_x * bs, gy = s->geo_y * bs;         /* (the window geometry: the shadow around it stays out) */
     for (int y = 0; y < w->ph; y++) {
-        int sy = y * bs / w->scale;
+        int sy = y * bs / w->scale + gy;
         const uint32_t *src;
         uint32_t *dst = w->pixels + (size_t)y * w->pw;
-        if (sy >= b->h) { memset(dst, 0, (size_t)w->pw * 4); continue; }
+        if (sy < 0 || sy >= b->h) { memset(dst, 0, (size_t)w->pw * 4); continue; }
         src = (const uint32_t *)(b->pool->map + b->off + (size_t)sy * b->stride);
-        if (bs == w->scale && b->w >= w->pw) {
+        if (bs == w->scale && gx == 0 && b->w >= w->pw) {
             for (int x = 0; x < w->pw; x++) dst[x] = src[x] | 0xFF000000u;
         } else {
             for (int x = 0; x < w->pw; x++) {
-                int sx = x * bs / w->scale;
-                dst[x] = sx < b->w ? src[sx] | 0xFF000000u : 0xFF000000u;
+                int sx = x * bs / w->scale + gx;
+                dst[x] = sx >= 0 && sx < b->w ? src[sx] | 0xFF000000u : 0xFF000000u;
             }
         }
     }
+}
+
+/* A subsurface's picture over the window at (x, y) (in the window's units): with its transparency
+   (ARGB8888: premultiplied, as Wayland says), or as it is (XRGB8888) */
+static void blend_buffer(Surface *root, Surface *k, Buffer *b, int x, int y) {
+    CWindow *w = &root->win;
+    int bs = k->scale > 0 ? k->scale : 1, ws = w->scale, alpha = b->format == 0;
+    int x0 = x * ws, y0 = y * ws, x1 = x0 + b->w * ws / bs, y1 = y0 + b->h * ws / bs;
+    if (!b->pool || !b->pool->map || (size_t)b->off + (size_t)b->stride * (size_t)b->h > b->pool->size) return;
+    for (int Y = y0 < 0 ? 0 : y0; Y < y1 && Y < w->ph; Y++) {
+        const uint32_t *src = (const uint32_t *)(b->pool->map + b->off + (size_t)((Y - y0) * bs / ws) * b->stride);
+        uint32_t *dst = w->pixels + (size_t)Y * w->pw;
+        for (int X = x0 < 0 ? 0 : x0; X < x1 && X < w->pw; X++) {
+            uint32_t p = src[(X - x0) * bs / ws], a = p >> 24;
+            if (!alpha || a == 255) dst[X] = p | 0xFF000000u;
+            else if (a) {
+                uint32_t d = dst[X], na = 255 - a;
+                uint32_t r = (p >> 16 & 255) + (d >> 16 & 255) * na / 255, g = (p >> 8 & 255) + (d >> 8 & 255) * na / 255,
+                         bl = (p & 255) + (d & 255) * na / 255;
+                dst[X] = 0xFF000000u | (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (bl > 255 ? 255 : bl);
+            }
+        }
+    }
+}
+
+static void blend_kids(Surface *root, Surface *s, int x, int y) {
+    for (int i = 0; i < s->nkids; i++) {
+        Surface *k = s->kids[i];
+        if (k->shown) blend_buffer(root, k, k->shown, x + k->sub_x, y + k->sub_y);
+        blend_kids(root, k, x + k->sub_x, y + k->sub_y);
+    }
+}
+
+/* The window's picture: its own surface, then its subsurfaces on top (Firefox draws the page in one) */
+static void compose(Surface *s) {
+    if (!s->open) return;
+    if (s->shown) draw_buffer(s, s->shown);
+    blend_kids(s, s, -s->geo_x, -s->geo_y);
+    c_present(&s->win);
+}
+
+static Surface *root_of(Surface *s) {
+    for (int n = 0; s->parent && n < 16; n++) s = s->parent;
+    return s;
+}
+
+static void sub_detach(Surface *s) {
+    Surface *p = s->parent;
+    int i, k = 0;
+    if (!p) return;
+    for (i = 0; i < p->nkids; i++) if (p->kids[i] != s) p->kids[k++] = p->kids[i];
+    p->nkids = k;
+    s->parent = 0;
 }
 
 static void window_open(Surface *s, int w, int h) {
@@ -310,16 +369,16 @@ static void commit(Surface *s) {
         configure(s, 0, 0);
     }
     if (s->attached && b && (s->role == ROLE_TOPLEVEL || (s->role == ROLE_NONE && s->c->xwayland))) {
-        int w = b->w / bs, h = b->h / bs;
+        int w = s->geo_w > 0 ? s->geo_w : b->w / bs, h = s->geo_h > 0 ? s->geo_h : b->h / bs;
         if (w < 1) w = 1;
         if (h < 1) h = 1;
         if (!s->open) window_open(s, w, h);
         else if (s->win.w != w || s->win.h != h) c_window_resize(&s->win, w, h);
-        if (s->open) {
-            draw_buffer(s, b);
-            c_present(&s->win);
-        }
         s->shown = b;
+        compose(s);
+    } else if (s->attached && s->role == ROLE_SUB) {    /* a part of a window: the window is drawn again */
+        s->shown = b;
+        compose(root_of(s));
     } else if (s->attached && !b && s->open) {           /* no picture any more: the window goes */
         c_window_close(&s->win);
         s->open = 0;
@@ -339,6 +398,8 @@ static void commit(Surface *s) {
 
 static void surface_gone(Surface *s) {
     if (s->open) c_window_close(&s->win);
+    sub_detach(s);
+    for (int i = 0; i < s->nkids; i++) s->kids[i]->parent = 0;
     if (pointer_at == s) pointer_at = 0;
     if (keys_at == s) keys_at = 0;
     free(s);
@@ -559,7 +620,11 @@ static void request(Client *c, unsigned id, int op, R *r) {
             w_begin(c, nid, 0); w_i32(0); w_i32(0); w_i32(1); w_i32(1); w_end();
             w_begin(c, s->xdg, 0); w_u32(serial++); w_end();
         }
-        break;                                          /* (set_window_geometry, ack_configure) */
+        else if (op == 3) {                             /* set_window_geometry(x, y, w, h): the window without its shadow */
+            s->geo_x = r_i32(r); s->geo_y = r_i32(r); s->geo_w = r_i32(r); s->geo_h = r_i32(r);
+            if (s->geo_w <= 0 || s->geo_h <= 0) s->geo_x = s->geo_y = s->geo_w = s->geo_h = 0;
+        }
+        break;                                          /* (ack_configure) */
     }
     case T_TOPLEVEL: {
         Surface *s = o->data;
@@ -594,16 +659,40 @@ static void request(Client *c, unsigned id, int op, R *r) {
         break;
     case T_SUBCOMP:
         if (op == 0) delete_id(c, id);
-        else if (op == 1) {                             /* get_subsurface(id, surface, parent): (not drawn yet) */
-            unsigned nid = r_u32(r), sid = r_u32(r);
-            Surface *s = obj_data(c, sid, T_SURFACE);
-            if (s) s->role = ROLE_SUB;
-            obj_new(c, nid, T_SUBSURFACE, 1, 0);
+        else if (op == 1) {                             /* get_subsurface(id, surface, parent): a part of parent's picture */
+            unsigned nid = r_u32(r), sid = r_u32(r), pid = r_u32(r);
+            Surface *s = obj_data(c, sid, T_SURFACE), *p = obj_data(c, pid, T_SURFACE);
+            if (!s || !p || s == p || s->parent || p->nkids == 16) { protocol_error(c, id, 0, "bad subsurface"); return; }
+            s->role = ROLE_SUB;
+            s->parent = p;
+            p->kids[p->nkids++] = s;                    /* (on top of its siblings) */
+            obj_new(c, nid, T_SUBSURFACE, 1, s);
         }
         break;
-    case T_SUBSURFACE:
+    case T_SUBSURFACE: {
+        Surface *s = o->data, *p = s ? s->parent : 0;
+        if (op == 0) {                                  /* destroy: no longer part of the picture */
+            if (s) { Surface *root = root_of(s); sub_detach(s); s->role = ROLE_NONE; compose(root); }
+            delete_id(c, id);
+        } else if (op == 1 && s) {                      /* set_position(x, y) (in the parent's units) */
+            s->sub_x = r_i32(r);
+            s->sub_y = r_i32(r);
+        } else if ((op == 2 || op == 3) && p) {         /* place_above / place_below(sibling or the parent) */
+            Surface *other = obj_data(c, r_u32(r), T_SURFACE);
+            int at = -1, k = 0;
+            Surface *list[16];
+            for (int i = 0; i < p->nkids; i++) if (p->kids[i] != s) list[k++] = p->kids[i];
+            if (other == p) at = op == 2 ? 0 : 0;       /* (just above the parent = at the bottom) */
+            else for (int i = 0; i < k; i++) if (list[i] == other) at = op == 2 ? i + 1 : i;
+            if (at < 0) break;
+            for (int i = k; i > at; i--) list[i] = list[i - 1];
+            list[at] = s;
+            memcpy(p->kids, list, sizeof(Surface *) * (size_t)(k + 1));
+        }                                               /* set_sync / set_desync: every commit is drawn at once */
+        break;
+    }
     case T_DATA_SOURCE:
-        if ((o->type == T_SUBSURFACE && op == 0) || (o->type == T_DATA_SOURCE && op == 1)) delete_id(c, id);
+        if (op == 1) delete_id(c, id);
         break;
     case T_DATA_MGR:
         if (op == 0) obj_new(c, r_u32(r), T_DATA_SOURCE, o->version, 0);
@@ -709,7 +798,7 @@ static void pointer_enter(Surface *s, int x, int y) {
     if (!s) return;
     c_cursor_show(!s->hide_cursor);
     for (int i = 0; i < s->c->npointers; i++) {
-        w_begin(s->c, s->c->pointers[i], 0); w_u32(serial++); w_u32(s->id); w_i32(x * 256); w_i32(y * 256); w_end();
+        w_begin(s->c, s->c->pointers[i], 0); w_u32(serial++); w_u32(s->id); w_i32((x + s->geo_x) * 256); w_i32((y + s->geo_y) * 256); w_end();
         if (obj_get(s->c, s->c->pointers[i])->version >= 5) { w_begin(s->c, s->c->pointers[i], 5); w_end(); }
     }
 }
@@ -723,9 +812,9 @@ static void pointer_event(Surface *s, const CEvent *e) {
         if (e->type == EV_WHEEL) {
             if (v >= 5) { w_begin(c, p, 6); w_u32(0); w_end(); }                     /* axis_source: wheel */
             if (v >= 5 && v < 8) { w_begin(c, p, 8); w_u32(0); w_i32(-e->wheel); w_end(); }   /* axis_discrete */
-            w_begin(c, p, 4); w_u32(now_ms()); w_u32(0); w_i32(-e->wheel * 10 * 256); w_end();
+            w_begin(c, p, 4); w_u32(now_ms()); w_u32(0); w_i32(-e->wheel * 15 * 256); w_end();   /* (15 a notch, as on Linux) */
         } else {
-            w_begin(c, p, 2); w_u32(now_ms()); w_i32(e->x * 256); w_i32(e->y * 256); w_end();    /* motion */
+            w_begin(c, p, 2); w_u32(now_ms()); w_i32((e->x + s->geo_x) * 256); w_i32((e->y + s->geo_y) * 256); w_end();   /* motion */
             if (e->type != EV_MOUSE_MOVE || e->buttons != buttons_now) {
                 static const unsigned code[3] = {0x110, 0x111, 0x112};                   /* BTN_LEFT, RIGHT, MIDDLE */
                 for (int k = 0; k < 3; k++)
@@ -780,15 +869,20 @@ static void keys_to(Surface *s) {
 }
 
 static void key_event(Surface *s, const CEvent *e) {
-    int shift, code = key_code(e->key, &shift), down = e->type == EV_KEY;
+    int shift, code = key_code(e->key, &shift), down = e->type == EV_KEY, mods;
     Client *c = s->c;
     keys_to(s);
     if (!code) return;
-    send_mods(c, e->mods | (shift ? MOD_SHIFT : 0));
+    /* A character: Shift exactly as the US key needs it, whatever was held on this keyboard ("/" is
+       Shift+7 on a German one, but the US "/" key without Shift: with it, it would be "?").
+       Other keys (arrows, Tab, F1 ...) keep the Shift that is held (Shift+Tab, selecting with Shift). */
+    mods = e->key >= 0x20 && e->key != 0x7F && (e->key < K_ESC || e->key > 0x1FF)       /* (K_ESC ... : special keys) */
+         ? (e->mods & ~MOD_SHIFT) | (shift ? MOD_SHIFT : 0) : e->mods | (shift ? MOD_SHIFT : 0);
+    if (mods != e->mods) send_mods(c, mods);
     for (int i = 0; i < c->nkeyboards; i++) {
         w_begin(c, c->keyboards[i], 3); w_u32(serial++); w_u32(now_ms()); w_u32((unsigned)code); w_u32((unsigned)down); w_end();
     }
-    if (shift && !(e->mods & MOD_SHIFT)) send_mods(c, e->mods);
+    if (mods != e->mods) send_mods(c, e->mods);
 }
 
 static void mods_event(Surface *s, const CEvent *e) {
@@ -825,12 +919,11 @@ static void window_event(const CEvent *e) {
         break;
     case EV_RESIZE:
         c_window_resize(&s->win, e->x, e->y);
-        if (s->shown) draw_buffer(s, s->shown);
-        c_present(&s->win);
+        compose(s);
         if (s->role == ROLE_TOPLEVEL) configure(s, e->x, e->y);
         break;
     case EV_REDRAW:
-        if (s->shown) { draw_buffer(s, s->shown); c_present(&s->win); }
+        compose(s);
         break;
     default: break;
     }

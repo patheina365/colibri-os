@@ -44,6 +44,9 @@ typedef struct HidMap {
 } HidMap;
 #define HID_BRIGHTER 0x6F             /* names of special keys (HID usage tables, page 0x0C) */
 #define HID_DARKER   0x70
+#define HID_MUTE     0xE2
+#define HID_LOUDER   0xE9
+#define HID_QUIETER  0xEA
 
 /* read a description; 1 = something usable (keyboard and/or pointer and/or special keys) */
 int hid_parse(const uint8_t *d, int len, HidMap *m);

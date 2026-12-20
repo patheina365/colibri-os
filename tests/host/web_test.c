@@ -96,6 +96,8 @@ static void json(void) {
 static void hashes(void) {
     unsigned char h[64];
     char hex[129];
+    c_md5("abc", 3, h); c_hex(h, 16, hex);
+    must_str("MD5 of abc", hex, "900150983cd24fb0d6963f7d28e17f72");
     c_sha1("abc", 3, h); c_hex(h, 20, hex);
     must_str("SHA-1 of abc", hex, "a9993e364706816aba3e25717850c26c9cd0d89d");
     c_sha256("abc", 3, h); c_hex(h, 32, hex);
