@@ -393,6 +393,7 @@ out:
    If any step fails, everything made so far goes again and the firmware's picture stays. */
 static struct NvKmsKapiMemory *show_mem;
 static struct NvKmsKapiSurface *show_surf;
+static void *show_cpu;                      /* the picture, mapped for the processor, while it is shown */
 
 static NvU32 mode_hz100(const struct NvKmsKapiDisplayMode *m) {
     return m->timings.hTotal && m->timings.vTotal
@@ -562,6 +563,7 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
         while (colibri_now_ns() < until) { colibri_wait_us(20000); kms_pump(); }
     }
 
+    show_cpu = cpu;
     *addr = (NvU64)(NvUPtr)cpu;
     *pitch_out = pitch;
     *hz100 = mode_hz100(&mode);
@@ -572,4 +574,15 @@ out:
     show_undo(owned);
     kms_say("Stage 3b stopped -- the firmware's picture stays.");
     return -1;
+}
+
+/* The screen back to the firmware's picture (the emergency console wants a picture that needs no driver):
+   giving up the display engine makes NVKMS show the firmware's picture again (its console restore). */
+int colibri_kms_hide(void) {
+    if (!show_surf) return 0;                           /* (nothing shown) */
+    if (show_cpu) kapi.unmapMemory(device, show_mem, NVKMS_KAPI_MAPPING_TYPE_KERNEL, show_cpu);
+    show_cpu = 0;
+    show_undo(1);
+    kms_say("Stage 3b undone: the firmware's picture is back.");
+    return 0;
 }

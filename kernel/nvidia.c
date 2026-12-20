@@ -203,6 +203,9 @@ static void nv_call_screens(void) { nv_ret = nv_mod->screens(); }
 static u64 nv_show_addr;
 static u32 nv_show_pitch, nv_show_hz;
 static void nv_call_show(void) { nv_ret = nv_mod->show((u32)gfx_phys_w(), (u32)gfx_phys_h(), &nv_show_addr, &nv_show_pitch, &nv_show_hz); }
+static void nv_call_hide(void) { nv_ret = nv_mod->hide(); }
+static volatile int nv_give_back;           /* the emergency console wants the firmware's picture back */
+static void nv_screen_give_back(void) { nv_give_back = 1; if (nv_worker) worker_wake(nv_worker); }
 static void nv_call_hang(void) { nv_ret = nv_mod->test(0); }
 static void nv_call_crash(void) { nv_ret = nv_mod->test(1); }
 static int nv_call(void (*fn)(void)) {
@@ -273,7 +276,7 @@ static void nv_do(int job) {
         nvc_close_screen(1);                                /* nobody writes the old picture while the engine changes over */
         if (nv_call(nv_call_show) == 0 && nv_show_addr) {
             f = irq_save();
-            gfx_screen_move(nv_show_addr, (int)(nv_show_pitch / 4), 0);
+            gfx_screen_lend(nv_show_addr, (int)(nv_show_pitch / 4), 0, nv_screen_give_back);
             irq_restore(f);
             toast(tr("The picture now comes from the graphics card's own driver."));
         }
@@ -284,8 +287,14 @@ static void nv_do(int job) {
 static void nv_work(void) {
     for (;;) {
         u64 f = irq_save();
-        while (!nv_job) worker_sleep(0);
+        while (!nv_job && !nv_give_back) worker_sleep(0);
         irq_restore(f);
+        if (nv_give_back) {                                 /* the screen back to the firmware's picture */
+            nv_give_back = 0;
+            if (nv_mod && nv_state != C_GPU_OFF) nv_call(nv_call_hide);
+            gfx_screen_returned();
+            continue;
+        }
         nv_do(nv_job);
         nv_job = 0;
         if (nv_state == C_GPU_WORKING) nv_state = C_GPU_IDLE;

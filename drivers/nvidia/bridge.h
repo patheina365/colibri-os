@@ -19,7 +19,7 @@
 #define COLIBRI_NV_BRIDGE_H
 
 #define SYSV __attribute__((sysv_abi))
-#define NVMOD_VERSION 8
+#define NVMOD_VERSION 9
 
 typedef unsigned char nvb_u8;
 typedef unsigned int nvb_u32;
@@ -84,6 +84,8 @@ typedef struct {
        where the picture lies (physical = virtual), its pitch in bytes, the refresh in 1/100 Hz. The caller
        has closed the screen (nothing writes the old picture meanwhile). 0 = shown; else the old one stays. */
     int (SYSV *show)(nvb_u32 want_w, nvb_u32 want_h, nvb_u64 *addr, nvb_u32 *pitch, nvb_u32 *hz100);
+    /* the screen back to the firmware's picture (after show); 0 = done */
+    int (SYSV *hide)(void);
 } NvModule;
 
 typedef const NvModule *(SYSV *NvModEntry)(const NvColibri *colibri);

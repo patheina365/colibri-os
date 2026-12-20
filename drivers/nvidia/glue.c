@@ -909,7 +909,14 @@ static int SYSV show(nvb_u32 want_w, nvb_u32 want_h, nvb_u64 *addr, nvb_u32 *pit
     return r;
 }
 
-static const NvModule module = { NVMOD_VERSION, probe, start, screens, test, show };
+int colibri_kms_hide(void);
+static int SYSV hide(void) {
+    int r = colibri_kms_hide();
+    colibri_between();
+    return r;
+}
+
+static const NvModule module = { NVMOD_VERSION, probe, start, screens, test, show, hide };
 
 const NvModule *SYSV nvmod_entry(const NvColibri *colibri) {
     C = colibri;

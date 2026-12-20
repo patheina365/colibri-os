@@ -617,6 +617,8 @@ int rescue_console(int crashed) {
     InputEvent e;
     int dirty = 1, result = 1;
     u64 flags;
+    if (!crashed && !gfx_screen_home(3000))             /* a picture that needs no driver (not after a crash: the */
+        klog("Emergency console: the graphics driver did not give the screen back in time");   /* driver may be the cause) */
     flags = irq_save();                 /* (several cores: also takes the kernel lock) */
     klog(crashed ? "Emergency console opened (after a crash)" : "Emergency console opened (F8 held)");
     if (!r_count && !r_lines[0][0]) r_printf("Colibri emergency console. Type help to see what it can do.");

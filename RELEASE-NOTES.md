@@ -168,3 +168,11 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Nvidia, picture through the card (stage 3b):** the output strength (olutFpNormScale) was 0. Every full mode
   set sends it to the card, so every pixel became black (monitor on, picture black). It is full strength now, as in
   nvidia-drm. Not yet tested on real hardware.
+
+## 0.9.3.2
+
+- **The emergency console needs no graphics driver:** when a driver shows the picture (e.g. Nvidia after
+  `sudo gpu nvidia show`), opening the console (hold F8 for 5 seconds) makes it give the screen back to the
+  firmware's plain picture, so the console shows even when the card's picture stays black. Built generally:
+  every driver that takes the screen says how to give it back. After a crash the driver is not asked (it may be
+  the cause). Not yet tested on real hardware.

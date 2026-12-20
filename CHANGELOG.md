@@ -14,6 +14,14 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.3.2 — 20.12.2026
+
+- **Die Notfall-Konsole braucht keinen Grafiktreiber mehr:** Zeigt ein Treiber das Bild (z. B. Nvidia nach
+  `sudo gpu nvidia show`), gibt er es beim Öffnen der Konsole (F8 5 Sekunden halten) an das einfache Bild der
+  Firmware zurück. Die Konsole ist also auch dann zu sehen, wenn das Bild über die Karte schwarz bleibt.
+  Allgemein gebaut: Jeder Treiber, der das Bild übernimmt, sagt, wie er es zurückgibt. Nach einem Absturz wird
+  der Treiber nicht gefragt (er könnte die Ursache sein). Auf echter Hardware noch nicht getestet.
+
 ## 0.9.3.1 — 20.12.2026
 
 - **Nvidia, Bild über die Karte (Stufe 3b):** Die Stärke des Bildausgangs stand auf 0. Bei jedem vollen

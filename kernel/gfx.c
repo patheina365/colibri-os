@@ -63,6 +63,37 @@ int gfx_phys_h(void) { return phys_h; }
 
 /* The picture moves (the Nvidia driver shows it through the card now, stage 3b): same size, new place.
    (With the lock.) Everything is copied there again at the next present */
+static u64 fw_fb;                           /* the firmware's picture (the one Colibri started with) */
+static int fw_pitch, fw_bgr;
+static void (*screen_give_back)(void);      /* the driver that shows the picture now: how it gives it back */
+static volatile int screen_back;
+
+/* A driver shows the picture now (gfx_screen_move), and says how to give the screen back to the firmware's picture */
+void gfx_screen_lend(u64 fb_addr, int pitch, int bgr, void (*give_back)(void)) {
+    gfx_screen_move(fb_addr, pitch, bgr);
+    screen_give_back = give_back;
+}
+void gfx_screen_returned(void) { screen_back = 1; }   /* (the driver, when it has given it back) */
+
+/* Back to the firmware's picture, which needs no driver (the emergency console): the driver is asked and has up
+   to wait_ms (its worker does it; this waits without the kernel lock). Drawn there afterwards in any case.
+   1 = the driver gave it back (or it was home already) */
+int gfx_screen_home(int wait_ms) {
+    void (*give_back)(void) = screen_give_back;
+    int was_on = irq_enabled();
+    u64 end;
+    if (!give_back) return 1;
+    screen_give_back = 0;
+    screen_back = 0;
+    give_back();
+    end = ticks + (u64)wait_ms;
+    if (!was_on) cli();
+    while (!screen_back && ticks < end) { sti(); __asm__ volatile("hlt"); cli(); }   /* (sti gives the kernel lock away) */
+    if (was_on) sti();
+    gfx_screen_move(fw_fb, fw_pitch, fw_bgr);
+    return screen_back;
+}
+
 void gfx_screen_move(u64 fb_addr, int pitch, int bgr) {
     gfx_fb = (volatile u32 *)fb_addr;
     gfx_fb_pitch = pitch;
@@ -81,6 +112,7 @@ void gfx_init(int width, int height, int pitch, u64 fb_addr, int bgr) {
     gfx_fb = (volatile u32 *)fb_addr;
     gfx_fb_pitch = pitch;
     gfx_fb_bgr = bgr;
+    fw_fb = fb_addr; fw_pitch = pitch; fw_bgr = bgr;
     gfx_back = kmalloc((u64)width * height * 4);
     gfx_blur_buf = kmalloc((u64)width * height * 4);
     pgfx_clip(0, 0, 0, 0);
