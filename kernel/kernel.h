@@ -601,6 +601,7 @@ int process_start(const char *path);
 int process_start_with(const char *path, const char *arg);
 int process_start_args(const char *path, int argc, const char *const *argv, const void *setup);   /* setup: StartSetup (process.c) or 0 */
 void process_allow_sudo(int pid, u64 ms);         /* only for programs the kernel starts itself */
+int process_sudo_now(void);                        /* the running program may use sudo now (typed it, or no password to type) */
 void process_kill(int pid, const char *reason);
 void process_reap(void);
 Frame *schedule(Frame *f);

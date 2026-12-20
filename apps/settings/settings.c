@@ -530,7 +530,7 @@ enum { UD_ADD, UD_PASSWORD, UD_DELETE };
 static struct {
     CWindow w;
     CUi ui;
-    int mode, result, colour, admin, keep_files, enter, locked;
+    int mode, result, colour, admin, keep_files, enter, locked, own;   /* own: one's own password, without sudo: the old one */
     char name[40], pw[130], pw2[130], sudo_pw[130];
     const char *msg;
 } ud;
@@ -548,6 +548,11 @@ static int ud_caption(int x, int y, int w, const char *t, CColor c) {
 /* the password of someone who may use sudo, when Settings may not yet */
 static int ud_sudo_group(int x, int y, int w) {
     if (!ud.locked) return y;
+    if (ud.own) {                                       /* one's own password: the old one, no administrator */
+        y = c_group(&ud.w, x, y, w, "CURRENT PASSWORD", 1);
+        y = ud_field_row(x, y, w, 0, "Password", 4, ud.sudo_pw, sizeof(ud.sudo_pw), "The one you sign in with now", 1);
+        return y + 20;
+    }
     y = c_group(&ud.w, x, y, w, "ADMINISTRATOR", 1);
     y = ud_field_row(x, y, w, 0, "Password", 4, ud.sudo_pw, sizeof(ud.sudo_pw), "Of someone who may use sudo", 1);
     return y + 20;
@@ -606,6 +611,14 @@ static void ud_password(int x, int y, int w) {
     ud.result = -1;
     if (strcmp(ud.pw, ud.pw2)) { ud.msg = "The two passwords are not the same."; ud.ui.focus = 3; return; }
     if (ud.pw[0] && strlen(ud.pw) < 4) { ud.msg = "The password needs at least 4 characters."; ud.ui.focus = 2; return; }
+    if (ud.own) {                                       /* (the kernel checks the old one: kernel/sudo.c) */
+        if (!ud.pw[0]) { ud.msg = "Type a new password: without sudo it cannot be taken away."; ud.ui.focus = 2; return; }
+        r = c_sudo(ud.sudo_pw[0] ? ud.sudo_pw : 0, ud.pw);
+        memset(ud.sudo_pw, 0, sizeof(ud.sudo_pw));
+        if (r < 0) { ud.msg = r == -C_EINVAL ? "The password needs at least 4 characters." : c_sudo_text(r); ud.ui.focus = 4; return; }
+        ud.result = 1;
+        return;
+    }
     if (!ud_sudo_ok()) return;
     r = c_user_password(ud.name, ud.pw[0] ? ud.pw : 0);
     if (r < 0) { ud.msg = u_why(r); return; }
@@ -685,6 +698,10 @@ static int user_dialog(int mode, const char *name) {
     ud.mode = mode;
     ud.locked = u_locked();
     if (name) snprintf(ud.name, sizeof(ud.name), "%s", name);
+    if (mode == UD_PASSWORD && ud.locked) {             /* one's own password needs no administrator, only the old one */
+        char me[40];
+        ud.own = c_whoami(me, sizeof(me)) == 0 && !strcasecmp(me, ud.name);
+    }
     ud.colour = mode == UD_ADD ? 0 : u_colour(ud.name);
     if (c_window_open(&ud.w, UD_W, ud_height(mode, ud.locked), titles[mode], WINDOW_TRANSPARENT) < 0) return 0;
     ud.ui.focus = mode == UD_DELETE ? (ud.locked ? 4 : 0) : order[mode][0];

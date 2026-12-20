@@ -249,3 +249,12 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Installer:** the window grows with its content; long texts wrap; the status line no longer sits under the
   buttons. The build refuses package texts that would be cut off.
 - **Dock size:** the slider in Settings works now (taken when the mouse lets go).
+
+## 0.9.5.1
+
+- **An administrator without a password could be locked out:** some parts (SSH code, reset, services, drives ...)
+  asked for a sudo password that does not exist. Every sudo check in the kernel now asks one rule
+  (`process_sudo_now`): the password was typed lately, or there is none to type.
+- **One's own password without an administrator:** a user without the sudo right changes their password with
+  their old one.
+- **SSH pairing:** the code prompt says to use the name of the person signed in at the PC (without naming them).

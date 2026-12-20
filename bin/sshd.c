@@ -280,6 +280,7 @@ static void auth_fail(Conn *c) {
     if (!c->told_code && c->saw_key) {
         c->told_code = 1;
         banner(c, code ? "This computer is new to the Colibri PC. Type the code that its Settings show (Remote Login) as the password.\r\n"
+                         "Use the name of the person signed in at the PC right now (ssh NAME@...): only they can add a computer.\r\n"
                        : "This computer is new to the Colibri PC. On that PC: Settings > Remote Login > Show Code, then try again.\r\n");
     }
     so_start(&o, SSH_MSG_USERAUTH_FAILURE);

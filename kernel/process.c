@@ -278,6 +278,11 @@ static Process *proc_find(int pid) {
     return 0;
 }
 
+/* May the running program use sudo now? It typed the password lately -- or there is none to type: the person
+   signed in may use sudo and no such user has a password ("nothing to protect", kernel/sudo.c). Every check of
+   sudo asks this, so a passwordless administrator is never asked for a password that does not exist. */
+int process_sudo_now(void) { return current && (current->sudo_until > ticks || !sudo_has_password()); }
+
 /* The kernel's own trust for a program it started itself: sudo for ms (services.c: the packages Colibri brings) */
 void process_allow_sudo(int pid, u64 ms) {
     Process *p = proc_find(pid);
@@ -731,7 +736,7 @@ int cores_syscall(int what, u64 a, u64 b) {
         return got;
     }
     if (what == 2) {
-        if (current->sudo_until <= ticks) return -C_EPERM;
+        if (!process_sudo_now()) return -C_EPERM;
         prefs_set_int("system.multicore", C_PREF_BOOL, a ? 1 : 0);
         klog("Cores: several cores %s from the next start", a ? "on" : "off");
         return 0;
@@ -1291,7 +1296,7 @@ static int path_resolve(const char *raw, const char *base, char *dst, int max) {
     for (i = 0; i < n && k < max - 2; i++) k += format(dst + k, max - k, "/%s", parts[i]);
     users_translate(dst, max);                          /* /documents: the signed-in user's own */
     linux_path(dst, max);                               /* /lib, /usr, /etc of Linux programs (linux.c) */
-    if (users_denied(dst, current->sudo_until > ticks)) return -1;   /* someone else's folder */
+    if (users_denied(dst, process_sudo_now())) return -1;   /* someone else's folder */
     if (current->confined && !confined_reads(dst)) return -1;
     return 1;
 }
@@ -1398,7 +1403,7 @@ static int path_secret(const char *path) {
 static int path_locked(const char *path) {               /* writing, making, deleting: not here */
     if (path_secret(path)) return 1;
     if (below(path, "/system/ssh")) return !ssh_is_service(current->pid);
-    return path_system(path) && current->sudo_until <= ticks;
+    return path_system(path) && !process_sudo_now();
 }
 /* moving: a folder must not take a secret along to a place where nobody looks after it (so a
    person's documents stay where they are, with or without a key in them) */
@@ -1586,7 +1591,7 @@ static i64 sys_unlink(u64 a) {
     node = node_find(path);
     if (node && path_locked(path)) return -C_EPERM;
     if (node && programs_using(path, 0)) {      /* a program that is open: */
-        if (current->sudo_until <= ticks) return -C_EBUSY;    /* without sudo: close it first */
+        if (!process_sudo_now()) return -C_EBUSY;    /* without sudo: close it first */
         programs_using(path, 1);                /* with sudo: closed at once, out of memory */
     }
     return node ? node_delete(node) : -C_ENOENT;
@@ -1794,7 +1799,7 @@ static i64 sys_kill(u64 a) {
     if (!proc_find(a) || proc_find(a)->kernel) return -C_EINVAL;
     if (current->confined && proc_find(a)->parent != current->pid) return -C_EPERM;   /* only what it started itself */
     if ((int)a != current->pid && process_is_system(proc_find(a)) && !started_by(proc_find(a), current->pid) &&
-        current->sudo_until <= ticks && sudo_has_password()) return -C_EPERM;   /* Colibri's own: only with the password */
+        !process_sudo_now()) return -C_EPERM;   /* Colibri's own: only with the password */
     klog("%s ends %s (%d)", current->name, proc_find(a)->name, (int)a);
     process_kill(a, 0);
     return 0;
@@ -1939,7 +1944,7 @@ static i64 sys_ssh(u64 a, u64 b) {
     char code[80] = "";                             /* (or a key, C_SSH_FORGET) */
     if (a == C_SSH_INFO && !user_ok(b, sizeof(CSsh))) return -C_EFAULT;
     if ((a == C_SSH_CHECK_CODE || a == C_SSH_FORGET) && !fetch_string(b, code, sizeof(code))) return -C_EFAULT;
-    return ssh_syscall(current->pid, (int)a, (CSsh *)b, code, current->sudo_until > ticks);
+    return ssh_syscall(current->pid, (int)a, (CSsh *)b, code, process_sudo_now());
 }
 
 /* ping(ip, timeout, ttl, CPingResult*): the time in ms */
@@ -2016,7 +2021,7 @@ static i64 sys_update(u64 a, u64 b) {
     static CUpdate u;
     i64 ret;
     if (!user_ok(b, sizeof(CUpdate))) return -C_EFAULT;
-    if (a && current->sudo_until <= ticks && !setup_first_run()) return -C_EPERM;
+    if (a && !process_sudo_now() && !setup_first_run()) return -C_EPERM;
     ret = a ? update_run(&u) : update_look(&u);
     if (ret != -C_EAGAIN) memcpy((void *)b, &u, sizeof(u));
     return ret;
@@ -2026,7 +2031,7 @@ static i64 sys_update(u64 a, u64 b) {
 static i64 sys_user_change(u64 nr, u64 a, u64 b, u64 c) {
     char name[40], pw[130];
     i64 ret;
-    if (current->sudo_until <= ticks && sudo_has_password()) return -C_EPERM;   /* only with sudo */
+    if (!process_sudo_now()) return -C_EPERM;   /* only with sudo */
     if (!fetch_string(a, name, sizeof(name))) return -C_EFAULT;
     pw[0] = 0;
     if ((nr == SYS_USER_ADD || nr == SYS_USER_PASSWORD) && b && !fetch_string(b, pw, sizeof(pw))) return -C_EFAULT;
@@ -2061,7 +2066,7 @@ static i64 sys_pref_set(u64 a, u64 b, u64 c, u64 d) {
     i64 ret;
     if (!fetch_string(a, key, sizeof(key)) || d > 256 || !user_ok(c, d)) return -C_EFAULT;
     /* the first-start setup may set up the system (before that there is nothing to protect) */
-    ret = prefs_syscall_set(prefs_owner(), current->sudo_until > ticks ||
+    ret = prefs_syscall_set(prefs_owner(), process_sudo_now() ||
                             setup_first_run(),
                             key, (int)b, (const void *)c, (int)d);
     if (ret >= 0 && !strcmp(key, "system.setup_done")) users_ensure();   /* the setup is done: the first user */
@@ -2158,11 +2163,11 @@ static Frame *admin_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
     switch (nr) {
     case SYS_DISKS:
         if (d <= 0 || d > 262144 || !user_ok(c, d)) { ret = -C_EFAULT; break; }
-        ret = disks_syscall((int)(a & 0xFF), (int)(a >> 8), b, (char *)c, (int)d, current->sudo_until > ticks);
+        ret = disks_syscall((int)(a & 0xFF), (int)(a >> 8), b, (char *)c, (int)d, process_sudo_now());
         break;
     case SYS_INSTALL:              /* only the setup on its first run, or with sudo: it changes the SSD */
         if (d < 0 || d > MAX_SYSCALL_TEXT || (d && !user_ok(c, d))) { ret = -C_EFAULT; break; }
-        if (current->sudo_until <= ticks && !setup_first_run()) { ret = -C_EPERM; break; }
+        if (!process_sudo_now() && !setup_first_run()) { ret = -C_EPERM; break; }
         ret = install_syscall((int)(a & 0xFF), (int)(a >> 8), b, (char *)c, (int)d);
         break;
     case SYS_UPDATE: ret = sys_update(a, b); break;
@@ -2172,11 +2177,11 @@ static Frame *admin_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
         break;
     case SYS_DEVICES:
         if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
-        ret = usb_devices_syscall((int)a, (char *)b, (int)c, current->sudo_until > ticks ||
+        ret = usb_devices_syscall((int)a, (char *)b, (int)c, process_sudo_now() ||
                                   setup_first_run());
         break;
     case SYS_POWER_LATER:
-        if ((long)a != -1 && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
+        if ((long)a != -1 && !process_sudo_now()) { ret = -C_EPERM; break; }
         ret = compositor_power_later((int)(long)a, (int)b);
         break;
     case SYS_HARDWARE:
@@ -2191,7 +2196,7 @@ static Frame *admin_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
         ret = sys_user_change(nr, a, b, c);
         break;
     case SYS_RESET_PC:
-        if (current->sudo_until <= ticks && sudo_has_password()) { ret = -C_EPERM; break; }   /* no password set: nothing to protect */
+        if (!process_sudo_now()) { ret = -C_EPERM; break; }   /* no password set: nothing to protect */
         klog("%s resets the PC", current->name);
         system_reset();
         break;
@@ -2208,22 +2213,22 @@ static Frame *admin_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
         break;
     case SYS_GPU:
         if (c <= 0 || c > MAX_SYSCALL_TEXT || !user_ok(b, c)) { ret = -C_EFAULT; break; }
-        ret = gpu_syscall((int)a, (char *)b, (int)c, current->sudo_until > ticks);
+        ret = gpu_syscall((int)a, (char *)b, (int)c, process_sudo_now());
         break;
     case SYS_REBOOT:
         /* only the taskbar may restart the PC -- or a program after sudo, or the setup (after installing) */
-        if (!is_core_program(current, "taskbar") && current->sudo_until <= ticks && !setup_first_run()) { ret = -C_EPERM; break; }
+        if (!is_core_program(current, "taskbar") && !process_sudo_now() && !setup_first_run()) { ret = -C_EPERM; break; }
         power_down(1);
         break;
     case SYS_SUDO: ret = sys_sudo(a, b); break;
     case SYS_POWEROFF:
         /* the taskbar (its menu) may switch off -- other programs only after sudo */
-        if (!is_core_program(current, "taskbar") && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
+        if (!is_core_program(current, "taskbar") && !process_sudo_now()) { ret = -C_EPERM; break; }
         klog("%s switches the PC off", current->name);
         power_down(0);
         break;
     case SYS_CRASH:                                 /* a: 0 kernel, 1 hang, 2 mce, 3 ram, 4 gpu, 5 corrected, 6 nmi */
-        if (current->sudo_until <= ticks) { ret = -C_EPERM; break; }
+        if (!process_sudo_now()) { ret = -C_EPERM; break; }
         ret = guard_simulate((int)a, current->name);    /* guard.c: the fault simulator */
         break;
     case SYS_DISK_INFO:
@@ -2257,7 +2262,7 @@ static Frame *system_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
         ret = 0;
         break;
     case SYS_GAME_MODE:
-        ret = game_mode_syscall(current->pid, (int)(long)a, current->sudo_until > ticks);
+        ret = game_mode_syscall(current->pid, (int)(long)a, process_sudo_now());
         break;
     case SYS_PREF_GET: ret = sys_pref_get(a, b, c); break;
     case SYS_PREF_SET: ret = sys_pref_set(a, b, c, d); break;
@@ -2291,7 +2296,7 @@ static Frame *net_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
         ret = 0;
         break;
     case SYS_TCP_LISTEN:
-        if (!ssh_is_service(current->pid) && current->sudo_until <= ticks) { ret = -C_EPERM; break; }
+        if (!ssh_is_service(current->pid) && !process_sudo_now()) { ret = -C_EPERM; break; }
         ret = net_tcp_listen(current->pid, (int)a);
         break;
     case SYS_TCP_ACCEPT:
@@ -2385,7 +2390,7 @@ static Frame *desktop_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
     case SYS_SERVICES: {                                /* the list; start, stop, off, on (sudo) */
         char name[32] = "";
         if (a == C_SERVICES_GET ? !user_ok(d, sizeof(CService)) : !fetch_string(c, name, sizeof(name))) { ret = -C_EFAULT; break; }
-        ret = services_syscall((int)a, (int)b, name, (CService *)d, current->sudo_until > ticks);
+        ret = services_syscall((int)a, (int)b, name, (CService *)d, process_sudo_now());
         break;
     }
     case SYS_EVENT_FD: {                                /* wait for windows and files (connections, pipes) at once with poll */

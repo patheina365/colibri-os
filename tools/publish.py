@@ -65,6 +65,9 @@ the drives of the PC only if you install it there.
 over it can delete them (on a Mac, "Replace" does). A Colibri that is installed in a PC is updated like this:
 start it, plug in the new stick, Settings > General.
 
+The runtimes every Colibri has (Firefox, Python, Java ...) are not on this branch (too big for it): Colibri
+fetches each one when a program first needs it. The ZIP of the release has them all ready.
+
 This is a hobby project: do not trust it with files you have no copy of. The source code and more help:
 [main page](https://github.com/{repo}). The licences are in `COLIBRI/SYSTEM/licenses.txt`.
 """
@@ -192,6 +195,8 @@ def put_stick(v, repo, user, downloads):
     folder.mkdir()
     with zipfile.ZipFile(downloads[0]) as z:
         z.extractall(folder)
+    shutil.rmtree(folder / "COLIBRI/SYSTEM/PACKAGES", ignore_errors=True)   # (Firefox, Java: over GitHub's 100 MB a file;
+                                                        #  without them Colibri fetches each runtime when it is first needed)
     desktop = folder / "COLIBRI/DESKTOP"
     desktop.mkdir(exist_ok=True)
     for app in downloads[1:]:

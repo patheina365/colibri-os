@@ -127,7 +127,7 @@ static int at_path(int dirfd, u64 upath, char *out, int max) {
     if (!base[0]) format(base, sizeof(base), "%s", current->cwd[0] ? current->cwd : "/");
     if (raw[0] && (r = path_resolve(raw, base, out, max)) <= 0) return r;
     if (!raw[0]) format(out, max, "%s", base);
-    return users_denied(out, current->sudo_until > ticks) ? -1 : 1;
+    return users_denied(out, process_sudo_now()) ? -1 : 1;
 }
 
 static i64 path_err(int r) { return r == -2 ? -C_EBADF : r < 0 ? -C_EACCES : -C_EFAULT; }

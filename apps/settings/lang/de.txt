@@ -598,3 +598,10 @@ Play Test Sound
 = Testton abspielen
 One volume for everything: Colibri apps and Linux programs (Firefox ...) all play at it. The volume keys of a keyboard and the speaker at the top of the screen change it too.
 = Eine Lautstärke für alles: Colibri-Apps und Linux-Programme (Firefox …) spielen alle so laut. Die Lautstärke-Tasten der Tastatur und der Lautsprecher oben am Bildschirm ändern sie auch.
+
+CURRENT PASSWORD
+= AKTUELLES PASSWORT
+The one you sign in with now
+= Mit dem du dich jetzt anmeldest
+Type a new password: without sudo it cannot be taken away.
+= Gib ein neues Passwort ein: ohne sudo kann es nicht entfernt werden.

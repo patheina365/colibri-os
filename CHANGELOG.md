@@ -14,6 +14,17 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.5.1 — 20.12.2026
+
+- **Admin ohne Passwort war ausgesperrt:** Wer bei der Einrichtung „Kein Passwort“ wählte, wurde von
+  einigen Teilen trotzdem nach einem sudo-Passwort gefragt, das es nicht gibt (SSH-Code anzeigen,
+  Zurücksetzen, Dienste, Laufwerke …). Jetzt fragt jede sudo-Prüfung im Kern dieselbe Regel
+  (`process_sudo_now`): Passwort eben eingegeben – oder keins da, das man eingeben könnte.
+- **Eigenes Passwort ohne Admin ändern:** Ein Benutzer ohne Admin-Recht ändert sein Passwort jetzt mit
+  seinem alten Passwort, statt nach dem eines Admins gefragt zu werden.
+- **SSH-Kopplung:** Die Code-Abfrage sagt jetzt, dass man den Namen der Person nehmen muss, die gerade am PC
+  angemeldet ist (ohne diesen Namen zu verraten).
+
 ## 0.9.5.0 — 20.12.2026
 
 - **Runtimes immer dabei:** Linux Base, Sound, GTK, Python, Firefox, Java 21 und Java 25 liegen jetzt auf dem
