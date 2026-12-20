@@ -291,8 +291,11 @@ def build_apps(sdk):
             shutil.copy(os.path.join(folder, "needs.txt"), os.path.join(dst, "NEEDS.TXT"))
         if os.path.exists(os.path.join(folder, "service.txt")):    # it is a service (kernel/services.c)
             shutil.copy(os.path.join(folder, "service.txt"), os.path.join(dst, "SERVICE.TXT"))
-        if os.path.exists(os.path.join(folder, "icon.png")):
-            convert_icon(os.path.join(folder, "icon.png"), os.path.join(dst, "ICON.RGBA"))
+        icon = os.path.join(folder, "icon.png")
+        if not os.path.exists(icon) and os.path.exists(os.path.join(folder, "icon-from.txt")):   # someone else's icon
+            icon = os.path.join(HERE, open(os.path.join(folder, "icon-from.txt")).read().strip())  # (not in Git: from its download)
+        if os.path.exists(icon):
+            convert_icon(icon, os.path.join(dst, "ICON.RGBA"))
         if os.path.exists(os.path.join(folder, "hidden")):    # shell parts: not listed in the dock
             open(os.path.join(dst, "HIDDEN"), "w").close()
         copy_translations(folder, dst)

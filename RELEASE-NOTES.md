@@ -281,3 +281,9 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Saving lets readers in** every 50 ms during a long round.
 - **Screen helpers** stay up 40 ms after a picture (2 ms was too short).
 - **Log:** "Lock: held ..." names the system call and the program.
+
+## 0.9.6.2
+
+- **Firefox with its real icon** (an app can name where its icon comes from: `icon-from.txt`).
+- **Setup without the keyboard and mouse check:** that page is gone; checking new keyboards and mice is off by
+  default (`sudo devices on` switches it on).

@@ -1,0 +1,1 @@
+extern.nosync/linux-dl/firefox/colibri/firefox/browser/chrome/icons/default/default128.png

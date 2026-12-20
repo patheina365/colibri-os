@@ -207,11 +207,11 @@ static int rep_key;
 static u64 rep_next;
 
 /* --- Remembered devices --------------------------------------------------------
-   system.device_check: 0 = off (every keyboard and mouse works at once),
+   system.device_check: 0 = off, the default (every keyboard and mouse works at once),
    1 = usual (what is there at start works; one plugged in later must show the code),
    2 = strict (only remembered ones work -- a new one must show the code, even at start).
    system.devices: the remembered ones, one per line: "vvvv:pppp Name".
-   The setup checks your keyboard (type a code) and mouse (click a dot) and remembers them. */
+   Switched on in Settings (Devices); the setup no longer asks. */
 static int last_key_dev = -1, last_click_dev = -1;   /* which USB device typed / clicked last (-1 = none: built-in) */
 
 static void dev_id(UsbDev *d, char *out) { format(out, 12, "%04x:%04x", d->vid, d->pid); }
@@ -253,7 +253,7 @@ int usb_devices_syscall(int what, char *out, int max, int allowed) {
     out[0] = 0;
     if (what == 0) {
         char list[1024];
-        n = format(out, max, "%d\n", (int)prefs_get_int("system.device_check", 1));
+        n = format(out, max, "%d\n", (int)prefs_get_int("system.device_check", 0));
         if (prefs_get("system.devices", &t, list, sizeof(list) - 1) > 0) { list[sizeof(list) - 1] = 0; n += format(out + n, max - n, "%s", list); }
         return n;
     }
@@ -299,7 +299,7 @@ void usb_trust_answer(int yes) {
         devs[trust_dev].trusted = 1;
         klog("USB: %s trusted", devs[trust_dev].name);
         toast(tr("New USB device allowed"));
-        if (prefs_get_int("system.device_check", 1) == 2) dev_remember(&devs[trust_dev]);
+        if (prefs_get_int("system.device_check", 0) == 2) dev_remember(&devs[trust_dev]);
     }
     else { devs[trust_dev].blocked = 1; klog("USB: %s blocked", devs[trust_dev].name); toast(tr("New USB device blocked")); }
     trust_dev = -1;
@@ -901,7 +901,7 @@ static void hid_start(UsbDev *d) {
         }
     }
     {
-        int mode = (int)prefs_get_int("system.device_check", 1);
+        int mode = (int)prefs_get_int("system.device_check", 0);
         if (mode == 0) d->trusted = 1;                                   /* check off */
         else if (mode == 2) d->trusted = dev_known(d);                   /* strict: only remembered ones */
         else {

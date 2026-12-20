@@ -134,36 +134,6 @@ Minute
 = %s, %d. %s %d
 
 # Keyboard and mouse
-Type This Code
-= Tippe diesen Code
-So only your own keyboard can type on this PC.
-= Damit nur deine eigene Tastatur auf diesem PC tippen kann.
-Your keyboard
-= Deine Tastatur
-Not the code -- try again.
-= Nicht der Code – versuch es noch mal.
-Skip
-= Überspringen
-Type the 4 numbers first -- or Skip.
-= Tippe erst die 4 Ziffern – oder überspringe.
-Click the Dot
-= Klicke auf den Punkt
-So only your own mouse can click on this PC.
-= Damit nur deine eigene Maus auf diesem PC klicken kann.
-Your mouse
-= Deine Maus
-not checked
-= nicht geprüft
-Keyboard and Mouse
-= Tastatur und Maus
-Check new keyboards and mice
-= Neue Tastaturen und Mäuse prüfen
-needs your keyboard
-= braucht deine Tastatur
-On: a new keyboard or mouse must show the check first.
-= An: Eine neue Tastatur oder Maus muss sich erst ausweisen.
-Off: every keyboard and mouse works at once.
-= Aus: Jede Tastatur und Maus geht sofort.
 
 # Done
 All set, %s!

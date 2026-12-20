@@ -14,6 +14,13 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.6.2 — 20.12.2026
+
+- **Firefox mit seinem echten Symbol** im Dock und in der App-Liste (statt eines „F“). Eine App kann jetzt
+  in `icon-from.txt` sagen, woher ihr Symbol kommt (Firefox: aus seinem Download, nicht in Git).
+- **Einrichtung ohne Tastatur- und Maus-Prüfung:** Die Seite mit Code-Tippen und Punkt-Klicken ist weg;
+  die Prüfung neuer Tastaturen und Mäuse ist ab Werk aus (einschalten: `sudo devices on`).
+
 ## 0.9.6.1 — 20.12.2026
 
 - **Kein Hängen mehr nach dem Start (Grundursache):** Liest ein Programm eine Datei, die noch auf dem Stick

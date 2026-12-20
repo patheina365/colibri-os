@@ -20,7 +20,7 @@
 #include <time.h>
 #include <strings.h>
 
-enum { S_LANGUAGE, S_WELCOME, S_DISK, S_ACCOUNT, S_LOOK, S_WALLPAPER, S_NET, S_PLACE, S_DEVICES, S_DONE, S_COUNT };
+enum { S_LANGUAGE, S_WELCOME, S_DISK, S_ACCOUNT, S_LOOK, S_WALLPAPER, S_NET, S_PLACE, S_DONE, S_COUNT };
 
 #define CARD_W 680
 #define CARD_H 500
@@ -415,7 +415,7 @@ static void draw_place(void) {
         c_time_zone_set(city);
         c_pref_set_int("system.clock_fix", C_PREF_INT, utc - raw_now());
         c_pref_set_int("system.clock_utc", C_PREF_BOOL, 1);
-        next_step(S_DEVICES);
+        next_step(S_DONE);
         return;
     }
     if (back_button()) next_step(S_NET);
@@ -658,114 +658,6 @@ static void draw_net(void) {
     if (c_button(&win, &ui, card_x + PAD, by, 100, 36, "Back", 0) || ui.key == K_ESC) { ui.key = 0; next_step(S_WALLPAPER); }
 }
 
-/* Your keyboard and mouse: Colibri remembers them. A fake "keyboard" (a USB
-   stick that pretends to be one) could type commands by itself in a split
-   second -- a new keyboard or mouse must show this check first.
-   Little to read: a moving picture shows what to do, the one line says why. */
-static int dev_phase;                   /* 0 keyboard code, 1 mouse dot, 2 done */
-static char dev_code[8], dev_typed[16], dev_kbd[48], dev_mouse[48];
-static int dev_check_on = 1, kbd_ok, mouse_ok;
-
-/* a little keyboard whose keys light up one after the other: the code */
-static void draw_keyboard_picture(int cx, int y) {
-    int kw = 26, gap = 5, cols = 10, w = cols * (kw + gap) - gap, x0 = cx - w / 2;
-    int lit = dev_code[(c_millis() / 650) % 4] - '0';            /* the digit "typed" right now */
-    c_round_rect(&win, x0 - 10, y - 10, w + 20, 3 * (kw + gap) + 14, 12, c_theme.surface2);
-    for (int r = 0; r < 3; r++)
-        for (int c = 0; c < cols - (r == 2 ? 2 : 0); c++) {
-            int kx = x0 + c * (kw + gap) + (r == 2 ? kw : 0), ky = y + r * (kw + gap), on = r == 0 && (c + 1) % 10 == lit;
-            c_round_rect(&win, kx, ky, kw, kw, 6, on ? c_theme.accent : (c_theme.dark ? C_RGB(70, 74, 86) : C_RGB(255, 255, 255)));
-            if (r == 0) {
-                char d[2] = {(char)('0' + (c + 1) % 10), 0};
-                c_text(&win, kx + (kw - c_text_width(d, C_FONT_NORMAL)) / 2, ky + 4, d, C_FONT_NORMAL, on ? c_theme.accent_text : c_theme.text_dim);
-            }
-        }
-}
-
-static void draw_devices(void) {
-    int x = card_x + PAD, w = CARD_W - 2 * PAD, y = card_y + 36;
-    char t[96];
-    if (!dev_code[0]) {                                 /* a new code each time */
-        uint64_t r = c_millis() * 2654435761u;
-        for (int i = 0; i < 4; i++) { dev_code[i] = (char)('0' + r % 10); r /= 10; if (i == 0 && dev_code[0] == '0') dev_code[0] = '7'; }
-        dev_code[4] = 0;
-    }
-    if (dev_phase == 0) {
-        int tw, sx, n;
-        center_text(y, "Type This Code", C_FONT_LARGE, c_theme.text);
-        center_text(y + 40, "So only your own keyboard can type on this PC.", C_FONT_NORMAL, c_theme.text_dim);
-        if (ui.key >= '0' && ui.key <= '9' && strlen(dev_typed) < 4) { size_t l = strlen(dev_typed); dev_typed[l] = (char)ui.key; dev_typed[l + 1] = 0; msg[0] = 0; ui.key = 0; }
-        else if (ui.key == K_BACKSPACE && dev_typed[0]) { dev_typed[strlen(dev_typed) - 1] = 0; ui.key = 0; }
-        n = (int)strlen(dev_typed);
-        if (n == 4) {                                   /* all four there: check at once, no Enter needed */
-            if (!strcmp(dev_typed, dev_code)) {
-                if (c_devices(1, dev_kbd, sizeof(dev_kbd)) < 0) snprintf(dev_kbd, sizeof(dev_kbd), "%s", c_tr("Your keyboard"));
-                kbd_ok = 1; dev_phase = 1; again = 1; msg[0] = 0;
-                return;
-            }
-            snprintf(msg, sizeof(msg), "%s", c_tr("Not the code -- try again."));
-            dev_typed[0] = 0; n = 0;
-        }
-        draw_keyboard_picture(card_x + CARD_W / 2, y + 86);
-        {                                               /* the code, big and spaced */
-            char big[16];
-            snprintf(big, sizeof(big), "%c  %c  %c  %c", dev_code[0], dev_code[1], dev_code[2], dev_code[3]);
-            center_text(y + 196, big, C_FONT_TITLE, c_theme.accent);
-        }
-        tw = 4 * 50 - 10;
-        sx = card_x + (CARD_W - tw) / 2;
-        for (int i = 0; i < 4; i++) {                   /* what you typed, one box per digit */
-            char d[2] = {i < n ? dev_typed[i] : 0, 0};
-            int bx = sx + i * 50, by = y + 262;
-            c_round_rect(&win, bx, by, 40, 46, 9, c_theme.surface2);
-            if (i == n) c_round_outline(&win, bx, by, 40, 46, 9, c_theme.accent);
-            if (d[0]) c_text(&win, bx + (40 - c_text_width(d, C_FONT_LARGE)) / 2, by + 10, d, C_FONT_LARGE, c_theme.text);
-        }
-        if (msg[0]) center_text(y + 318, msg, C_FONT_BOLD, C_COLOR_BAD);
-        if (side_button("Skip", 140)) { snprintf(dev_kbd, sizeof(dev_kbd), "%s", c_tr("not checked")); kbd_ok = 0; dev_phase = 1; dev_typed[0] = 0; msg[0] = 0; again = 1; return; }
-        if (c_button(&win, &ui, card_x + CARD_W - PAD - 140, BTN_Y, 140, 36, "Continue", 1))
-            snprintf(msg, sizeof(msg), "%s", c_tr("Type the 4 numbers first -- or Skip."));
-        if (back_button()) { dev_typed[0] = 0; dev_code[0] = 0; msg[0] = 0; next_step(S_PLACE); }
-    } else if (dev_phase == 1) {
-        int cx = card_x + CARD_W / 2, cy = y + 190, pulse = (int)(c_millis() / 60 % 20), hover = c_ui_hover(&ui, cx - 40, cy - 40, 80, 80);
-        center_text(y, "Click the Dot", C_FONT_LARGE, c_theme.text);
-        center_text(y + 40, "So only your own mouse can click on this PC.", C_FONT_NORMAL, c_theme.text_dim);
-        c_circle(&win, cx, cy, 26 + (pulse < 10 ? pulse : 20 - pulse) * 2, C_RGBA(0, 0, 0, 0) | (c_theme.accent & 0xFFFFFF) | 0x38000000u);   /* breathing ring */
-        c_circle(&win, cx, cy, hover ? 22 : 18, c_theme.accent);
-        if (hover && ui.clicked) {
-            if (c_devices(2, dev_mouse, sizeof(dev_mouse)) < 0) snprintf(dev_mouse, sizeof(dev_mouse), "%s", c_tr("Your mouse"));
-            mouse_ok = 1; dev_phase = 2; again = 1;
-            return;
-        }
-        if (side_button("Skip", 140)) { snprintf(dev_mouse, sizeof(dev_mouse), "%s", c_tr("not checked")); mouse_ok = 0; dev_phase = 2; again = 1; return; }
-        if (c_button(&win, &ui, card_x + CARD_W - PAD - 140, BTN_Y, 140, 36, "Continue", 1) || ui.key == K_ENTER) {
-            ui.key = 0; snprintf(dev_mouse, sizeof(dev_mouse), "%s", c_tr("not checked")); mouse_ok = 0; dev_phase = 2; again = 1; return;
-        }
-        if (back_button()) { dev_phase = 0; dev_typed[0] = 0; dev_code[0] = 0; again = 1; }
-    } else {
-        int gy;
-        center_text(y, "Keyboard and Mouse", C_FONT_LARGE, c_theme.text);
-        y += 64;
-        if (!kbd_ok) dev_check_on = 0;                  /* without your keyboard checked, "only checked ones" would lock you out */
-        gy = c_group(&win, x, y, w, 0, 3);
-        c_group_row(&win, x, gy, w, 0, "Keyboard", dev_kbd);
-        c_group_row(&win, x, gy + C_ROW_H, w, 1, "Mouse", dev_mouse);
-        c_group_row(&win, x, gy + 2 * C_ROW_H, w, 2, "Check new keyboards and mice", 0);
-        if (kbd_ok) c_switch(&win, &ui, x + w - 16 - 52, gy + 2 * C_ROW_H + (C_ROW_H - 30) / 2, &dev_check_on);
-        else c_text(&win, x + w - 16 - c_text_width(c_tr("needs your keyboard"), C_FONT_NORMAL), gy + 2 * C_ROW_H + 13, c_tr("needs your keyboard"), C_FONT_NORMAL, c_theme.text_dim);
-        snprintf(t, sizeof(t), "%s", c_tr(dev_check_on ? "On: a new keyboard or mouse must show the check first."
-                                                       : "Off: every keyboard and mouse works at once."));
-        center_text(gy + 3 * C_ROW_H + 18, t, C_FONT_NORMAL, c_theme.text_dim);
-        if (main_button("Continue")) {
-            char t2[8];
-            c_devices(dev_check_on ? 5 : 3, t2, sizeof(t2));        /* on: only remembered ones work */
-            next_step(S_DONE);
-            return;
-        }
-        if (back_button()) { dev_phase = 1; again = 1; }
-    }
-}
-
 static void draw_done(void) {
     char t[96];
     int y = card_y + 90, cx = card_x + CARD_W / 2;
@@ -782,7 +674,7 @@ static void draw_done(void) {
         ui.key = 0;
         step = S_COUNT;                                 /* the little show (main runs it, then ends) */
     }
-    if (back_button()) { dev_phase = 2; next_step(S_DEVICES); }
+    if (back_button()) next_step(S_PLACE);
 }
 
 /* The little show after setting up: the card shrinks away, the hummingbird
@@ -1109,7 +1001,6 @@ static void draw(void) {
     case S_LOOK: draw_look(); break;
     case S_WALLPAPER: draw_wallpaper(); break;
     case S_NET: draw_net(); break;
-    case S_DEVICES: draw_devices(); break;
     case S_DONE: draw_done(); break;
     }
     dots_x = card_x + (CARD_W - (S_COUNT * 16 - 8)) / 2;           /* where we are */
@@ -1131,7 +1022,7 @@ int main(void) {
     draw();
     c_present(&win);
     for (;;) {
-        if (c_event(&e, step == S_ACCOUNT ? 530 : step == S_PLACE ? 1000 : step == S_NET ? 1000 : step == S_DEVICES ? (dev_phase < 2 ? 60 : -1) :
+        if (c_event(&e, step == S_ACCOUNT ? 530 : step == S_PLACE ? 1000 : step == S_NET ? 1000 :
                     step == S_DISK ? (dk_phase == DK_COUNT ? 200 : dk_phase == DK_WORK || dk_redraw ? 1 : -1) : -1)) {
             if (e.type == EV_KEY && e.key == K_TAB && step == S_ACCOUNT) {         /* next field */
                 ui.focus = ui.focus >= (has_password ? 2 : 3) ? 1 : ui.focus + 1;
