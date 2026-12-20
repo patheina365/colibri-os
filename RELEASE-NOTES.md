@@ -220,3 +220,9 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Linux Base 2.5:** with the OpenGL/EGL (libglvnd) and Vulkan loaders, which hand a program to its graphics
   card's driver, plus `vulkaninfo` and `vkcube`.
 - `/proc/self/comm` for Linux programs.
+
+## 0.9.3.9
+
+- **Terminal: no grey ghost when deleting.** Its see-through background was blended over the old picture instead
+  of replacing it, so deleted letters and the old cursor shone through for a moment. New in the SDK: `c_clear`
+  starts a window's picture over, also with a see-through colour.

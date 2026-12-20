@@ -14,6 +14,12 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.3.9 — 20.12.2026
+
+- **Terminal: kein grauer Geist mehr beim Löschen.** Der halb durchsichtige Hintergrund wurde über das alte
+  Bild gemischt, statt es zu ersetzen; gelöschte Buchstaben und der alte Cursor schienen noch kurz durch.
+  Neu im SDK: `c_clear` fängt das Bild eines Fensters ganz neu an, auch mit durchsichtiger Farbe.
+
 ## 0.9.3.8 — 20.12.2026
 
 - **Nvidia-Vulkan, zweiter Schritt:** Nvidias Linux-Teile fragen zuerst, ob der Treiber läuft

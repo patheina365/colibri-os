@@ -663,6 +663,14 @@ static void p_round_outline(CWindow *win, int x, int y, int w, int h, int r, CCo
         }
 }
 
+/* Start the window's picture over in one colour: replaces every pixel, also with a see-through colour (a glass
+   window's background). c_fill blends a see-through colour over what is there -- the old picture would shine
+   through and fade only slowly. */
+void c_clear(CWindow *win, CColor c) {
+    uint32_t *row = win->pixels, *end = win->pixels + (long)win->pw * win->ph;
+    while (row < end) *row++ = c;
+}
+
 void c_fill(CWindow *win, int x, int y, int w, int h, CColor c) {
     int S = win->scale;
     p_fill(win, x * S, y * S, w * S, h * S, c);

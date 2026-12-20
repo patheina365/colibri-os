@@ -166,6 +166,7 @@ void c_ui_end(CUi *ui);
 int c_ui_hover(CUi *ui, int x, int y, int w, int h);        /* mouse over the rectangle? */
 
 /* style: 0 = normal, 1 = accent colour. Returns 1 = clicked */
+void c_clear(CWindow *win, CColor c);                 /* the whole picture anew in c (see-through too: replaces) */
 int c_button(CWindow *win, CUi *ui, int x, int y, int w, int h, const char *text, int style);
 int c_button_width(const char *label, int min);       /* wide enough for its translated label, at least min */
 int c_name_order(int a_folder, const char *a, int b_folder, const char *b);   /* folders first, then by name (qsort) */

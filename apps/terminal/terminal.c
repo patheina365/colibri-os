@@ -1175,7 +1175,7 @@ static void draw(void) {
     el = c_utf8_count(input, -1);
     input_rows = (pl + el) / cols + 1;
 
-    c_fill(&win, 0, 0, win.w, win.h, bg);
+    c_clear(&win, bg);                                  /* (see-through: replace, or old letters shine through and fade) */
     if (screen) { c_term_draw(screen, &win, MARGIN, MARGIN, COL_TEXT, bg, 1); return; }
 
     /* bottom to top: first the input, then the output */
