@@ -31,6 +31,8 @@ Cpu cpus[MAX_CPUS];
 volatile int smp_lock_on;              /* 1 once the other cores run */
 static volatile int bkl;
 static volatile int smp_frozen;        /* the crash screen: everyone else stands still */
+static volatile int standstill_cpu = -1; /* the emergency console owns the PC: its core (smp_standstill_begin) */
+static int bkl_fake[MAX_CPUS];         /* that core "has" the kernel lock while a frozen core holds it */
 
 void smp_cpu_setup(Cpu *c) {
     c->self = c;
@@ -60,6 +62,11 @@ __attribute__((noinline)) void bkl_take(void) {
     Cpu *c = this_cpu();
     u64 t0, t1;
     if (c->holds) return;
+    if (standstill_cpu == (int)c->id && __atomic_load_n(&bkl, __ATOMIC_RELAXED)) {   /* the others stand still: */
+        c->holds = 1;                                   /* the one who holds it will not use it meanwhile */
+        bkl_fake[c->id] = 1;
+        return;
+    }
     t0 = rdtsc();
     while (__atomic_exchange_n(&bkl, 1, __ATOMIC_ACQUIRE))
         while (__atomic_load_n(&bkl, __ATOMIC_RELAXED)) { smp_poll(c); __asm__ volatile("pause"); }
@@ -74,6 +81,7 @@ void bkl_drop(void) {
     Cpu *c = this_cpu();
     u64 held;
     if (!c->holds) return;
+    if (bkl_fake[c->id]) { bkl_fake[c->id] = 0; c->holds = 0; return; }   /* (not ours: it stays with its holder) */
     held = rdtsc() - bkl_since[c->id];
     if (held > bkl_held_max) {                                /* (which call, which program: guard.c's report) */
         bkl_held_max = held; bkl_held_where = bkl_from[c->id]; bkl_held_call = bkl_call[c->id] - 1;
@@ -138,7 +146,10 @@ int irq_enabled(void) {
     __asm__ volatile("pushfq; pop %0" : "=r"(f));
     return (f & 0x200) != 0;                         /* interrupts on = this core does not hold the kernel lock */
 }
-int devlock_try(DevLock *l) { return !__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE); }
+int devlock_try(DevLock *l) {
+    if (standstill_cpu >= 0 && standstill_cpu == (int)this_cpu()->id) return 1;   /* the console owns every device */
+    return !__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE);
+}
 void devlock_give(DevLock *l) { __atomic_store_n(&l->held, 0, __ATOMIC_RELEASE); }
 int devlock_take(DevLock *l) {
     u64 until = time_ms() + 30000;
@@ -316,6 +327,26 @@ void smp_stop_others(void) {
 }
 
 void smp_resume_others(void) { smp_frozen = 0; }
+
+/* --- The emergency console owns the PC ------------------------------------------
+   Like the crash screen, the console needs nothing that someone else may hold: the other cores stand still
+   while it is open, and on its core the kernel lock and every device lock count as its own. Before that it
+   waits (at most 3 s) until no stick or USB work is under way, so nothing is frozen halfway through a write;
+   a holder that never finishes (a hung driver) is passed by -- the console is for exactly that.
+   (With interrupts off; the caller may hold the kernel lock: it is given away while waiting.) */
+void smp_standstill_begin(int (*busy)(void)) {
+    u64 until = time_ms() + 3000;
+    while (busy && busy() && time_ms() < until) { sti(); __asm__ volatile("hlt"); cli(); }
+    if (smp_lock_on) smp_stop_others();
+    standstill_cpu = (int)this_cpu()->id;
+}
+void smp_standstill_end(void) {
+    Cpu *c = this_cpu();
+    standstill_cpu = -1;
+    if (bkl_fake[c->id]) { bkl_fake[c->id] = 0; c->holds = 0; }
+    if (smp_lock_on) smp_resume_others();
+    bkl_take();                                         /* (the caller held it: it has it again, for real) */
+}
 
 void smp_wake(int cpu) {
     if (smp_lock_on && cpu > 0 && cpu < smp_online && &cpus[cpu] != this_cpu()) smp_send(cpu, SMP_IPI_WAKE);

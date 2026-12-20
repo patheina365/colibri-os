@@ -14,6 +14,13 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.6.3 — 20.12.2026
+
+- **Die Notfall-Konsole ist unabhängig:** Wie der Absturz-Bildschirm gehört ihr der PC, solange sie offen ist:
+  die anderen Kerne halten an, und auf ihrem Kern zählen die Kern-Sperre und jede Geräte-Sperre als ihre eigene.
+  Nichts, was ein hängender Teil festhält, kann sie bremsen. Vorher wartet sie höchstens 3 Sekunden, bis gerade
+  nichts auf den Stick geschrieben wird; mit Esc läuft alles dort weiter, wo es stand.
+
 ## 0.9.6.2 — 20.12.2026
 
 - **Firefox mit seinem echten Symbol** im Dock und in der App-Liste (statt eines „F“). Eine App kann jetzt

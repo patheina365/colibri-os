@@ -936,6 +936,7 @@ static int flush_changed(void) {
 
 /* write everything that changed; 0 = all saved */
 static DevLock fat_lock;                /* someone works on the stick's files right now: the others wait */
+int fat_busy(void) { return fat_lock.held; }   /* (the emergency console waits until it is not) */
 static int fat_take(void) { return devlock_try(&fat_lock); }
 static int fat_take_wait(void) { return devlock_take(&fat_lock); }   /* (may wait for the saving worker) */
 static void fat_give(void) { devlock_give(&fat_lock); }

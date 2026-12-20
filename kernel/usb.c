@@ -169,6 +169,7 @@ static u64 trust_until;                               /* devices showing up befo
    the moments it reads the chip's messages (poll_wait), since those can be
    keys and mouse moves for the rest of Colibri. */
 static DevLock usb_lock;
+int usb_busy(void) { return usb_lock.held; }   /* (the emergency console waits until it is not) */
 static int usb_free;                                  /* the holder runs without the kernel lock */
 static int usb_try(void) { return devlock_try(&usb_lock); }
 static int usb_take_wait(void) { return devlock_take(&usb_lock); }

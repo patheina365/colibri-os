@@ -734,6 +734,10 @@ void smp_lock_stats(u64 *held_us, u64 *wait_us, void **where);   /* smp.c: longe
 /* smp.c: one user at a time for a slow device, without keeping the kernel lock while it
    waits for the hardware (usb.c, ahci.c, nvme.c, fat.c's saving) */
 typedef struct { volatile int held; } DevLock;
+void smp_standstill_begin(int (*busy)(void));       /* the emergency console owns the PC (smp.c) */
+void smp_standstill_end(void);
+int fat_busy(void);
+int usb_busy(void);
 int devlock_try(DevLock *l);                    /* 1 = got it */
 int devlock_take(DevLock *l);                   /* waits (max 30 s, never on the crash screen); 0 = not got.
                                                    With the kernel lock it gives that away while it waits: pointers

@@ -287,3 +287,9 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Firefox with its real icon** (an app can name where its icon comes from: `icon-from.txt`).
 - **Setup without the keyboard and mouse check:** that page is gone; checking new keyboards and mice is off by
   default (`sudo devices on` switches it on).
+
+## 0.9.6.3
+
+- **The emergency console is independent:** like the crash screen it owns the PC while open (the other cores stand
+  still, the kernel lock and every device lock count as its own), after waiting at most 3 s for stick work to end.
+  Esc lets everything go on where it stood.
