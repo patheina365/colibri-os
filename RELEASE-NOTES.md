@@ -176,3 +176,8 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   firmware's plain picture, so the console shows even when the card's picture stays black. Built generally:
   every driver that takes the screen says how to give it back. After a crash the driver is not asked (it may be
   the cause). Not yet tested on real hardware.
+
+## 0.9.3.3
+
+- **Nvidia: the picture through the card is visible** (since 0.9.3.1), but red and blue were swapped: Colibri gave
+  the card's picture memory the wrong colour order. Fixed.

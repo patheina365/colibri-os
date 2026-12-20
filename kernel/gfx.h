@@ -15,7 +15,7 @@ extern int screen_w, screen_h;  /* in points; on Retina screens 1 point = 2 x 2 
 extern int gfx_scale;           /* 1 or 2 (Retina). Window buffers have w*scale x h*scale pixels */
 
 void gfx_init(int width, int height, int pitch, u64 fb, int bgr);
-void gfx_screen_move(u64 fb, int pitch, int bgr);        /* same size, new place (pitch in pixels) */
+void gfx_screen_move(u64 fb, int pitch, int bgr);        /* same size, new place (pitch in pixels); bgr 1: 0x00RRGGBB as it is (memory B,G,R,X), 0: red and blue swapped */
 void gfx_screen_lend(u64 fb, int pitch, int bgr, void (*give_back)(void));   /* a driver shows it, and how it gives it back */
 void gfx_screen_returned(void);                          /* (the driver) it is given back */
 int gfx_screen_home(int wait_ms);                        /* back to the firmware's picture (emergency console); 1 = given back */

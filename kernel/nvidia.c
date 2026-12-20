@@ -276,7 +276,7 @@ static void nv_do(int job) {
         nvc_close_screen(1);                                /* nobody writes the old picture while the engine changes over */
         if (nv_call(nv_call_show) == 0 && nv_show_addr) {
             f = irq_save();
-            gfx_screen_lend(nv_show_addr, (int)(nv_show_pitch / 4), 0, nv_screen_give_back);
+            gfx_screen_lend(nv_show_addr, (int)(nv_show_pitch / 4), 1, nv_screen_give_back);   /* 1: X8R8G8B8 is our own order (0 swapped red and blue) */
             irq_restore(f);
             toast(tr("The picture now comes from the graphics card's own driver."));
         }

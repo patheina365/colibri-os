@@ -14,6 +14,12 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.3.3 — 20.12.2026
+
+- **Nvidia: das Bild über die Karte ist sichtbar** (seit 0.9.3.1), aber Rot und Blau waren vertauscht: Colibri
+  hat dem Bildspeicher der Karte die falsche Farbreihenfolge zugeordnet. Jetzt richtig. (Auf deinem Foto: die
+  roten Fenster-Knöpfe waren blau, die orangen Paket-Symbole hellblau.)
+
 ## 0.9.3.2 — 20.12.2026
 
 - **Die Notfall-Konsole braucht keinen Grafiktreiber mehr:** Zeigt ein Treiber das Bild (z. B. Nvidia nach
