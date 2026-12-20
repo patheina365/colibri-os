@@ -1233,7 +1233,7 @@ static int confined_may(u64 nr, u64 flags) {
     case SYS_READ: case SYS_WRITE: case SYS_CLOSE: case SYS_FSTAT: case SYS_LSEEK: case SYS_GETDENTS64:
     case SYS_FCNTL: case SYS_DUP: case SYS_DUP2: case SYS_GETCWD: case SYS_MMAP: case SYS_MUNMAP: case SYS_BRK: case SYS_NANOSLEEP:
     case SYS_GETPID: case SYS_EXIT: case SYS_EXIT_GROUP: case SYS_UNAME: case SYS_GETTIMEOFDAY: case SYS_CLOCK_GETTIME:
-    case SYS_SETTING_GET: case SYS_SYSINFO: case SYS_RANDOM: case SYS_READLINK: return 1;
+    case SYS_SETTING_GET: case SYS_SYSINFO: case SYS_MEMINFO: case SYS_RANDOM: case SYS_READLINK: return 1;
     /* asking the system's commands (the file reader, /system/bin/open): it may start one confined like itself
        (see SYS_SPAWN_EX), talk to it through pipes and shared memory, wait for it and end it */
     case SYS_SPAWN_EX: case SYS_PIPE: case SYS_PIPE2: case SYS_WAIT4: case SYS_KILL: case SYS_SIGACTION: case SYS_FTRUNCATE: return 1;
@@ -1953,6 +1953,30 @@ static i64 sys_sysinfo(u64 a) {
     return 0;
 }
 
+/* meminfo(CMemInfo*): where the working memory goes */
+static i64 sys_meminfo(u64 a) {
+    CMemInfo *m = (CMemInfo *)a;
+    u64 used;
+    if (!user_ok(a, sizeof(CMemInfo))) return -C_EFAULT;
+    memset(m, 0, sizeof(*m));
+    m->total = memory_total();
+    m->free = memory_free();
+    m->files = files_memory();
+    {                                                   /* files read at the start lie where the firmware put them,
+                                                           outside the memory Colibri hands out: count them in */
+        u64 fa = fa_used();
+        if (m->files > fa) m->total += m->files - fa;
+    }
+    for (int i = 0; i < MAX_PROCS; i++)
+        if (procs[i].state != PS_FREE && !procs[i].kernel) m->programs += (procs[i].pages + vm_pages(procs[i].vm)) * PAGE_SIZE;
+    m->shared = memory_shared();
+    m->zipped = zip_pages() * PAGE_SIZE;
+    m->zipped_size = zip_bytes();
+    used = m->total - m->free;
+    m->system = used > m->programs + m->files + m->zipped_size ? used - m->programs - m->files - m->zipped_size : 0;
+    return 0;
+}
+
 /* update(what, CUpdate*): looking is for everyone, updating needs sudo (or the setup on its first run) */
 static i64 sys_update(u64 a, u64 b) {
     static CUpdate u;
@@ -2187,6 +2211,7 @@ static Frame *system_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
     case SYS_SETTING_GET: ret = setting_get(a); break;
     case SYS_SETTING_SET: setting_set(a, b); ret = 0; break;
     case SYS_SYSINFO: ret = sys_sysinfo(a); break;
+    case SYS_MEMINFO: ret = sys_meminfo(a); break;
     case SYS_PROCESSES:
         if (b > 64 || !user_ok(a, b * sizeof(CProcess))) { ret = -C_EFAULT; break; }
         ret = process_list((CProcess *)a, b);

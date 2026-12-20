@@ -1,8 +1,12 @@
 /* Birdwatcher -- what the PC is doing right now (like the Activity Monitor on the Mac).
      Programs     every running program: processor, memory, App or System; end it
-     Performance  processor and memory, the last two minutes as a graph
+     Performance  processor (each core) and memory (what it is used for), the last two minutes as graphs
+     Network      what comes and goes a second, the connection
+     Drives       the drives and how saving to the stick goes
+     Drivers      the drivers' helpers, the graphics card, the services
      Sensors      temperatures, fans, battery (from the device manager)
      History      which programs started and ended while Birdwatcher was open
+   Every number comes from a system call the Terminal has too (cores, free, ip, disks, gpu, services).
    Ending a part of Colibri (taskbar, desktop, commands in /system) needs the
    password: the kernel refuses it otherwise. Every app may be ended after a question. */
 #include <stdio.h>
@@ -11,8 +15,8 @@
 #include <time.h>
 #include <colibri.h>
 
-#define W 860
-#define H 580
+#define W 900
+#define H 640
 #define HIST 120                    /* samples kept for the graphs (one per second) */
 #define ROW 32
 #define CX (C_SIDEBAR_W + 24)
@@ -23,11 +27,14 @@
 static CWindow win;
 static CUi ui;
 
-enum { P_PROGRAMS, P_PERFORMANCE, P_SENSORS, P_HISTORY, PAGES };
+enum { P_PROGRAMS, P_PERFORMANCE, P_NETWORK, P_DRIVES, P_DRIVERS, P_SENSORS, P_HISTORY, PAGES };
 static const CSidebarItem pages[PAGES] = {
     {"Programs", C_SYM_APPS, C_RGB(255, 149, 0)},
     {"Performance", C_SYM_COMPUTER, C_RGB(10, 132, 255)},
-    {"Sensors", C_SYM_SYSTEM, C_RGB(255, 69, 58)},
+    {"Network", C_SYM_NETWORK, C_RGB(48, 176, 199)},
+    {"Drives", C_SYM_DOWNLOADS, C_RGB(162, 132, 94)},
+    {"Drivers", C_SYM_GEAR, C_RGB(88, 86, 214)},
+    {"Sensors", C_SYM_BATTERY, C_RGB(255, 69, 58)},
     {"History", C_SYM_DOCUMENTS, C_RGB(142, 146, 160)},
 };
 static int page;
@@ -53,6 +60,12 @@ static int ncores;
 static int resort = 3;              /* > 0: the program list is sorted again (counts down with every look; the first look has no processor numbers yet) */
 
 static int cpu_hist[HIST], mem_hist[HIST], temp_hist[HIST], nhist;   /* percent, percent, 1/10 degrees */
+static int rx_hist[HIST], tx_hist[HIST];                            /* KB a second */
+static CMemInfo mem;
+static CNetInfo net, net_before;
+static CWifiStatus wifi;
+static char drives_text[4096], save_text[200], gpu_text[1024];
+static int gpu_state, have_net_before;
 static CHwSensor sensors[16];
 static int nsensors;
 
@@ -96,6 +109,7 @@ static void measure(void) {
     memcpy(before, procs, sizeof(procs));
     nbefore = nprocs;
     c_sysinfo(&info);
+    c_meminfo(&mem);
     nprocs = c_processes(procs, 64);
     if (nprocs < 0) nprocs = 0;
     now = info.uptime_ms;
@@ -137,11 +151,29 @@ static void measure(void) {
 
     nsensors = c_sensors(sensors, 16);
     if (nsensors < 0) nsensors = 0;
+    net_before = net;
+    if (c_net_info(&net) < 0) memset(&net, 0, sizeof(net));
+    if (c_wifi_status(&wifi) < 0) memset(&wifi, 0, sizeof(wifi));
+    if (c_disks(3, 0, 0, save_text, sizeof(save_text)) < 0) save_text[0] = 0;
+    {
+        static int round;
+        if (round++ % 5 == 0) {                         /* the slower ones every 5 s */
+            if (c_disks(0, 0, 0, drives_text, sizeof(drives_text)) < 0) drives_text[0] = 0;
+            if (c_gpu(C_GPU_LIST, gpu_text, sizeof(gpu_text)) < 0) gpu_text[0] = 0;
+        }
+        gpu_state = c_gpu(C_GPU_STATE, 0, 1);
+    }
+    if (!first) {
+        unsigned long long secs = span ? span : 1000;
+        push(rx_hist, have_net_before && net.rx_bytes >= net_before.rx_bytes ? (int)((net.rx_bytes - net_before.rx_bytes) * 1000 / secs / 1024) : 0);
+        push(tx_hist, have_net_before && net.tx_bytes >= net_before.tx_bytes ? (int)((net.tx_bytes - net_before.tx_bytes) * 1000 / secs / 1024) : 0);
+    }
+    have_net_before = 1;
     if (!first) {
         int temp = 0;
         for (int i = 0; i < nsensors; i++) if (sensors[i].kind == C_SENSOR_TEMP) { temp = sensors[i].value; break; }
         push(cpu_hist, busy_tenths / 10);
-        push(mem_hist, info.mem_total ? (int)((info.mem_total - info.mem_free) * 100 / info.mem_total) : 0);
+        push(mem_hist, mem.total ? (int)((mem.total - mem.free) * 100 / mem.total) : info.mem_total ? (int)((info.mem_total - info.mem_free) * 100 / info.mem_total) : 0);
         push(temp_hist, temp);
         if (nhist < HIST) nhist++;
     }
@@ -315,47 +347,200 @@ static void programs_page(int top) {
 }
 
 /* --- Performance ------------------------------------------------------------------ */
+/* One row of a legend: a colour dot, a word, an amount */
+static void legend(int x, int y, CColor col, const char *label, unsigned long long bytes) {
+    char t[32];
+    c_circle(&win, x + 5, y + 9, 5, col);
+    c_text(&win, x + 16, y, c_tr(label), C_FONT_NORMAL, c_theme.text);
+    c_size_text(t, sizeof(t), bytes);
+    c_text(&win, x + 16 + c_text_width(c_tr(label), C_FONT_NORMAL) + 8, y, t, C_FONT_NORMAL, c_theme.text_dim);
+}
+
 static void performance_page(int top) {
-    int x = CX, w = win.w - CX - 24, gh = (win.h - top - 120 - (ncores > 1 ? 34 : 0)) / 2;
+    int x = CX, w = win.w - CX - 24, n = ncores > 64 ? 64 : ncores, per_row, rows_c, cell, gh;
     char t[96], a[32], b[32];
-    unsigned long long used = info.mem_total - info.mem_free;
-    if (gh < 80) gh = 80;
+    unsigned long long total = mem.total ? mem.total : info.mem_total, used = total - (mem.total ? mem.free : info.mem_free);
+
+    per_row = n > 8 ? (n + 1) / 2 : n;                  /* the cores: one or two rows of small cards */
+    rows_c = n > 1 ? (n + per_row - 1) / per_row : 0;
+    cell = rows_c ? 46 : 0;
+    gh = (win.h - top - 150 - rows_c * cell) / 2;
+    if (gh < 70) gh = 70;
 
     c_text(&win, x, top, c_tr("Processor"), C_FONT_BOLD, c_theme.text);
     snprintf(t, sizeof(t), c_tr("%d.%d %% busy"), busy_tenths / 10, busy_tenths % 10);
     c_text_right(&win, x + w, top, t, C_FONT_BOLD, busy_tenths >= 800 ? ORANGE : c_theme.accent);
     graph(x, top + 26, w, gh, cpu_hist, 100, C_RGB(10, 132, 255));
+    top += 26 + gh + 10;
 
-    if (ncores > 1) {                                   /* one small bar per core */
-        int n = ncores > 64 ? 64 : ncores, gap = 6, bw = (w - gap * (n - 1)) / n, by = top + 26 + gh + 10;
-        if (bw > 160) bw = 160;
+    if (n > 1) {                                        /* every core on its own: how busy, who has it to itself */
+        int gap = 8, cw = (w - gap * (per_row - 1)) / per_row;
         for (int i = 0; i < n; i++) {
-            int bx = x + i * (bw + gap), asleep = i >= cores.active, load = cores.core[i].load;
-            c_round_rect(&win, bx, by, bw, 8, 4, (c_theme.surface & 0x00FFFFFFu) | 0xA0000000u);
-            if (!asleep && load > 0)
-                c_round_rect(&win, bx, by, bw * (load > 100 ? 100 : load) / 100 < 8 ? 8 : bw * (load > 100 ? 100 : load) / 100, 8, 4,
-                             load >= 80 ? ORANGE : cores.core[i].owner ? GREEN : C_RGB(10, 132, 255));
+            int cx = x + (i % per_row) * (cw + gap), cy = top + (i / per_row) * cell, asleep = i >= cores.active;
+            int load = cores.core[i].load > 100 ? 100 : cores.core[i].load;
+            CColor col = load >= 80 ? ORANGE : cores.core[i].owner ? GREEN : C_RGB(10, 132, 255);
+            c_round_rect(&win, cx, cy, cw, cell - 8, 8, c_theme.surface);
+            snprintf(t, sizeof(t), asleep ? "%d" : "%d  %d %%", i, load);
+            c_text(&win, cx + 8, cy + 4, asleep ? c_tr("asleep") : t, C_FONT_NORMAL, asleep ? c_theme.text_dim : c_theme.text);
+            c_round_rect(&win, cx + 8, cy + cell - 18, cw - 16, 5, 2, c_theme.surface2);
+            if (!asleep && load) c_round_rect(&win, cx + 8, cy + cell - 18, (cw - 16) * load / 100 < 5 ? 5 : (cw - 16) * load / 100, 5, 2, col);
         }
+        top += rows_c * cell;
         snprintf(t, sizeof(t), c_tr(!cores.multicore ? "%d cores, only one in use" : cores.active < ncores ? "%d cores, some asleep to save power" : "%d cores"), ncores);
-        c_text(&win, x, by + 14, t, C_FONT_NORMAL, c_theme.text_dim);
-        top += 34;
+        c_text(&win, x, top, t, C_FONT_NORMAL, c_theme.text_dim);
+        top += 28;
     }
 
-    top += gh + 44;
     c_size_text(a, sizeof(a), used);
-    c_size_text(b, sizeof(b), info.mem_total);
+    c_size_text(b, sizeof(b), total);
     c_text(&win, x, top, c_tr("Memory"), C_FONT_BOLD, c_theme.text);
     snprintf(t, sizeof(t), c_tr("%s of %s"), a, b);
     c_text_right(&win, x + w, top, t, C_FONT_BOLD, GREEN);
-    graph(x, top + 26, w, gh, mem_hist, 100, GREEN);
-
-    top += gh + 40;
+    top += 26;
+    if (mem.total) {                                    /* what it is used for: one bar, in parts */
+        static const CColor cols[4] = {C_RGB(52, 199, 89), C_RGB(10, 132, 255), C_RGB(142, 146, 160), C_RGB(175, 82, 222)};
+        unsigned long long part[4] = {mem.programs, mem.files, mem.system, mem.zipped_size};
+        int bx = x;
+        c_round_rect(&win, x, top, w, 12, 6, c_theme.surface);
+        for (int k = 0; k < 4; k++) {
+            int pw = (int)((unsigned long long)w * part[k] / mem.total);
+            if (pw > 0) c_fill(&win, bx, top, pw, 12, cols[k]);
+            bx += pw;
+        }
+        top += 20;
+        legend(x, top, cols[0], "Programs", mem.programs);
+        legend(x + w / 4, top, cols[1], "Files", mem.files);
+        legend(x + w / 2, top, cols[2], "System", mem.system);
+        legend(x + w * 3 / 4, top, cols[3], "Packed", mem.zipped_size);
+        top += 22;
+        c_size_text(a, sizeof(a), mem.shared);
+        c_size_text(b, sizeof(b), mem.zipped);
+        snprintf(t, sizeof(t), c_tr(mem.zipped ? "Shared by several programs: %s (counted once). Not used for a while and packed: %s." : "Shared by several programs: %s (counted once)."), a, b);
+        c_text(&win, x, top, t, C_FONT_NORMAL, c_theme.text_dim);
+        top += 26;
+    }
+    graph(x, top, w, gh, mem_hist, 100, GREEN);
+    top += gh + 16;
     {
         unsigned long long s = info.uptime_ms / 1000;
         int programs = nprocs > 0 ? nprocs - 1 : 0;      /* without Idle */
         snprintf(t, sizeof(t), c_tr(programs == 1 ? "%d program  ·  running for %lluh %02llum  ·  %s" : "%d programs  ·  running for %lluh %02llum  ·  %s"),
                  programs, s / 3600, (s / 60) % 60, info.cpu);
         c_text(&win, x, top, t, C_FONT_NORMAL, c_theme.text_dim);
+    }
+}
+
+/* --- Network ---------------------------------------------------------------------------- */
+static void rate_text(char *t, int max, int kb) {
+    if (kb >= 1024) snprintf(t, max, "%d.%d MB/s", kb / 1024, kb % 1024 * 10 / 1024);
+    else snprintf(t, max, "%d KB/s", kb);
+}
+static int hist_top(const int *h) {
+    int most = 0;
+    for (int i = 0; i < HIST; i++) if (h[i] > most) most = h[i];
+    return most < 16 ? 16 : most + most / 4;
+}
+static void network_page(int top) {
+    int x = CX, w = win.w - CX - 24, gh, sy;
+    char t[160], a[32], b[32];
+    const char *how = net.state == 3 ? (net.wifi ? "WiFi" : "Cable") : net.state == 2 ? "Getting an address ..." : net.state == 1 ? "No cable" : "No network card";
+    sy = c_group(&win, x, top, w, "CONNECTION", 3);
+    if (net.wifi && wifi.state == 4) snprintf(t, sizeof(t), c_tr("%s  ·  %s  ·  signal %d %%"), c_tr(how), wifi.ssid, wifi.signal);
+    else snprintf(t, sizeof(t), "%s", c_tr(how));
+    c_group_row(&win, x, sy, w, 0, "Network", t);
+    snprintf(t, sizeof(t), "%s", net.state == 3 ? c_ip_text(net.ip) : "-");
+    c_group_row(&win, x, sy + C_ROW_H, w, 1, "Address", t);
+    c_size_text(a, sizeof(a), net.rx_bytes);
+    c_size_text(b, sizeof(b), net.tx_bytes);
+    snprintf(t, sizeof(t), c_tr("%s in  ·  %s out"), a, b);
+    c_group_row(&win, x, sy + 2 * C_ROW_H, w, 2, "Since the start", t);
+    top = sy + 3 * C_ROW_H + 22;
+    gh = (win.h - top - 80) / 2;
+    if (gh < 60) gh = 60;
+    c_text(&win, x, top, c_tr("Coming in"), C_FONT_BOLD, c_theme.text);
+    rate_text(t, sizeof(t), rx_hist[HIST - 1]);
+    c_text_right(&win, x + w, top, t, C_FONT_BOLD, C_RGB(48, 176, 199));
+    graph(x, top + 24, w, gh, rx_hist, hist_top(rx_hist), C_RGB(48, 176, 199));
+    top += 24 + gh + 14;
+    c_text(&win, x, top, c_tr("Going out"), C_FONT_BOLD, c_theme.text);
+    rate_text(t, sizeof(t), tx_hist[HIST - 1]);
+    c_text_right(&win, x + w, top, t, C_FONT_BOLD, ORANGE);
+    graph(x, top + 24, w, gh, tx_hist, hist_top(tx_hist), ORANGE);
+}
+
+/* --- Text from a system call, line by line (drives, graphics cards) ----------------------- */
+static int text_lines(int x, int y, int w, int bottom, const char *text) {
+    char line[200];
+    const char *s = text;
+    int fh = c_font_height(C_FONT_NORMAL) + 4;
+    while (*s && y + fh <= bottom) {
+        int n = 0;
+        while (s[n] && s[n] != '\n') n++;
+        snprintf(line, sizeof(line), "%.*s", n < 199 ? n : 199, s);
+        c_text(&win, x, y, line, !strncmp(line, "Drive ", 6) ? C_FONT_BOLD : C_FONT_NORMAL, !strncmp(line, "Drive ", 6) ? c_theme.text : c_theme.text_dim);
+        y += fh;
+        s += n;
+        if (*s) s++;
+    }
+    (void)w;
+    return y;
+}
+
+/* --- Drives ---------------------------------------------------------------------------- */
+static void drives_page(int top) {
+    int x = CX, w = win.w - CX - 24;
+    char t[220];
+    c_text(&win, x, top, c_tr("Saving to the stick"), C_FONT_BOLD, c_theme.text);
+    snprintf(t, sizeof(t), "%s", save_text);
+    { char *nl = strchr(t, '\n'); if (nl) *nl = 0; }
+    c_text_wrap(&win, x, top + 24, w, t, C_FONT_NORMAL, c_theme.text_dim);
+    top += 70;
+    c_text(&win, x, top, c_tr("Drives"), C_FONT_BOLD, c_theme.text);
+    c_clip(&win, x, top + 24, w, win.h - top - 40);
+    text_lines(x, top + 28, w, win.h - 16, drives_text[0] ? drives_text : c_tr("Reading the drives ..."));
+    c_clip(&win, 0, 0, 0, 0);
+}
+
+/* --- Drivers: their helpers, the graphics card, the services ------------------------------ */
+static void drivers_page(int top) {
+    int x = CX, w = win.w - CX - 24, sy, rows = 0, fh = c_font_height(C_FONT_NORMAL);
+    char t[160];
+    static const char *const helpers[] = {"WiFi driver", "Nvidia driver", "Stick saving", "Battery"};
+    for (int i = 0; i < nprocs; i++)
+        for (int k = 0; k < 4; k++) rows += !strcmp(procs[i].name, helpers[k]);
+    sy = c_group(&win, x, top, w, "DRIVERS' HELPERS", rows ? rows : 1);
+    if (!rows) c_group_row(&win, x, sy, w, 0, "None running now", 0);
+    rows = 0;
+    for (int i = 0; i < nprocs; i++)
+        for (int k = 0; k < 4; k++) {
+            int core = -1;
+            if (strcmp(procs[i].name, helpers[k])) continue;
+            for (int c = 0; c < ncores && c < 64; c++) if (cores.core[c].pid == procs[i].pid) core = c;
+            if (core >= 0) snprintf(t, sizeof(t), c_tr("working on core %d  ·  %d.%d %%"), core, cpu_tenths[i] / 10, cpu_tenths[i] % 10);
+            else snprintf(t, sizeof(t), "%s", c_tr("waiting for work"));
+            c_group_row(&win, x, sy + rows * C_ROW_H, w, rows, procs[i].name, 0);
+            c_text_right(&win, x + w - 16, sy + rows * C_ROW_H + (C_ROW_H - fh) / 2, t, C_FONT_NORMAL, core >= 0 ? GREEN : c_theme.text_dim);
+            rows++;
+        }
+    top = sy + (rows ? rows : 1) * C_ROW_H + 22;
+
+    c_text(&win, x, top, c_tr("Graphics"), C_FONT_BOLD, c_theme.text);
+    snprintf(t, sizeof(t), c_tr("Picture %d x %d  ·  Nvidia driver: %s"), info.screen_w, info.screen_h,
+             c_tr(gpu_state == C_GPU_WORKING ? "working" : gpu_state == C_GPU_OFF ? "stopped (it hung or crashed: restart the PC)" : "idle"));
+    c_text(&win, x, top + 24, t, C_FONT_NORMAL, gpu_state == C_GPU_OFF ? RED : c_theme.text_dim);
+    top = text_lines(x, top + 24 + fh + 6, w, top + 24 + fh + 6 + 3 * (fh + 4), gpu_text) + 18;
+
+    {
+        CService s;
+        int n = c_service_get(0, &s);
+        if (n <= 0) return;
+        sy = c_group(&win, x, top, w, "SERVICES", n);
+        for (int i = 0; i < n && c_service_get(i, &s) >= 0 && sy + i * C_ROW_H < win.h - 10; i++) {
+            const char *state = s.state == C_SERVICE_RUNNING ? "Running" : s.state == C_SERVICE_OFF ? "Off" : s.state == C_SERVICE_FAILED ? "Failed" : "Waiting";
+            c_group_row(&win, x, sy + i * C_ROW_H, w, i, s.name, 0);
+            c_text_right(&win, x + w - 16, sy + i * C_ROW_H + (C_ROW_H - fh) / 2, c_tr(state), C_FONT_NORMAL,
+                         s.state == C_SERVICE_FAILED ? RED : s.state == C_SERVICE_RUNNING ? GREEN : c_theme.text_dim);
+        }
     }
 }
 
@@ -441,6 +626,9 @@ static void draw(void) {
     switch (page) {
     case P_PROGRAMS: programs_page(y); break;
     case P_PERFORMANCE: performance_page(y + 8); break;
+    case P_NETWORK: network_page(y + 8); break;
+    case P_DRIVES: drives_page(y + 8); break;
+    case P_DRIVERS: drivers_page(y + 8); break;
     case P_SENSORS: sensors_page(y + 8); break;
     case P_HISTORY: history_page(y + 8); break;
     }

@@ -122,3 +122,13 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 ## 0.9.1.5
 
 - **Nvidia stage 3b:** the layer's colour matrix is the identity (it was all zeros: every colour came out black).
+
+## 0.9.2.0
+
+- **Birdwatcher:** every core on its own; memory split into programs, files, system and packed; a network
+  page (in/out as graphs); drives with how saving to the stick goes; drivers with their helpers and cores,
+  the graphics card and the services.
+- **Commands:** `free` shows where memory goes; `disks` shows saving to the stick.
+- **Shared file mappings:** MAP_SHARED with write goes into the file itself (SQLite WAL, LMDB, caches).
+- **ftruncate** can make a file longer.
+- **Scripts:** `sh FILE` runs a script line by line.

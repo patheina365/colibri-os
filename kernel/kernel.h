@@ -708,7 +708,12 @@ int devlock_take(DevLock *l);                   /* waits (max 30 s, never on the
                                                    With the kernel lock it gives that away while it waits: pointers
                                                    looked up before may be stale after it (smp.c says what to do) */
 void kernel_lock_keep(int on);
-void vault_release(void);                       /* guard.c: the card's memory is its driver's now */                  /* 1 ... 0: devlock_take keeps the kernel lock (if held), fails if busy */
+void vault_release(void);
+u64 memory_shared(void);                        /* memory.c: bytes of pages with more than one owner */
+u64 fa_used(void);
+u64 files_memory(void);                         /* files.c: bytes the files' contents take in memory */
+int fat_save_text(char *out, int max);          /* fat.c: how saving to the stick goes, as a line */                              /* memory.c: bytes of files kept in memory */
+u64 zip_pages(void), zip_bytes(void);           /* zip.c: packed pages, and what they take */                       /* guard.c: the card's memory is its driver's now */                  /* 1 ... 0: devlock_take keeps the kernel lock (if held), fails if busy */
 void devlock_give(DevLock *l);
 int irq_enabled(void);                          /* 1 = interrupts on: this core does not hold the kernel lock */
 void guard_pet(void);                       /* long legit work: "not frozen" */

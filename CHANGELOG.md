@@ -14,6 +14,20 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.2.0 — 20.12.2026
+
+Mittlere Version: Birdwatcher wächst, Dateien teilen über Speicher, Skripte.
+
+- **Birdwatcher:** jeder Kern einzeln; der Speicher aufgeteilt in Programme, Dateien, System und Gepacktes; eine
+  Netz-Seite (was rein- und rausgeht, als Grafik); Laufwerke mit dem Speichern auf den Stick (wie oft, wie lange);
+  Treiber mit ihren Helfern und dem Kern, auf dem sie arbeiten, der Grafikkarte und den Diensten.
+- **Befehle:** `free` zeigt, wofür der Speicher gebraucht wird; `disks` zeigt das Speichern auf den Stick.
+- **Dateien gemeinsam über Speicher:** Programme, die eine Datei gemeinsam einblenden (MAP_SHARED), schreiben direkt
+  in die Datei – alle sehen dasselbe, und es wird gespeichert. Das brauchen Datenbanken wie SQLite (Firefox'
+  Lesezeichen), LMDB und viele Zwischenspeicher.
+- **Dateien länger machen:** `ftruncate` kann eine Datei jetzt auch verlängern (vorher nur kürzen).
+- **Skripte:** `sh DATEI` führt ein Skript Zeile für Zeile aus.
+
 ## 0.9.1.5 — 20.12.2026
 
 - **Nvidia Stufe 3b:** Die Farbumrechnung der Bildebene stand auf lauter Nullen – jede Farbe wurde mal null

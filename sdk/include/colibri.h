@@ -245,6 +245,7 @@ int c_spawn_with(const char *path, const char *file);
 int c_setting(int nr);
 void c_setting_set(int nr, int value);
 int c_sysinfo(CSysInfo *info);
+int c_meminfo(CMemInfo *m);                 /* where the working memory goes: programs, files, shared, packed (0 = ok) */
 int c_processes(CProcess *list, int max);
 int c_kill(int pid);
 uint64_t c_millis(void);        /* since boot */
@@ -887,7 +888,7 @@ int c_user_password(const char *name, const char *password);   /* 0 / "" = no pa
 int c_whoami(char *name, int max);                          /* the signed-in user, 0 = ok */
 int c_reset_pc(void);                       /* needs sudo: erase everything of the user, restart (returns only on error) */    /* the device manager: temperatures, battery, fans */
 int c_gpu(int what, char *text, int max);   /* graphics cards as text: 0 = list, 1 = Nvidia driver test (sudo) */
-int c_disks(int what, int drive, unsigned long long block, char *text, int max);   /* drives as text: 0 = all + parts, 1 = one, 2 = block as hex (sudo) */
+int c_disks(int what, int drive, unsigned long long block, char *text, int max);   /* drives as text: 0 = all + parts, 1 = one, 2 = block as hex (sudo), 3 = how saving to the stick goes */
 /* Putting Colibri on an SSD (the setup; else sudo). what: 0 = the choices as lines
    "nr<TAB>kind<TAB>drive<TAB>MB<TAB>drive name<TAB>parts" (first line "start<TAB>stick|drive"),
    1 = make the part (choice, size in MB for "free"/"empty"), 2 = format it, 3 = copy Colibri,

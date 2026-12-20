@@ -170,14 +170,17 @@ static i64 lx_mmap(u64 addr, u64 len, u64 prot, u64 flags, int fd, u64 off) {
                                                                a big file is only made ready to be read piece by piece) */
     }
     if ((flags & LX_MAP_FIXED_NOREPLACE) && addr && !vm_is_free(v, addr, addr + len)) return -C_EEXIST;
-    if (o && off < o->node->size && !((flags & LX_MAP_SHARED) && (prot & 2))) {
-        /* A file, read or private: the program sees the file's own pages (shared with every other program
-           that maps it, like libpython for each Python), and copies a page only when it writes to it */
-        FileMem *fm = node_share(o->node);
+    if (o && off < o->node->size) {
+        /* A file: the program sees the file's own pages (shared with every other program that maps it, like
+           libpython for each Python). Private: a page is copied when the program writes to it. Shared and
+           writable (SQLite's -shm, LMDB, caches): the writes go into the file itself, every mapping and read()
+           see them, and the file is saved like after a write() */
+        int shared = (flags & LX_MAP_SHARED) && (prot & 2);
+        FileMem *fm = shared && o->node->paged && !node_ready(o->node) ? 0 : node_share(o->node);   /* (a big file: whole first) */
         if (fm) {
             a = vm_reserve(v, addr, len, prot & 7, fixed, VMK_FILE);
             if (!a) { fm_unref(fm); return -C_ENOMEM; }
-            vm_set_file(v, a, fm, off);
+            vm_set_file(v, a, fm, off, shared);
             if (flags & LX_MAP_POPULATE) vm_commit(v, a, len);
             return a;
         }
@@ -463,7 +466,7 @@ static Frame *lx_memory_threads(Frame *f) {
     case 12:  ret = lx_brk(a); break;                                               /* brk */
     case 25:  ret = vm_covered(current->vm, a, b) ? -C_ENOMEM : -C_EFAULT; break;   /* mremap: no moving yet */
     case 28:  ret = c == 4 ? vm_discard(current->vm, a, b) : 0; break;              /* madvise: DONTNEED, the rest is a hint */
-    case 26:  ret = 0; break;                                                       /* msync: files are in memory */
+    case 26:  vm_sync(current->vm, a, b); ret = 0; break;                          /* msync: files are in memory; saved soon */
     case 149: case 150: case 151: case 152: ret = 0; break;                         /* mlock & co: nothing is swapped */
 
     /* threads and waiting */

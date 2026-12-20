@@ -269,6 +269,7 @@ int disks_syscall(int what, int drive, u64 lba, char *out, int max, int sudo) {
         }
         return text_add(out, max, n, "On built-in drives Colibri writes only into its own part.\n");
     }
+    if (what == 3) return fat_save_text(out, max);          /* how saving to the stick goes */
     if (!drive_get(drive)) return format(out, max, "There is no drive %d (see: disks).\n", drive);
     if (what == 1) {
         n = disk_line(drive, out, max, 0);

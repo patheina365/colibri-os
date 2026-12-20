@@ -25,12 +25,14 @@ typedef struct {
     u32 prot, kind;
     struct CharOpen *chr; u64 off;          /* DEVICE: whose pages, and where in it this region starts */
     FileMem *fm;                            /* FILE: the file's pages (off: where in the file this region starts) */
+    int shared;                             /* FILE: MAP_SHARED and writable -- writes go into the file's own pages */
 } VmRegion;
 static int chardev_lazy(struct CharOpen *c);          /* chardev.c: its pages come when they are touched */
 static i64 chardev_map(struct Vm *v, struct CharOpen *c, u64 va, u64 off, u32 prot);
 static void chardev_ref(struct CharOpen *c);
 enum { VMK_MEMORY, VMK_PROGRAM, VMK_STACK, VMK_HEAP, VMK_DEVICE, VMK_FILE };   /* DEVICE: a driver's pages (chardev mmap);
-                                            FILE: a file's own pages, shown read-only, copied at the first write (mmap) */
+                                            FILE: a file's own pages, shown read-only, copied at the first write (mmap);
+                                            shared (MAP_SHARED + write): written in place, every mapping and read() see it */
 
 typedef struct Vm {
     u64 *pml4;
@@ -141,12 +143,22 @@ static void vm_drop_pages(Vm *v, u64 start, u64 end) {
     if (end > start) smp_tlb_flush(v->pml4, start, end - start);    /* the other cores that run this program */
 }
 
-/* This region (it starts at addr) shows a file's pages from off on (the caller gave its reference to it) */
-void vm_set_file(Vm *v, u64 addr, FileMem *fm, u64 off) {
+/* This region (it starts at addr) shows a file's pages from off on (the caller gave its reference to it).
+   shared: MAP_SHARED and writable -- writes land in the file itself */
+void vm_set_file(Vm *v, u64 addr, FileMem *fm, u64 off, int shared) {
     VmRegion *r = vm_find(v, addr);
     if (!r) { fm_unref(fm); return; }
     r->fm = fm;
     r->off = off;
+    r->shared = shared;
+}
+
+/* msync, munmap of a shared file mapping: what was written through it gets saved like a write() */
+void vm_sync(Vm *v, u64 start, u64 len) {
+    for (int i = 0; i < v->n; i++) {
+        VmRegion *r = &v->r[i];
+        if (r->kind == VMK_FILE && r->shared && r->fm && r->fm->node && r->start < start + len && r->end > start) files_changed(r->fm->node);
+    }
 }
 
 /* This region (it starts at addr) shows the pages of an open device, from off on. It counts as one
@@ -166,6 +178,7 @@ int vm_release(Vm *v, u64 start, u64 len) {
     if (start & 0xFFF) return -C_EINVAL;
     if (!len) return -C_EINVAL;
     if (!vm_split(v, start) || !vm_split(v, end)) return -C_ENOMEM;
+    vm_sync(v, start, end - start);
     i = vm_index(v, start);
     while (i < v->n && v->r[i].start < end) {
         struct CharOpen *chr = v->r[i].chr;
@@ -327,10 +340,18 @@ static int vm_file_page(Vm *v, VmRegion *r, u64 addr) {
     *e = kva_phys(r->fm->data + at) | ((vm_pte_bits(r->prot) & ~PTE_OWNED) & ~PTE_WRITE);   /* (the files' area: its real page) */
     return 1;
 }
-/* The first write to a file's page in a private mapping: the program gets its own copy */
+/* The first write to a file's page in a private mapping: the program gets its own copy.
+   In a shared one it writes into the file's page itself (and the file is saved like after a write()) */
 static int vm_file_copy(Vm *v, VmRegion *r, u64 addr) {
     u64 *e = pt_entry(v->pml4, addr & ~0xFFFull, 0), p;
     if (!e || !(*e & PTE_PRESENT) || (*e & PTE_OWNED)) return 0;
+    if (r->shared) {
+        *e |= PTE_WRITE;
+        if (r->fm->node) files_changed(r->fm->node);
+        __asm__ volatile("invlpg (%0)" ::"r"(addr & ~0xFFFull) : "memory");
+        smp_tlb_flush(v->pml4, addr & ~0xFFFull, PAGE_SIZE);
+        return 1;
+    }
     if (!(p = page_alloc_user())) return 3;
     memcpy((void *)p, (void *)(*e & PTE_ADDR), PAGE_SIZE);
     *e = p | vm_pte_bits(r->prot);

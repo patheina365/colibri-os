@@ -11,6 +11,7 @@
      $?  $HOME  $USER  $PWD       a few variables
      # comment
    Built in (they change the shell itself): cd, exit, help, history, clear.
+   sh FILE runs a script: its lines one after the other.
    Everything else is a program in /system/bin (or a path with a /). */
 #include "common.h"
 #include <fcntl.h>
@@ -338,6 +339,19 @@ int main(int argc, char **argv) {
     char line[512];
     cmd_start(argc, argv);
     if (argc > 2 && !strcmp(argv[1], "-c")) { run_line(argv[2]); return last_status; }
+    if (argc > 1 && argv[1][0] != '-') {                /* sh FILE: run the script, line by line */
+        FILE *f = fopen(argv[1], "r");
+        if (!f) { fail_missing(argv[1]); return 127; }
+        while (fgets(line, sizeof(line), f)) {
+            size_t l = strlen(line);
+            while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+            if (line[0] == '#' && line[1] == '!') continue;     /* (#!/bin/sh) */
+            run_line(line);
+            fflush(stdout);
+        }
+        fclose(f);
+        return last_status;
+    }
     chdir("/documents");
     for (;;) {
         prompt();

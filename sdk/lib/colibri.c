@@ -243,6 +243,7 @@ char *c_paste_text(size_t *n) {
     if (n) *n = (size_t)got;
     return t;
 }
+int c_meminfo(CMemInfo *m) { return (int)c_syscall(SYS_MEMINFO, (long)m, 0, 0, 0, 0); }
 int c_wifi(int what, char *text, int max) { return (int)c_syscall(SYS_WIFI, what, (long)text, max, 0, 0); }
 int c_wifi_status(CWifiStatus *st) { return c_wifi(7, (char *)st, sizeof(*st)) == (int)sizeof(*st) ? 0 : -1; }
 int c_wifi_networks(CWifiNet *list, int max) { int n = c_wifi(8, (char *)list, max * (int)sizeof(CWifiNet)); return n < 0 ? 0 : n; }

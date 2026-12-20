@@ -183,6 +183,8 @@ u64 page_alloc_user(void) { return pages_alloc_user(1); }
 /* A program's page that fork shares between parent and child until one of them writes (vm.c):
    how many MORE owners it has than the first. Freed only when the last lets go. */
 static u16 *page_extra;
+static u64 shared_pages;                /* pages with more than one owner */
+u64 memory_shared(void) { return shared_pages * PAGE_SIZE; }
 int page_share(u64 addr) {
     u64 p = addr / PAGE_SIZE, f;
     int ok = 0;
@@ -192,14 +194,14 @@ int page_share(u64 addr) {
         memset(page_extra, 0, n * PAGE_SIZE);
     }
     f = irq_save();
-    if (p < bitmap_pages && page_extra[p] < 65535) { page_extra[p]++; ok = 1; }
+    if (p < bitmap_pages && page_extra[p] < 65535) { if (!page_extra[p]++) shared_pages++; ok = 1; }
     irq_restore(f);
     return ok;
 }
 int page_shared(u64 addr) { u64 p = addr / PAGE_SIZE; return page_extra && p < bitmap_pages && page_extra[p]; }
 void page_release(u64 addr) {
     u64 p = addr / PAGE_SIZE, f = irq_save();
-    if (page_extra && p < bitmap_pages && page_extra[p]) { page_extra[p]--; irq_restore(f); return; }
+    if (page_extra && p < bitmap_pages && page_extra[p]) { if (!--page_extra[p]) shared_pages--; irq_restore(f); return; }
     irq_restore(f);
     pages_free(addr, 1);
 }
@@ -247,6 +249,22 @@ static u64 *fa_entry(u64 va, int make) {
         t = (u64 *)(t[i] & ~0xFFFull);
     }
     return &t[(va >> 12) & 511];
+}
+/* (with the lock) how much of the files' area has pages now: its tables, walked */
+u64 fa_used(void) {
+    u64 *pd = (u64 *)(kpml4[FA_SLOT] & ~0xFFFull), n = 0;
+    for (int i = 0; i < 512; i++) {
+        u64 *pt;
+        if (!(pd[i] & KP_PRESENT)) continue;
+        pt = (u64 *)(pd[i] & ~0xFFFull);
+        for (int j = 0; j < 512; j++) {
+            u64 *e;
+            if (!(pt[j] & KP_PRESENT)) continue;
+            e = (u64 *)(pt[j] & ~0xFFFull);
+            for (int k = 0; k < 512; k++) n += (e[k] & KP_PRESENT) != 0;
+        }
+    }
+    return n * PAGE_SIZE;
 }
 u64 fa_phys(const void *va) { u64 *e = fa_entry((u64)va, 0); return e && (*e & KP_PRESENT) ? (*e & ~0xFFFull) + ((u64)va & 0xFFF) : 0; }
 u64 kva_phys(const void *va) { return fa_is(va) ? fa_phys(va) : (u64)va; }     /* the rest of the kernel: address = place */

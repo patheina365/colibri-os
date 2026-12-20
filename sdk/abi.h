@@ -174,6 +174,7 @@ enum { C_CLIPBOARD_SET, C_CLIPBOARD_GET };      /* GET: -> the whole length, eve
 #define SYS_EVENT_FD        596 /* () -> a file number that poll / epoll see readable while an event waits (SYS_EVENT) */
 
 /* Services: programs that run for others (kernel/services.c). Each package can bring one: service.txt */
+#define SYS_MEMINFO         598 /* (&CMemInfo): where the working memory goes */
 #define SYS_SERVICES        597 /* (C_SERVICES_GET, index, 0, &CService) -> how many there are; (C_SERVICES_..., 0, name, 0): sudo */
 enum { C_SERVICES_GET, C_SERVICES_START, C_SERVICES_STOP, C_SERVICES_OFF, C_SERVICES_ON };
 enum { C_SERVICE_ALWAYS, C_SERVICE_NEEDED, C_SERVICE_KNOCK };                      /* when it starts */
@@ -273,6 +274,17 @@ typedef struct {
     int wheel;
 } CEvent;
 
+/* Where the working memory goes (SYS_MEMINFO), in bytes */
+typedef struct {
+    unsigned long long total, free;
+    unsigned long long programs;    /* the programs' own pages */
+    unsigned long long files;       /* files kept in memory (the files' area) */
+    unsigned long long shared;      /* pages several programs share (forks, files, libraries): counted once */
+    unsigned long long zipped;      /* what programs did not touch for a while, packed: so much was packed ... */
+    unsigned long long zipped_size; /* ... into so little */
+    unsigned long long system;      /* the rest: the kernel, drivers, the screen's pictures */
+} CMemInfo;
+
 /* Network state (SYS_NET_INFO). Addresses: a.b.c.d = a<<24 | b<<16 | c<<8 | d */
 typedef struct {
     int state;                  /* 0 no network card, 1 no cable, 2 getting an address, 3 connected */
@@ -281,6 +293,7 @@ typedef struct {
     unsigned char mac[6];
     char card[42];
     unsigned long long rx, tx;  /* packets received / sent */
+    unsigned long long rx_bytes, tx_bytes;   /* bytes received / sent (with their headers) */
 } CNetInfo;
 
 /* WiFi for menus and Settings (SYS_WIFI 7 = status, 8 = networks, 9 = forget the saved network) */

@@ -32,7 +32,7 @@ typedef struct {
 static Nic nic;
 static int have_nic;
 static int nic_is_wifi;                     /* the card in use is the WiFi (net_use_wifi) */
-static u64 rx_count, tx_count;
+static u64 rx_count, tx_count, rx_bytes, tx_bytes;
 
 #define R32(base, off) (*(volatile u32 *)((base) + (off)))
 #define R16(base, off) (*(volatile u16 *)((base) + (off)))
@@ -250,7 +250,7 @@ static void eth_send(const u8 *dst_mac, u16 type, u8 *frame, int payload) {
     memcpy(frame, dst_mac, 6);
     memcpy(frame + 6, nic.mac, 6);
     put16(frame + 12, type);
-    if (nic.send(frame, 14 + payload)) tx_count++;
+    if (nic.send(frame, 14 + payload)) { tx_count++; tx_bytes += 14 + (u64)payload; }
 }
 
 /* --- ARP ----------------------------------------------------------------- */
@@ -273,7 +273,7 @@ static void arp_learn(u32 ip, const u8 *mac) {
     for (i = 0; i < WAITING; i++)                      /* send what waited for this address */
         if (waiting[i].len && waiting[i].hop == ip) {
             memcpy(waiting[i].data, mac, 6);
-            if (nic.send(waiting[i].data, waiting[i].len)) tx_count++;
+            if (nic.send(waiting[i].data, waiting[i].len)) { tx_count++; tx_bytes += (u64)waiting[i].len; }
             waiting[i].len = 0;
         }
 }
@@ -1004,6 +1004,7 @@ void net_service(void) {
     for (k = 0; k < 128 && (n = nic.recv(frame_in)) != 0; k++) {
         if (n < 14) continue;
         rx_count++;
+        rx_bytes += (u64)n;
         if (get16(frame_in + 12) == 0x0806) arp_in(frame_in + 14, n - 14);
         else if (get16(frame_in + 12) == 0x0800) ip_in(frame_in + 14, n - 14);
     }
@@ -1055,6 +1056,7 @@ void net_info(CNetInfo *o) {
     memcpy(o->mac, nic.mac, 6);
     memcpy(o->card, nic.name, sizeof(o->card));
     o->rx = rx_count; o->tx = tx_count;
+    o->rx_bytes = rx_bytes; o->tx_bytes = tx_bytes;
 }
 
 /* The device manager (hardware.c) starts the cable card (net_card_start);

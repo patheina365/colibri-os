@@ -24,6 +24,7 @@ Script: one line per step, "milliseconds command ...", e.g.
     3800 click                  left click
     3900 wheel 3                scroll (positive = down)
     9000 end
+COLIBRI_TCG=single runs the cores one after the other in QEMU (a check against QEMU's own multi-thread quirks).
 COLIBRI_FWD=tcp:127.0.0.1:5522-:22 lets this computer connect to a port of Colibri (here: SSH).
 The kernel log (serial port) is printed afterwards. In window mode it is
 in build.nosync/kernel-log.txt
@@ -68,7 +69,7 @@ def main():
         os.remove(sock)
     cmd = [QEMU, "-machine", "q35", "-m", os.environ.get("COLIBRI_MEM", "2G"), "-cpu", "max",   # (COLIBRI_MEM=6G: more memory)
            # several cores: COLIBRI_CPUS=4 (each core a real thread on the Mac)
-           "-smp", os.environ.get("COLIBRI_CPUS", "1")] + (["-accel", "tcg,thread=multi"] if os.environ.get("COLIBRI_CPUS", "1") != "1" else []) + [
+           "-smp", os.environ.get("COLIBRI_CPUS", "1")] + (["-accel", "tcg,thread=" + os.environ.get("COLIBRI_TCG", "multi")] if os.environ.get("COLIBRI_CPUS", "1") != "1" else []) + [
            
            "-drive", "if=pflash,format=raw,readonly=on,file=" + FIRMWARE,
            "-drive", ("if=none,id=stick,format=raw,file=" + os.environ["COLIBRI_DISK"]) if os.environ.get("COLIBRI_DISK")

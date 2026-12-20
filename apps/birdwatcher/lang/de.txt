@@ -79,3 +79,75 @@ Ended %s (%d)
 = %s (%d) beendet
 Nothing yet. While Birdwatcher is open, it writes down every program that starts or ends.
 = Noch nichts. Solange Birdwatcher offen ist, schreibt es jedes Programm auf, das startet oder endet.
+Network
+= Netz
+Drives
+= Laufwerke
+Drivers
+= Treiber
+asleep
+= schläft
+Files
+= Dateien
+Packed
+= Gepackt
+Shared by several programs: %s (counted once). Not used for a while and packed: %s.
+= Von mehreren Programmen geteilt: %s (einmal gezählt). Länger nicht benutzt und gepackt: %s.
+Shared by several programs: %s (counted once).
+= Von mehreren Programmen geteilt: %s (einmal gezählt).
+WiFi
+= WLAN
+Cable
+= Kabel
+Getting an address ...
+= Hole eine Adresse ...
+No cable
+= Kein Kabel
+No network card
+= Keine Netzwerkkarte
+%s  ·  %s  ·  signal %d %%
+= %s  ·  %s  ·  Signal %d %%
+CONNECTION
+= VERBINDUNG
+Address
+= Adresse
+%s in  ·  %s out
+= %s rein  ·  %s raus
+Since the start
+= Seit dem Start
+Coming in
+= Kommt rein
+Going out
+= Geht raus
+Saving to the stick
+= Speichern auf den Stick
+Reading the drives ...
+= Lese die Laufwerke ...
+DRIVERS' HELPERS
+= HELFER DER TREIBER
+None running now
+= Gerade keiner aktiv
+working on core %d  ·  %d.%d %%
+= arbeitet auf Kern %d  ·  %d.%d %%
+waiting for work
+= wartet auf Arbeit
+Graphics
+= Grafik
+Picture %d x %d  ·  Nvidia driver: %s
+= Bild %d × %d  ·  Nvidia-Treiber: %s
+working
+= arbeitet
+stopped (it hung or crashed: restart the PC)
+= gestoppt (hing oder stürzte ab: PC neu starten)
+idle
+= bereit
+SERVICES
+= DIENSTE
+Running
+= Läuft
+Off
+= Aus
+Failed
+= Fehlgeschlagen
+Waiting
+= Wartet

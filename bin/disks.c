@@ -36,6 +36,7 @@ static void b_disks(void) {
         if (!end) break;
         line = end + 1;
     }
+    if (what == 0 && c_disks(3, 0, 0, text, sizeof(text)) > 0) out(COL_DIM, "%s", strtok(text, "\n"));   /* how saving to the stick goes */
 }
 
 int main(int argc, char **argv) {

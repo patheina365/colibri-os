@@ -203,6 +203,20 @@ int node_rename(Node *k, const char *to) {
     return 0;
 }
 
+/* (with the lock) how much memory the files' contents take: written ones and those read from the stick
+   (a big file read piece by piece: only the pieces there now) */
+static u64 files_bytes(Node *n) {
+    u64 b = 0;
+    for (Node *k = n->child; k; k = k->next) {
+        if (k->is_dir) { b += files_bytes(k); continue; }
+        if (k->lazy || !k->data) continue;
+        if (k->paged) { for (u64 at = 0; at < k->size; at += PAGE_SIZE) b += fa_present(k->data + at) ? PAGE_SIZE : 0; continue; }
+        b += k->capacity ? k->capacity : (k->size + PAGE_SIZE - 1) & ~(u64)(PAGE_SIZE - 1);
+    }
+    return b;
+}
+u64 files_memory(void) { return files_bytes(node_root()); }
+
 /* --- Pages shared with programs (mmap) --------------------------------------------- */
 FileMem *node_share(Node *k) {
     if (!k || k->is_dir || (!k->paged && !node_ready(k)) || !k->size || ((u64)k->data & 0xFFF)) return 0;   /* (only whole pages can be shown) */
@@ -266,8 +280,11 @@ static int node_reserve(Node *k, u64 n) {
     pages = (n + PAGE_SIZE - 1) / PAGE_SIZE;
     pages += pages / 8 < 2048 ? pages / 8 : 2048;       /* a little room to grow (the area adds pages: no doubling needed) */
     cap = k->capacity / PAGE_SIZE;
-    if (cap && fa_is(k->data) && !k->fm) {              /* its own pages in the files' area: just more of them */
+    if (cap && fa_is(k->data) && (!k->fm || k->fm->owned)) {   /* its own pages in the files' area: just more of them. The pages
+                                                               keep their place in memory (fa_grow moves only addresses), so
+                                                               programs that map them (MAP_SHARED) still see the same file */
         if (!(d = fa_grow(k->data, cap, pages, running_program()))) return 0;
+        if (k->fm) { k->fm->data = d; k->fm->pages = pages; }
     } else {                                            /* from the start (the firmware's place) or shown to programs: anew */
         if (!(d = fa_alloc(pages, running_program()))) return 0;   /* (a program's file leaves the kernel's reserve alone) */
         if (k->size) memcpy(d, k->data, k->size);
@@ -295,6 +312,13 @@ void node_truncate(Node *k, u64 size) {
     else if (k->paged && size < k->size && !node_ready(k)) return;              /* (cut: it is saved whole, so all of it first) */
     else if (!node_ready(k)) return;                   /* (shortened: read first, or the reading would bring the old size back) */
     if (size < k->size) { k->size = size; files_changed(k); }
+    else if (size > k->size && size <= 0xFFFFFFFFull && node_reserve(k, size)) {   /* longer (ftruncate up, like SQLite's -shm):
+                                                                                      the new part reads as zeros */
+        memset(k->data + k->size, 0, size - k->size);
+        k->size = size;
+        if (k->fm) k->fm->size = size;
+        files_changed(k);
+    }
 }
 
 /* A file that stayed on the stick at the start, because more was there than fit into memory

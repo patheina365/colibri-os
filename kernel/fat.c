@@ -930,6 +930,16 @@ static int fat_take(void) { return devlock_try(&fat_lock); }
 static int fat_take_wait(void) { return devlock_take(&fat_lock); }   /* (may wait for the saving worker) */
 static void fat_give(void) { devlock_give(&fat_lock); }
 
+/* How saving goes (Birdwatcher, "disks"): rounds, the last one's time and length */
+static u64 save_rounds, save_last_at, save_last_ms, save_most_ms, save_failed;
+int fat_save_text(char *out, int max) {
+    u64 ago = save_last_at ? (time_ms() - save_last_at) / 1000 : 0;
+    if (!fat_on) return format(out, max, "Saving: Colibri does not run from a stick.\n");
+    if (!save_rounds) return format(out, max, "Saving: nothing changed yet.\n");
+    return format(out, max, "Saving: %lu rounds; the last %lu s ago, it took %lu ms (longest %lu ms)%s\n",
+                  save_rounds, ago, save_last_ms, save_most_ms, save_failed ? "; the last one failed, it tries again" : "");
+}
+
 /* Everything that changed onto the stick; 0 = all saved. Waits if the saving worker
    is busy right now, so whoever calls this knows: when it returns, it is on the stick. */
 int fat_flush(void) {
@@ -971,6 +981,13 @@ int fat_flush(void) {
     if (r < 0) changes = 1;                             /* (before the lock goes: whoever waits for it must see that not all is saved) */
     fat_give();
     klog("Stick: saved (%lu ms%s)", time_ms() - t0, irq_enabled() ? ", in the background" : "");
+    f = irq_save();
+    save_rounds++;
+    save_last_at = time_ms();
+    save_last_ms = save_last_at - t0;
+    if (save_last_ms > save_most_ms) save_most_ms = save_last_ms;
+    save_failed = r < 0;
+    irq_restore(f);
     if (r < 0) klog("Stick: saving failed, will try again");
     return r;
 }
