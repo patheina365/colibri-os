@@ -948,6 +948,36 @@ static int sound_section(int y) {
     y = sy + 2 * C_ROW_H + 16;
     if (!works && i.state != C_SOUND_WAIT && i.why[0])
         y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr(i.why), C_FONT_NORMAL, C_COLOR_BAD) + 16;
+    {   /* every speaker, jack and HDMI of every sound chip: one is picked, or "Automatic" */
+        static char list[1024], picked[64];
+        char *names[16];
+        int n = 0, playing = -1;
+        if (c_audio_outputs(list, sizeof(list)) < 0) list[0] = 0;
+        if (c_audio_picked(picked, sizeof(picked)) < 0) picked[0] = 0;
+        for (char *p = list; *p && n < 16; ) {
+            char *e = strchr(p, '\n');
+            if (e) *e = 0;
+            if (p[0] == '*') playing = n;
+            names[n++] = p + 1;
+            if (!e) break;
+            p = e + 1;
+        }
+        if (n > 1) {
+            sy = c_group(&win, CX, y, CW, "PLAY ON", n + 1);
+            for (int k = 0; k <= n; k++) {
+                const char *name = k ? names[k - 1] : c_tr("Automatic");
+                int ry = sy + k * C_ROW_H, chosen = k ? !strcmp(picked, names[k - 1]) : !picked[0];
+                c_group_row(&win, CX, ry, CW, k, name, k && k - 1 == playing ? c_tr("plays now") : 0);
+                if (chosen) {                           /* the picked one: a dot left of the name's place on the right */
+                    int dx = CX + CW - 16 - 8 - (k && k - 1 == playing ? c_text_width(c_tr("plays now"), C_FONT_NORMAL) + 14 : 0);
+                    c_circle(&win, dx, ry + C_ROW_H / 2, 7, c_theme.accent);
+                    c_circle(&win, dx, ry + C_ROW_H / 2, 3, C_RGB(255, 255, 255));
+                }
+                if (!chosen && ui.clicked && c_ui_hover(&ui, CX, ry, CW, C_ROW_H)) c_audio_pick(k ? names[k - 1] : "");
+            }
+            y = sy + (n + 1) * C_ROW_H + 16;
+        }
+    }
     sy = c_group(&win, CX, y, CW, "VOLUME", 2);
     c_group_row(&win, CX, sy, CW, 0, "Volume", 0);
     c_draw_glyph(&win, CX + 118, sy + (C_ROW_H - 22) / 2, 22, c_sound_symbol(vol, muted), c_theme.text_dim);
@@ -1161,8 +1191,6 @@ static int connection_test(int y) {
 static const char *const net_states[] = { "No network card", "Not connected", "Getting an address ...", "Connected" };
 
 /* Wi-Fi: the switch, where it is, what it joins by itself; then the networks nearby */
-static int wifi_turn;                                /* 1 on, 2 off: asked by the switch, done at wifi_turn_at */
-static uint64_t wifi_turn_at;
 static int wifi_page(const CWifiStatus *w, int y) {
     char t[160];
     int on = w->card == 2 && !w->off, value = on, rows = !w->card ? 1 : 3, sy;
@@ -1170,15 +1198,8 @@ static int wifi_page(const CWifiStatus *w, int y) {
     if (!w->card) c_group_row(&win, CX, sy, CW, 0, "Wi-Fi", c_tr("No Wi-Fi card in this PC"));
     else {
         c_group_row(&win, CX, sy, CW, 0, "Wi-Fi", w->card == 3 ? c_tr("The card did not start") : 0);
-        if (w->card != 3 && c_switch(&win, &ui, CX + CW - 16 - 52, sy + (C_ROW_H - 30) / 2, &value)) {
-            wifi_turn = value ? 1 : 2;               /* after the knob has slid: switching on waits for the card */
-            wifi_turn_at = c_millis() + 220;
-            c_animate(240);
-        }
-        if (wifi_turn && c_millis() >= wifi_turn_at) {
-            if (wifi_turn == 1) c_wifi(1, t, sizeof(t)); else c_wifi_off();
-            wifi_turn = 0;
-        }
+        if (w->card != 3 && c_switch(&win, &ui, CX + CW - 16 - 52, sy + (C_ROW_H - 30) / 2, &value)) c_wifi_power(value);
+        c_wifi_power_due();                         /* (after the knob has slid: switching on waits for the card) */
         if (on && w->state == 4) snprintf(t, sizeof(t), c_tr("%s  ·  signal %d %%"), w->ssid, w->signal);
         else snprintf(t, sizeof(t), "%s", c_tr(!on ? "Off" : w->state == 3 ? "Joining ..." : w->state == 2 ? "Looking for networks ..." : "Not connected"));
         c_group_row(&win, CX, sy + C_ROW_H, CW, 1, "Network", t);

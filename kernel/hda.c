@@ -18,9 +18,12 @@
    and the shared hang watchdog (no sign for HD_HANG_MS: stopped, the rest of
    Colibri goes on). No interrupts: the worker looks at the position itself.
 
-   Several controllers (the board's and the graphics card's for HDMI): the first
-   with a speaker, headphone or line-out pin plays; HDMI only if there is nothing
-   else. */
+   Several controllers (the board's and the graphics card's for HDMI): at the start
+   all of them are looked through and every output is noted (hda_outputs: Settings >
+   Sound, "sound outputs"). The one the person picked plays ("sound.output"); without
+   a pick: the first with a speaker, headphone or line-out pin, HDMI only if there is
+   nothing else. A new pick takes effect at once (hd_repick: the ring stops, the
+   other controller or pin starts). */
 #include "kernel.h"
 
 #define HD_MAX         4
@@ -91,6 +94,14 @@ static int hd_first, hd_count;
 typedef struct { u8 pin, kind, len, path[6], sel[6]; } HdOut;   /* kind: 0 line out, 1 speaker, 2 headphones, 3 digital */
 static HdOut hd_out[HD_OUTS];
 static int hd_outs, hd_hp_now = -1;
+
+/* every output of every controller, noted at the start (hd_survey) */
+#define HD_CHOICES 16
+typedef struct { char name[64]; u8 ctl, pin, kind; } HdChoice;
+static HdChoice hd_choice[HD_CHOICES];
+static int hd_choice_n, hd_surveying, hd_playing = -1;
+static char hd_pick[64];                                /* the picked one's name ("" = by itself), sound.c keeps it */
+static volatile int hd_repick;
 
 static u8 rd8(u32 r) { return hd_regs[r]; }
 static u16 rd16(u32 r) { return *(volatile u16 *)(hd_regs + r); }
@@ -349,6 +360,7 @@ static void hd_play(void) {
         u64 now = time_ms();
         int busy;
         module_alive();
+        if (hd_repick) return;                                  /* another output was picked */
         if (now >= next_jack) { hd_jacks(); next_jack = now + 500; }
         busy = sound_busy();
         if (!on && busy) {                                      /* something to play: the ring starts */
@@ -388,7 +400,7 @@ static void hd_fail(const char *why) {
 }
 
 /* one controller: 1 = it plays now, 0 = nothing to play on it */
-static int hd_try(int c, int digital) {
+static int hd_try(int c, int digital, int pin) {
     u64 bar = pci_bar(hd_ctl[c].bus, hd_ctl[c].dev, hd_ctl[c].fn, 0), page;
     u16 gcap, states;
     const char *err;
@@ -403,7 +415,9 @@ static int hd_try(int c, int digital) {
         }
         map_range(bar, 0x4000, 2);
         smp_tlb_flush(0, 0, 0);
-        page = page_alloc();
+        static u64 ring_page;                           /* (once: a new pick starts a controller again) */
+        if (!ring_page) ring_page = page_alloc();
+        page = ring_page;
         irq_restore(f);
     }
     if (!page) { hd_fail("not enough memory for the sound driver"); return 0; }
@@ -435,11 +449,27 @@ static int hd_try(int c, int digital) {
             else if (*v) format(name, sizeof(name), "%s %04x", v, id & 0xFFFF);
             else format(name, sizeof(name), "HD Audio %08x", id);
         }
+        if (hd_surveying) {                                     /* only noting what there is */
+            for (int i = 0; i < hd_outs && hd_choice_n < HD_CHOICES; i++) {
+                HdChoice *ch = &hd_choice[hd_choice_n++];
+                format(ch->name, sizeof(ch->name), "%s (%s)", hd_kind_name(hd_out[i].kind), name);
+                for (int k = 0; k < hd_choice_n - 1; k++)       /* (two of a kind on one chip: numbered) */
+                    if (!strcmp(hd_choice[k].name, ch->name)) { format(ch->name, sizeof(ch->name), "%s %d (%s)", hd_kind_name(hd_out[i].kind), hd_choice_n, name); break; }
+                ch->ctl = (u8)c; ch->pin = hd_out[i].pin; ch->kind = hd_out[i].kind;
+            }
+            continue;
+        }
+        if (pin) {                                              /* the picked one alone */
+            int k = 0;
+            for (int i = 0; i < hd_outs; i++) if (hd_out[i].pin == pin) hd_out[k++] = hd_out[i];
+            hd_outs = k;
+            if (!k) continue;
+        }
         /* the ring the controller plays: 8 pieces, no interrupts (the worker looks itself) */
         {
             u64 f = irq_save();
-            hd_bdl = (u32 *)page_alloc();
-            hd_buf = (i16 *)pages_alloc(HD_PIECES);
+            if (!hd_bdl) hd_bdl = (u32 *)page_alloc();
+            if (!hd_buf) hd_buf = (i16 *)pages_alloc(HD_PIECES);
             irq_restore(f);
         }
         if (!hd_bdl || !hd_buf) { hd_fail("not enough memory for the sound driver"); return 0; }
@@ -483,11 +513,62 @@ static int hd_try(int c, int digital) {
     return 0;
 }
 
+/* the controller that played: quiet, its pins off, its rings stopped (before another one or pin starts) */
+static void hd_stop(void) {
+    if (!hd_regs) return;
+    if (hd_sd) hd_dma(0);
+    for (int i = 0; i < hd_outs; i++) hd_pin_on(&hd_out[i], 0);
+    wr8(CORBCTL, 0); wr8(RIRBCTL, 0);
+    for (int c = 0; c < hd_n; c++) if (hd_ctl[c].state == HDC_PLAYS) hd_ctl[c].state = HDC_UNUSED;
+}
+
 static void hd_main(void) {
-    for (int digital = 0; digital < 2; digital++)              /* speakers and jacks first, HDMI only if nothing else */
-        for (int c = 0; c < hd_n; c++)
-            if (hd_ctl[c].state != HDC_FAILED && hd_try(c, digital)) { hd_play(); return; }
-    if (!hd_failed) hd_fail("no speaker, headphone or HDMI output found");
+    hd_surveying = 1;                                           /* every output of every controller, once */
+    for (int c = 0; c < hd_n; c++) if (hd_ctl[c].state != HDC_FAILED) hd_try(c, 1, 0);
+    hd_surveying = 0;
+    for (int i = 0; i < hd_choice_n; i++) {
+        u64 f = irq_save();
+        klog("Sound: output %s", hd_choice[i].name);
+        irq_restore(f);
+    }
+    for (;;) {
+        int played = 0;
+        hd_repick = 0;
+        hd_playing = -1;
+        for (int i = 0; i < hd_choice_n && !played; i++)        /* the picked one */
+            if (hd_pick[0] && !strcmp(hd_choice[i].name, hd_pick) && hd_ctl[hd_choice[i].ctl].state != HDC_FAILED &&
+                hd_try(hd_choice[i].ctl, 1, hd_choice[i].pin)) { hd_playing = i; played = 1; }
+        for (int digital = 0; digital < 2 && !played; digital++)   /* by itself: speakers and jacks first, HDMI only if nothing else */
+            for (int c = 0; c < hd_n && !played; c++)
+                if (hd_ctl[c].state != HDC_FAILED && hd_try(c, digital, 0)) played = 1;
+        if (!played) { if (!hd_failed) hd_fail("no speaker, headphone or HDMI output found"); return; }
+        if (hd_playing < 0)                                     /* (by itself: which of the list it is) */
+            for (int i = 0; i < hd_choice_n; i++) if (hd_regs && hd_choice[i].pin == hd_out[0].pin && hd_ctl[hd_choice[i].ctl].state == HDC_PLAYS) hd_playing = i;
+        hd_play();                                              /* (returns for a new pick) */
+        hd_stop();
+    }
+}
+
+/* (sound.c, with the kernel lock) the outputs as text: per line '*' (plays) or ' ', then the name */
+int hda_outputs(char *out, int max) {
+    int n = 0;
+    out[0] = 0;
+    for (int i = 0; i < hd_choice_n; i++) {
+        int l = (int)strlen(hd_choice[i].name);
+        if (n + l + 3 > max) break;
+        out[n++] = i == hd_playing ? '*' : ' ';
+        memcpy(out + n, hd_choice[i].name, (u64)l);
+        n += l;
+        out[n++] = '\n';
+        out[n] = 0;
+    }
+    return hd_choice_n;
+}
+/* (sound.c) a new pick ("" = by itself): the worker starts it at once */
+void hda_pick(const char *name) {
+    format(hd_pick, sizeof(hd_pick), "%s", name);
+    hd_repick = 1;
+    hd_wake();
 }
 
 static void hd_work(void) {
@@ -546,6 +627,10 @@ void sound_service(void) {
         started = 1;
         if (!hd_n) { sound_card_none(0, "This PC has no sound chip Colibri knows yet."); klog("Sound: no HD Audio chip"); return; }
         sound_card_none(1, 0);
+        {                                                       /* the output the person picked before */
+            int type;
+            if (prefs_get("sound.output", &type, hd_pick, sizeof(hd_pick)) < 0 || type != C_PREF_TEXT) hd_pick[0] = 0;
+        }
         if (!(hd_worker = worker_start("Sound", hd_work))) sound_card_gone("Not enough room for the sound driver.");
         return;
     }

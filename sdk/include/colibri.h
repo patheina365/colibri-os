@@ -172,6 +172,8 @@ int c_button_width(const char *label, int min);       /* wide enough for its tra
 int c_name_order(int a_folder, const char *a, int b_folder, const char *b);   /* folders first, then by name (qsort) */
 /* iOS-style switch. Returns 1 = toggled */
 int c_switch(CWindow *win, CUi *ui, int x, int y, int *value);
+void c_wifi_power(int on);      /* Wi-Fi on/off after a switch's knob has slid; c_wifi_power_due() each frame does it */
+int c_wifi_power_due(void);     /* 1 = just switched (read the state again) */
 /* A slider w points wide: drag or click the line; *value from lo to hi. Returns 1 = changed */
 int c_slider(CWindow *win, CUi *ui, int x, int y, int w, int *value, int lo, int hi);
 /* A scroll bar, w points wide (14 is usual): *at = the first line (or point) shown, of total, shown fit
@@ -910,6 +912,9 @@ int c_audio_pause(int h, int pause);
 int c_audio_stop(int h);                    /* throw away what is not played yet */
 void c_audio_close(int h);                  /* plays what is left, then frees it */
 int c_audio_info(CSoundInfo *info);         /* the sound card, its output, the volume */
+int c_audio_outputs(char *text, int max);   /* every speaker, jack and HDMI: a line each, '*' = plays now; how many */
+int c_audio_pick(const char *name);         /* that one plays from now on; 0 or "" = Colibri picks by itself */
+int c_audio_picked(char *name, int max);    /* the picked one ("" = by itself) */
 int c_audio_volume(void);                   /* 0..100, the same for every program */
 void c_audio_set_volume(int percent);
 int c_audio_muted(void);

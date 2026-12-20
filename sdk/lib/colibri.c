@@ -281,6 +281,20 @@ int c_wifi_join(const char *name, const char *password) {
     return ok ? 0 : -1;
 }
 void c_wifi_off(void) { char t[128]; c_wifi(4, t, sizeof(t)); }
+
+/* Wi-Fi on/off from a switch: starting the card takes a moment and the program waits for it, so the knob
+   slides first and the switching happens a little later (c_wifi_power_due, every frame) */
+static int wifi_wish;                                   /* 1 on, 2 off */
+static uint64_t wifi_wish_at;
+void c_wifi_power(int on) { wifi_wish = on ? 1 : 2; wifi_wish_at = c_millis() + 220; c_animate(260); }
+int c_wifi_power_due(void) {
+    char t[256];
+    if (!wifi_wish) return 0;
+    if (c_millis() < wifi_wish_at) { c_animate(60); return 0; }
+    if (wifi_wish == 1) c_wifi(1, t, sizeof(t)); else c_wifi_off();
+    wifi_wish = 0;
+    return 1;
+}
 void c_wifi_forget(void) { char t[128]; c_wifi(9, t, sizeof(t)); }
 int c_devices(int what, char *text, int max) { return (int)c_syscall(SYS_DEVICES, what, (long)text, max, 0, 0); }
 int c_hardware(CHwDevice *list, int max) { return (int)c_syscall(SYS_HARDWARE, (long)list, max, 0, 0, 0); }

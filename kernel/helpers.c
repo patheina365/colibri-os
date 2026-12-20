@@ -1,8 +1,9 @@
 /* Colibri OS -- the screen's helpers: other cores that share big drawing work (the glass) with the screen's core.
 
    One helper per core but the first (at most 7), started with the screen. A helper sleeps until there is drawing
-   to share; then it stays awake and looks for work without stopping, for 300 ms after the last piece, and sleeps
-   again. So the first picture of a drag is the screen's core alone, the ones after it are shared.
+   to share: gfx_parallel opens the job, wakes them and starts on it itself; each helper that is up takes pieces
+   until none are left, looks a moment longer (HELPER_AWAKE_MS, the next job of the same picture), and sleeps
+   again. So the cores are not taken while nothing is drawn (Birdwatcher shows them free).
 
    The work: gfx_parallel(fn, items, arg) cuts 0..items into pieces; whoever is free takes the next one (the
    screen's core too), and it returns when all are done. Lock-free on purpose: the screen's core holds the kernel
@@ -13,7 +14,7 @@
 #include "kernel.h"
 
 #define HELPERS_MAX 7
-#define HELPER_AWAKE_MS 300
+#define HELPER_AWAKE_MS 2
 
 typedef struct {
     GfxPart fn;
@@ -102,14 +103,15 @@ int gfx_helpers_wake(void) {
 void gfx_parallel(GfxPart fn, int items, void *arg) {
     int awake, was_on = irq_enabled();
     if (items <= 0) return;
-    awake = gfx_helpers_wake();                              /* (the sleeping ones: for the next pictures) */
-    if (!awake || !helpers_used || items < 2) { fn(0, items, arg, 0); return; }
+    awake = gfx_helpers_wake();                              /* (they join as they wake: the job is open for them) */
+    (void)awake;
+    if (!helpers || !helpers_used || items < 2) { fn(0, items, arg, 0); return; }
     __atomic_store_n(&par_word, (u64)par_number << 32 | 0xFFFFFFFFu, __ATOMIC_RELEASE);    /* closed while it changes */
     par_number++;
     par_job.fn = fn;
     par_job.arg = arg;
     par_job.items = items;
-    par_job.pieces = items < 4 * (awake + 1) ? items : 4 * (awake + 1);
+    par_job.pieces = items < 4 * (helpers + 1) ? items : 4 * (helpers + 1);   /* (pieces for all: a late one takes the rest) */
     par_done = 0;
     __atomic_store_n(&par_word, (u64)par_number << 32, __ATOMIC_RELEASE);
     if (was_on) raw_cli();

@@ -14,6 +14,25 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.6.0 — 20.12.2026
+
+- **Ton: jeder Ausgang wählbar.** Colibri schaut beim Start alle Soundchips durch (auch HDMI über die
+  Grafikkarte) und merkt sich jeden Lautsprecher-, Kopfhörer-, Line- und HDMI-Ausgang. In Einstellungen ›
+  Ton › „Wiedergabe über“ wählt man einen oder „Automatisch“; im Terminal `sound outputs` und
+  `sound use NAME|auto`. Der Wechsel geht sofort.
+- **Kein 2-Minuten-Hänger mehr beim Ändern von Benutzern:** Ein geändertes Recht oder Passwort wartete,
+  bis *alles* Ungespeicherte auf dem Stick war – direkt nach dem Installieren der Runtimes minutenlang, mit
+  angehaltenem PC. Jetzt speichert es im Hintergrund in Sekunden.
+- **Kein Ruckeln mehr beim Installieren großer Pakete:** Der Installer liest und schreibt in 4-MB-Stücken;
+  der Kern war vorher bis zu 1,7 Sekunden am Stück belegt (jetzt unter 0,2 s).
+- **Sperren geht immer:** Auch ohne Passwort lässt sich der Bildschirm sperren (dann öffnet Enter ihn).
+- **WLAN-Schalter gleitet** auch in der oberen Leiste (das Einschalten wartet, bis der Knopf angekommen ist;
+  gemeinsam im SDK: `c_wifi_power`).
+- **Bildschirm-Helfer schlafen**, wenn nichts zu rechnen ist, statt 300 ms nach jedem Glas-Bild die Kerne zu
+  belegen – Birdwatcher zeigt die Kerne jetzt frei.
+- **Birdwatcher:** Unterprozesse eines Programms (Firefox: einer pro Webseite) stehen in einer Zeile,
+  „Firefox (8)“, mit zusammengezählter Last; Beenden beendet alle.
+
 ## 0.9.5.1 — 20.12.2026
 
 - **Admin ohne Passwort war ausgesperrt:** Wer bei der Einrichtung „Kein Passwort“ wählte, wurde von

@@ -192,6 +192,8 @@ void sound_service(void);                          /* kernel loop: starts the so
 void sound_key(int dir, int held);                 /* the volume keys: 1 louder, -1 quieter, (0, 1) mute on / off, (0, 0) let go */
 int sound_shown(int *muted);                       /* the volume bar on the screen: the volume, -1 = not now */
 int hda_add(int bus, int dev, int fn, u16 vendor, u16 device);
+int hda_outputs(char *out, int max);               /* every output, a line each (hda.c) */
+void hda_pick(const char *name);                   /* "" = by itself */
 int hda_state(int bus, int dev, int fn, const char **driver);   /* C_HW_..., -1 = not one of them */
 u64 random_u64(void);                             /* cpu.c: RDRAND (if there) mixed with the time counter */
 void random_bytes(void *out, u64 n);
@@ -498,6 +500,7 @@ int fat_read_span(const u32 *chain, u32 n, u64 pos, u64 len, u8 *dst, int *busy)
 u8 *fat_read_file_now(const char *path, u64 *size, int *busy);   /* fat_read_file without waiting (*busy = 1: try again) */
 void syscall_again(void);                           /* the running system call cannot go on now: it runs again a moment later */
 int fat_deleted(Node *n);          /* 0 = it will be gone on the stick too; -1 = no room: do not delete */
+void fat_save_background(void);    /* on the stick soon, without waiting (fat.c) */
 int fat_flush(void);               /* save everything now; 0 = ok */
 u8 *fat_read_file(const char *path, u64 *size);   /* a file from where Colibri was started, into fresh pages; 0 = no */
 void fat_save_log(void);           /* the log onto the stick now (before a risky step) */
@@ -601,6 +604,7 @@ int process_start(const char *path);
 int process_start_with(const char *path, const char *arg);
 int process_start_args(const char *path, int argc, const char *const *argv, const void *setup);   /* setup: StartSetup (process.c) or 0 */
 void process_allow_sudo(int pid, u64 ms);         /* only for programs the kernel starts itself */
+int user_string(u64 a, char *dst, int max);       /* a text from the running program: 0 = not readable */
 int process_sudo_now(void);                        /* the running program may use sudo now (typed it, or no password to type) */
 void process_kill(int pid, const char *reason);
 void process_reap(void);

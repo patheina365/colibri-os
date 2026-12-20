@@ -613,16 +613,8 @@ static void draw_wifi(void) {
     if (h != wifi.h) { c_window_resize(&wifi, WIFI_W, h); }
     c_fill(&wifi, 0, 0, wifi.w, wifi.h, C_RGBA(0, 0, 0, 0));    /* the system draws the glass below */
     c_text(&wifi, 18, y + 8, c_tr(wst.card ? "Wi-Fi" : "Network"), C_FONT_BOLD, c_theme.text);
-    if (wst.card && wst.card != 3 && c_switch(&wifi, &ui_wifi, wifi.w - 18 - 52, y + 4, &value)) {
-        char t[256];
-        if (value) {                                        /* switch on: starts the card and looks (takes a moment) */
-            c_text(&wifi, 18, y + 44, c_tr("Switching on ..."), C_FONT_NORMAL, c_theme.text_dim);
-            c_present(&wifi);
-            c_wifi(1, t, sizeof(t));
-        } else c_wifi_off();
-        wifi_poll();
-        return;
-    }
+    if (wst.card && wst.card != 3 && c_switch(&wifi, &ui_wifi, wifi.w - 18 - 52, y + 4, &value)) c_wifi_power(value);
+    if (c_wifi_power_due()) { wifi_poll(); return; }        /* (the knob slid first; switching on takes a moment) */
     y += 40;
     if (wnet.state && !wnet.wifi) {                         /* the cable */
         CColor dot = wnet.state == 3 ? C_RGB(52, 199, 89) : wnet.state == 2 ? C_RGB(255, 159, 10) : C_RGB(142, 142, 147);

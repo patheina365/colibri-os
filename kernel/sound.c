@@ -343,6 +343,24 @@ i64 sound_syscall(u64 what, u64 a, u64 b) {
         if (!(s = snd_app_fd((int)a))) return -C_EBADF;
         snd_drop(s);
         return 0;
+    case C_SOUND_OUTPUTS:
+        if (b < 1 || b > 4096 || !user_ok(a, b)) return -C_EFAULT;
+        return hda_outputs((char *)a, (int)b);
+    case C_SOUND_PICKED: {
+        char t[64];
+        if (b < 1 || b > 4096 || !user_ok(a, b)) return -C_EFAULT;
+        if (prefs_get("sound.output", 0, t, sizeof(t)) < 0) t[0] = 0;     /* (a text: ends with 0) */
+        format((char *)a, (int)b, "%s", t);
+        return 0;
+    }
+    case C_SOUND_PICK: {
+        char t[64];
+        if (!user_string(a, t, sizeof(t))) return -C_EFAULT;
+        prefs_set("sound.output", C_PREF_TEXT, t, (int)strlen(t));
+        hda_pick(t);
+        klog("Sound: %s", t[0] ? t : "the output is picked by itself");
+        return 0;
+    }
     }
     return -C_EINVAL;
 }

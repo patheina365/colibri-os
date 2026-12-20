@@ -46,6 +46,12 @@ static int chardev_register(CharDev *d) { (void)d; return 0; }
 static u64 pages_alloc(u64 n) { return (u64)calloc(n, PAGE_SIZE); }
 static i64 prefs_get_int(const char *k, i64 fallback) { (void)k; return fallback; }
 static void prefs_set_int(const char *k, int type, i64 v) { (void)k; (void)type; (void)v; }
+static int prefs_get(const char *k, int *type, void *out, int max) { (void)k; (void)type; (void)out; (void)max; return -1; }
+static int prefs_set(const char *k, int type, const void *v, int len) { (void)k; (void)type; (void)v; (void)len; return 0; }
+static int user_string(u64 a, char *dst, int max) { snprintf(dst, max, "%s", (const char *)a); return 1; }
+static char picked[64];                                 /* (the driver's side: hda.c) */
+static int hda_outputs(char *out, int max) { snprintf(out, max, "*Speakers (Test)\n"); return 1; }
+static void hda_pick(const char *name) { snprintf(picked, sizeof(picked), "%s", name); }
 #define format snprintf
 static char last_log[300];
 static void klog(const char *fmt, ...) { va_list va; va_start(va, fmt); vsnprintf(last_log, sizeof(last_log), fmt, va); va_end(va); }

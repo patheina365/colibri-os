@@ -90,6 +90,8 @@ def main():
         dev = "coreaudio,id=snd0" if a == "mac" else "wav,id=snd0,path=" + os.path.abspath(a)
         cmd += ["-audiodev", dev + ",out.frequency=48000,out.channels=2,out.format=s16",
                 "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=snd0"]
+        if os.environ.get("COLIBRI_AUDIO_TWO"):   # a second sound chip (like the graphics card's HDMI): to pick between
+            cmd += ["-device", "ich9-intel-hda,id=hda2", "-device", "hda-duplex,audiodev=snd0,bus=hda2.0"]
     if os.environ.get("COLIBRI_BATTERY"):      # an ACPI table with a pretend battery (tools/test_battery.py)
         cmd += ["-acpitable", "file=" + os.environ["COLIBRI_BATTERY"]]
     if os.environ.get("COLIBRI_EDU"):          # QEMU's teaching device: tests that MSI arrives

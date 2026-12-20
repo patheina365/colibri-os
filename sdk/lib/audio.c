@@ -15,6 +15,9 @@
 
 int c_audio_open(int rate, int channels) { return (int)c_syscall(SYS_SOUND, C_SOUND_OPEN, rate, channels, 0, 0); }
 int c_audio_info(CSoundInfo *info) { return (int)c_syscall(SYS_SOUND, C_SOUND_INFO, (long)info, 0, 0, 0); }
+int c_audio_outputs(char *text, int max) { return (int)c_syscall(SYS_SOUND, C_SOUND_OUTPUTS, (long)text, max, 0, 0); }
+int c_audio_pick(const char *name) { return (int)c_syscall(SYS_SOUND, C_SOUND_PICK, (long)(name ? name : ""), 0, 0, 0); }
+int c_audio_picked(char *name, int max) { return (int)c_syscall(SYS_SOUND, C_SOUND_PICKED, (long)name, max, 0, 0); }
 int c_audio_room(int h) { return (int)c_syscall(SYS_SOUND, C_SOUND_ROOM, h, 0, 0, 0); }
 int c_audio_waiting(int h) { return (int)c_syscall(SYS_SOUND, C_SOUND_WAITING, h, 0, 0, 0); }
 int c_audio_pause(int h, int pause) { return (int)c_syscall(SYS_SOUND, C_SOUND_PAUSE, h, pause, 0, 0); }

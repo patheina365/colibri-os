@@ -1218,6 +1218,8 @@ static int fetch_string(u64 a, char *dst, int max) {
     return 1;
 }
 
+int user_string(u64 a, char *dst, int max) { return fetch_string(a, dst, max); }   /* (for other parts of the kernel) */
+
 /* A path from a program: relative ones start at its folder (cwd); "." and ".." are worked out */
 /* A path from a program: made whole (relative to its folder, . and ..).
    1 = fine, 0 = bad address, -1 = not allowed (another user's folder) */

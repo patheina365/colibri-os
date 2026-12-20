@@ -396,6 +396,9 @@ typedef struct {
 #define C_SOUND_WAITING  3   /* (fd) -> frames written but not heard yet */
 #define C_SOUND_PAUSE    4   /* (fd, 1 = pause / 0 = go on) */
 #define C_SOUND_STOP     5   /* (fd) throw away what is not played yet */
+#define C_SOUND_OUTPUTS  6   /* (text, size): every output, a line each: '*' (plays now) or ' ', the name -> how many */
+#define C_SOUND_PICK     7   /* (name): that output plays from now on; "" = Colibri picks by itself */
+#define C_SOUND_PICKED   8   /* (text, size): the picked output's name, "" = by itself */
 enum { C_SOUND_NONE, C_SOUND_WAIT, C_SOUND_WORKS, C_SOUND_FAILED };
 typedef struct {
     int state;                  /* C_SOUND_... */

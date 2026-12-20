@@ -605,3 +605,10 @@ The one you sign in with now
 = Mit dem du dich jetzt anmeldest
 Type a new password: without sudo it cannot be taken away.
 = Gib ein neues Passwort ein: ohne sudo kann es nicht entfernt werden.
+
+PLAY ON
+= WIEDERGABE ÜBER
+Automatic
+= Automatisch
+plays now
+= spielt gerade

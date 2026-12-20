@@ -1898,7 +1898,8 @@ static void draw_lock(void) {
 static void lock_dirty(void) { mark_over(screen_w / 2 - 260, lock_avatar_y() + 120, 520, 100); }
 
 int compositor_lock(void) {
-    if (!lock_possible()) return -C_EPERM;
+    if (!users_count() || !prefs_get_int("system.setup_done", 0)) return -C_EPERM;   /* (lock_possible: only at switch-on --
+                                                                   asked for, the screen always locks: without a password Enter opens it) */
     if (locked) return 0;
     lock_sel = users_current();
     build_lock_bg();
@@ -2671,7 +2672,7 @@ static void handle_key(InputEvent *e) {
     if (force_quit_key(e)) return;
     if (dnd.state == 1 && e->key == K_ESC) { dnd_cancel(); return; }   /* carrying: Esc lets it go nowhere */
     if ((e->key == 'l' || e->key == 'L') && e->ctrl && e->alt) {   /* Ctrl+Alt+L: lock */
-        if (compositor_lock() < 0) toast(tr("To lock the screen, give yourself a password first: Settings > Users."));
+        compositor_lock();
         return;
     }
     if (setup_mode && (e->key == K_SUPER || e->key == K_SUPER_OPEN || (e->key == ' ' && e->alt))) return;

@@ -45,7 +45,8 @@ static int user_same(const char *a, const char *b) {
 
 static void users_save(void) {
     if (node_put(USERS_FILE, users, (u64)user_n * sizeof(UserRec)) < 0) return;
-    if (fat_on) fat_flush();                    /* accounts: on the stick at once, not a minute later */
+    fat_save_background();                      /* accounts: on the stick within seconds -- without stopping the PC
+                                                   while a big saving runs (fat_flush would wait for it, lock held) */
 }
 
 /* /users/<name>/documents ... exist */

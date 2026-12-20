@@ -198,7 +198,16 @@ static int load_package(const char *path) {
     pkg_size = ftell(f);
     fseek(f, 0, SEEK_SET);
     pkg = malloc(pkg_size > 0 ? pkg_size : 1);
-    if (!pkg || fread(pkg, 1, pkg_size, f) != (size_t)pkg_size) { fclose(f); snprintf(problem, sizeof(problem), "%s", c_tr("The package could not be read.")); return -1; }
+    {                                                   /* in pieces of 4 MB: one read of 300 MB (Firefox) keeps the
+                                                           kernel busy fetching it from the stick, and the screen still */
+        long done = 0;
+        while (pkg && done < pkg_size) {
+            size_t n = pkg_size - done > (4l << 20) ? (4u << 20) : (size_t)(pkg_size - done);
+            if (fread(pkg + done, 1, n, f) != n) break;
+            done += (long)n;
+        }
+        if (!pkg || done != pkg_size) { fclose(f); snprintf(problem, sizeof(problem), "%s", c_tr("The package could not be read.")); return -1; }
+    }
     fclose(f);
     head = (PkgHeader *)pkg;
     if (pkg_size < (long)sizeof(PkgHeader) || memcmp(head->magic, "COLIBPKG", 8) || head->format < 1 || head->format > 2) {
@@ -295,8 +304,17 @@ static void work(void) {
         snprintf(p, sizeof(p), "%s/%s", app_dir, f->path);
         c_make_folders(p);
         o = fopen(p, "w");
-        if (!o || fwrite(data, 1, f->size, o) != f->size) {
-            if (o) fclose(o);
+        {                                               /* in pieces of 4 MB: one big write keeps the kernel busy
+                                                           (and the screen still) for a second and more */
+            uint64_t done = 0;
+            while (o && done < f->size) {
+                size_t n = f->size - done > (4u << 20) ? (4u << 20) : (size_t)(f->size - done);
+                if (fwrite(data + done, 1, n, o) != n || fflush(o)) break;
+                done += n;
+            }
+            if (o && done != f->size) { fclose(o); o = 0; }
+        }
+        if (!o) {
             snprintf(problem, sizeof(problem), c_tr("Could not write %s (stick full or not allowed)."), f->path);
             c_remove_all(app_dir);
             step = S_PROBLEM;

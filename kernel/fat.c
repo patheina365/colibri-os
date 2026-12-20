@@ -1017,6 +1017,11 @@ static void fat_save_soon(void) {
     worker_wake(fat_worker);
 }
 
+/* (anyone, with the lock) on the stick within seconds, without waiting for it: the saving worker does it.
+   fat_flush waits -- with the kernel lock held that stops the whole PC while a big saving runs (after
+   installing the runtimes: minutes) */
+void fat_save_background(void) { if (fat_on) fat_save_soon(); }
+
 /* The log as LOG_FILE on the stick: when something goes wrong on a real PC,
    plug the stick into another computer and read it there */
 static void write_log(const char *file) {

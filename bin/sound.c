@@ -4,7 +4,9 @@
      sound up / down       10 louder / quieter
      sound mute / unmute
      sound test            two short notes
-     sound play FILE.wav   a WAV file (PCM, 8 or 16 bits, mono or stereo, any rate) */
+     sound play FILE.wav   a WAV file (PCM, 8 or 16 bits, mono or stereo, any rate)
+     sound outputs         every speaker, jack and HDMI (* = plays now)
+     sound use NAME|auto   play on that one (a part of its name is enough), or let Colibri pick */
 #include "common.h"
 #include <strings.h>
 
@@ -76,6 +78,36 @@ int main(int argc, char **argv) {
     } else if (!strcasecmp(a, "test")) {
         int r = c_audio_test();
         if (r < 0) { fail("%s", why(r)); return 1; }
+    } else if (!strcasecmp(a, "outputs")) {
+        char list[1024], picked[64];
+        if (c_audio_outputs(list, sizeof(list)) < 0) { fail("%s", c_tr("sound: the system does not answer")); return 1; }
+        if (c_audio_picked(picked, sizeof(picked)) < 0) picked[0] = 0;
+        out(COL_DIM, "%s", picked[0] ? c_tr("Picked by you:") : c_tr("Colibri picks by itself (sound use NAME to choose):"));
+        for (char *p = list; *p; ) {
+            char *e = strchr(p, '\n');
+            if (e) *e = 0;
+            out(p[0] == '*' ? COL_GREEN : COL_TEXT, "%s %s%s", p[0] == '*' ? "*" : " ", p + 1, !strcmp(p + 1, picked) ? c_tr("  (picked)") : "");
+            if (!e) break;
+            p = e + 1;
+        }
+        return out_failed;
+    } else if (!strcasecmp(a, "use")) {
+        char list[1024], *hit = 0;
+        int hits = 0;
+        if (argc < 3) { fail("%s", c_tr("which one? sound outputs lists them; sound use auto lets Colibri pick")); return 1; }
+        if (!strcasecmp(argv[2], "auto")) { c_audio_pick(""); status(); return out_failed; }
+        if (c_audio_outputs(list, sizeof(list)) < 0) list[0] = 0;
+        for (char *p = list; *p; ) {
+            char *e = strchr(p, '\n');
+            if (e) *e = 0;
+            if (strcasestr(p + 1, argv[2])) { hit = p + 1; hits++; }
+            if (!e) break;
+            p = e + 1;
+        }
+        if (hits != 1) { fail("%s", c_tr(hits ? "more than one fits -- a longer part of the name, please" : "no output by that name (sound outputs lists them)")); return 1; }
+        c_audio_pick(hit);
+        out(COL_GREEN, c_tr("Plays on %s from now on."), hit);    /* (the switch takes a moment: no old status) */
+        return out_failed;
     } else if (!strcasecmp(a, "play")) {
         if (argc < 3) { fail("%s", c_tr("which file? e.g. sound play /Documents/ring.wav")); return 1; }
         return play(argv[2]);

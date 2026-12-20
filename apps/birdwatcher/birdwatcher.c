@@ -211,11 +211,34 @@ static int name_cmp(const char *a, const char *b) {       /* a = A: "birdwatcher
     }
 }
 
+/* One program, one row: the processes a program starts from itself (Firefox: one per website, Chrome does the
+   same) are folded into the one that started them, with their processor and memory added -- like the Windows
+   Task Manager. head_of[i] = the row process i belongs to; for a row: how many, and the sums */
+static int head_of[64], members[64], group_cpu[64];
+static unsigned long long group_mem[64];
+static void fold(void) {
+    for (int i = 0; i < nprocs; i++) { members[i] = 0; group_cpu[i] = 0; group_mem[i] = 0; }
+    for (int i = 0; i < nprocs; i++) {
+        int h = i;
+        for (int depth = 0; depth < 8; depth++) {       /* up to the first one of this program */
+            int up = -1;
+            for (int j = 0; j < nprocs; j++)
+                if (procs[j].pid == procs[h].parent && j != h && procs[j].path[0] && !strcmp(procs[j].path, procs[h].path)) up = j;
+            if (up < 0) break;
+            h = up;
+        }
+        head_of[i] = h;
+        members[h]++;
+        group_cpu[h] += cpu_tenths[i];
+        group_mem[h] += procs[i].memory;
+    }
+}
+
 static int cmp(const void *a, const void *b) {
     int i = *(const int *)a, j = *(const int *)b;
     if (sort_by == SORT_NAME) return name_cmp(procs[i].name, procs[j].name);
-    if (sort_by == SORT_MEMORY) return procs[j].memory > procs[i].memory ? 1 : procs[j].memory < procs[i].memory ? -1 : 0;
-    if (cpu_tenths[j] != cpu_tenths[i]) return cpu_tenths[j] - cpu_tenths[i];
+    if (sort_by == SORT_MEMORY) return group_mem[j] > group_mem[i] ? 1 : group_mem[j] < group_mem[i] ? -1 : 0;
+    if (group_cpu[j] != group_cpu[i]) return group_cpu[j] - group_cpu[i];
     return name_cmp(procs[i].name, procs[j].name);
 }
 
@@ -226,10 +249,12 @@ static int cmp(const void *a, const void *b) {
 static int build_rows(void) {
     static int kept[64], nkept;
     int rows = 0;
+    fold();
     for (int k = 0; k < nkept; k++)
-        for (int i = 0; i < nprocs; i++) if (procs[i].pid == kept[k]) order[rows++] = i;
+        for (int i = 0; i < nprocs; i++) if (procs[i].pid == kept[k] && head_of[i] == i) order[rows++] = i;
     for (int i = 0; i < nprocs; i++) {
-        int there = procs[i].system && !strcmp(procs[i].name, "Idle");      /* idle time is not a program */
+        int there = (procs[i].system && !strcmp(procs[i].name, "Idle")) || head_of[i] != i;   /* idle time is not a program;
+                                                                           a program's own helpers are in its row */
         for (int k = 0; k < nkept && !there; k++) there = procs[i].pid == kept[k];
         if (!there) order[rows++] = i;
     }
@@ -248,6 +273,7 @@ static void end_selected(void) {
     CProcess *p = selected();
     int r;
     if (!p) return;
+    for (int i = 0; i < nprocs; i++) if (&procs[i] != p && procs[head_of[i]].pid == p->pid) c_kill(procs[i].pid);   /* its helpers too */
     r = c_kill(p->pid);
     if (r == 0) { snprintf(message, sizeof(message), c_tr("%s was ended."), p->name); message_color = c_theme.text_dim; selected_pid = -1; }
     else if (r == -C_EPERM) { snprintf(message, sizeof(message), c_tr("%s is part of Colibri: it needs the password."), p->name); message_color = RED; }
@@ -315,10 +341,11 @@ static void programs_page(int top) {
         else if ((k & 1)) c_round_rect(&win, x, y, w, ROW, 8, (c_theme.surface & 0x00FFFFFFu) | 0x50000000u);
         {
             CColor tc = sel ? c_theme.accent_text : c_theme.text, dim = sel ? c_theme.accent_text : c_theme.text_dim;
-            c_text(&win, x + 12, ty, p->name, C_FONT_NORMAL, tc);
-            snprintf(t, sizeof(t), "%d.%d %%", cpu_tenths[order[k]] / 10, cpu_tenths[order[k]] % 10);
-            c_text_right(&win, c_cpu, ty, t, C_FONT_NORMAL, !sel && cpu_tenths[order[k]] >= 500 ? ORANGE : tc);
-            c_size_text(t, sizeof(t), p->memory);
+            if (members[order[k]] > 1) { snprintf(t, sizeof(t), "%s (%d)", p->name, members[order[k]]); c_text(&win, x + 12, ty, t, C_FONT_NORMAL, tc); }
+            else c_text(&win, x + 12, ty, p->name, C_FONT_NORMAL, tc);
+            snprintf(t, sizeof(t), "%d.%d %%", group_cpu[order[k]] / 10, group_cpu[order[k]] % 10);
+            c_text_right(&win, c_cpu, ty, t, C_FONT_NORMAL, !sel && group_cpu[order[k]] >= 500 ? ORANGE : tc);
+            c_size_text(t, sizeof(t), group_mem[order[k]]);
             c_text_right(&win, c_mem, ty, t, C_FONT_NORMAL, tc);
             c_text_right(&win, c_kind, ty, c_tr(p->system ? "System" : "App"), C_FONT_NORMAL, dim);
         }

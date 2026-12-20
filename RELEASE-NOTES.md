@@ -258,3 +258,16 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **One's own password without an administrator:** a user without the sudo right changes their password with
   their old one.
 - **SSH pairing:** the code prompt says to use the name of the person signed in at the PC (without naming them).
+
+## 0.9.6.0
+
+- **Sound: pick any output.** Every speaker, headphone, line and HDMI output of every sound chip is found at the
+  start; Settings > Sound > "Play on" picks one or "Automatic" (Terminal: `sound outputs`, `sound use NAME|auto`).
+- **No 2-minute freeze when changing users:** a changed right or password waited until everything unsaved was on
+  the stick, with the PC stopped. It is saved in the background now.
+- **No stutter while installing big packages:** the installer reads and writes in 4 MB pieces (the kernel was
+  busy for up to 1.7 s at a time, now under 0.2 s).
+- **Locking always works**, also without a password (Enter opens it then).
+- **The Wi-Fi switch slides** in the top bar too (`c_wifi_power` in the SDK).
+- **Screen helpers sleep** when there is nothing to draw instead of holding the cores.
+- **Birdwatcher:** a program's own processes (Firefox: one per website) are one row, "Firefox (8)".
