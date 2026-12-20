@@ -176,6 +176,7 @@ enum { C_CLIPBOARD_SET, C_CLIPBOARD_GET };      /* GET: -> the whole length, eve
 
 /* Services: programs that run for others (kernel/services.c). Each package can bring one: service.txt */
 #define SYS_MEMINFO         598 /* (&CMemInfo): where the working memory goes */
+#define SYS_CURSOR_IMAGE    599 /* (window, pixels, w | h << 16, hx | hy << 16): its own mouse pointer over it (0 = Colibri's) */
 #define SYS_SERVICES        597 /* (C_SERVICES_GET, index, 0, &CService) -> how many there are; (C_SERVICES_..., 0, name, 0): sudo */
 enum { C_SERVICES_GET, C_SERVICES_START, C_SERVICES_STOP, C_SERVICES_OFF, C_SERVICES_ON };
 enum { C_SERVICE_ALWAYS, C_SERVICE_NEEDED, C_SERVICE_KNOCK };                      /* when it starts */

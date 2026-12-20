@@ -86,6 +86,8 @@ typedef struct Surface {
     struct Surface *kids[16];           /* its own subsurfaces, bottom first */
     int nkids;
     int geo_x, geo_y, geo_w, geo_h;     /* xdg window geometry: the part that is the window (no shadow around); w 0 = all */
+    uint32_t *cur_px;                   /* a pointer surface: its picture (copied: the buffer goes back at once) */
+    int cur_w, cur_h;
 } Surface;
 
 struct Client {
@@ -100,6 +102,8 @@ struct Client {
     unsigned cap;
     unsigned pointers[8], keyboards[8], outputs[8];
     int npointers, nkeyboards, noutputs;
+    unsigned cursor;                    /* its mouse pointer: a surface (0 = none), and where its tip is */
+    int cursor_hx, cursor_hy;
     int gone;
 };
 
@@ -354,6 +358,29 @@ static void window_open(Surface *s, int w, int h) {
     if (resizable && (s->win.w != w || s->win.h != h)) configure(s, s->win.w, s->win.h);   /* it was made smaller to fit */
 }
 
+/* The program's own mouse pointer onto the window under the mouse (Colibri draws it over that window) */
+static void cursor_apply(Client *c) {
+    Surface *cs = c->cursor ? obj_data(c, c->cursor, T_SURFACE) : 0;
+    if (!pointer_at || pointer_at->c != c || !pointer_at->open) return;
+    if (cs && cs->cur_px) c_cursor_image(&pointer_at->win, cs->cur_px, cs->cur_w, cs->cur_h, c->cursor_hx, c->cursor_hy);
+    else c_cursor_image(&pointer_at->win, 0, 0, 0, 0, 0);
+}
+
+/* A pointer surface's new picture: kept in points (a fine buffer, scale 2, is taken every other pixel) */
+static void cursor_keep(Surface *s, Buffer *b) {
+    int bs = s->scale > 0 ? s->scale : 1, w = b->w / bs, h = b->h / bs;
+    if (!b->pool || !b->pool->map || (size_t)b->off + (size_t)b->stride * (size_t)b->h > b->pool->size) return;
+    if (w < 1 || h < 1 || w > 64 || h > 64) return;
+    free(s->cur_px);
+    if (!(s->cur_px = malloc((size_t)w * h * 4))) return;
+    for (int y = 0; y < h; y++) {
+        const uint32_t *src = (const uint32_t *)(b->pool->map + b->off + (size_t)(y * bs) * b->stride);
+        for (int x = 0; x < w; x++) s->cur_px[y * w + x] = b->format == 1 ? src[x * bs] | 0xFF000000u : src[x * bs];
+    }
+    s->cur_w = w;
+    s->cur_h = h;
+}
+
 static void release(Buffer *b) {
     if (!b) return;
     w_begin(b->c, b->id, 0); w_end();                 /* wl_buffer.release: the program may draw into it again */
@@ -376,6 +403,9 @@ static void commit(Surface *s) {
         else if (s->win.w != w || s->win.h != h) c_window_resize(&s->win, w, h);
         s->shown = b;
         compose(s);
+    } else if (s->attached && b && s->role == ROLE_CURSOR) {   /* a mouse pointer's picture */
+        cursor_keep(s, b);
+        for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i].used && clients[i].cursor == s->id && &clients[i] == s->c) cursor_apply(s->c);
     } else if (s->attached && s->role == ROLE_SUB) {    /* a part of a window: the window is drawn again */
         s->shown = b;
         compose(root_of(s));
@@ -397,6 +427,8 @@ static void commit(Surface *s) {
 }
 
 static void surface_gone(Surface *s) {
+    free(s->cur_px);
+    s->cur_px = 0;
     if (s->open) c_window_close(&s->win);
     sub_detach(s);
     for (int i = 0; i < s->nkids; i++) s->kids[i]->parent = 0;
@@ -577,9 +609,14 @@ static void request(Client *c, unsigned id, int op, R *r) {
             sid = r_u32(r);
             cs = sid ? obj_data(c, sid, T_SURFACE) : 0;
             if (cs && cs->role == ROLE_NONE) cs->role = ROLE_CURSOR;
-            if (pointer_at && pointer_at->c == c) {
-                pointer_at->hide_cursor = !sid;
-                c_cursor_show(sid != 0);                /* no picture: it hides the mouse (games) */
+            c->cursor = sid;
+            c->cursor_hx = r_i32(r);
+            c->cursor_hy = r_i32(r);
+            if (pointer_at && pointer_at->c == c) {     /* no picture: it hides the mouse (games). Not for X11: Xwayland
+                                                           says "none" for every window without a pointer of its own */
+                pointer_at->hide_cursor = !sid && !c->xwayland;
+                c_cursor_show(!pointer_at->hide_cursor);
+                cursor_apply(c);
             }
         } else if (op == 1) { list_drop(c->pointers, &c->npointers, id); delete_id(c, id); }
         break;
@@ -795,8 +832,9 @@ static void pointer_enter(Surface *s, int x, int y) {
             if (obj_get(pointer_at->c, pointer_at->c->pointers[i])->version >= 5) { w_begin(pointer_at->c, pointer_at->c->pointers[i], 5); w_end(); }
         }
     pointer_at = s;
+    c_cursor_show(!s || !s->hide_cursor);               /* (the mouse left our windows: it is everyone's again) */
     if (!s) return;
-    c_cursor_show(!s->hide_cursor);
+    cursor_apply(s->c);                                 /* its program's own pointer over this window too */
     for (int i = 0; i < s->c->npointers; i++) {
         w_begin(s->c, s->c->pointers[i], 0); w_u32(serial++); w_u32(s->id); w_i32((x + s->geo_x) * 256); w_i32((y + s->geo_y) * 256); w_end();
         if (obj_get(s->c, s->c->pointers[i])->version >= 5) { w_begin(s->c, s->c->pointers[i], 5); w_end(); }

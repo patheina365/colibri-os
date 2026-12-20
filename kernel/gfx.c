@@ -26,7 +26,17 @@ static void pgfx_clip(int x, int y, int w, int h) {
 #include "cursor_data.h"
 static int gfx_cursor_x = -100, gfx_cursor_y = -100;    /* top left of the image */
 static int gfx_cursor_hidden;                            /* an app hid it (cursor_hide) */
-static int gfx_cursor_shape;                             /* 0 arrow, 1-4 double arrows (cursor_data.h) */
+static int gfx_cursor_shape;                             /* 0 arrow, 1-4 double arrows (cursor_data.h), CURSOR_SHAPES: a program's own */
+#define CURSOR_OWN_MAX 128                                /* a program's own pointer: at most this big (real pixels) */
+static u32 gfx_cursor_own[CURSOR_OWN_MAX * CURSOR_OWN_MAX];
+static int gfx_own_w, gfx_own_h, gfx_own_hx, gfx_own_hy;
+/* the pointer drawn now: its size and tip in real pixels, and its picture */
+static int cur_w(void) { return gfx_cursor_shape == CURSOR_SHAPES ? gfx_own_w : CURSOR_W * gfx_scale; }
+static int cur_h(void) { return gfx_cursor_shape == CURSOR_SHAPES ? gfx_own_h : CURSOR_H * gfx_scale; }
+static const u32 *cur_img(void) {
+    if (gfx_cursor_shape == CURSOR_SHAPES) return gfx_cursor_own;
+    return gfx_scale == 2 ? cursor_images_2x[gfx_cursor_shape] : cursor_images[gfx_cursor_shape];
+}
 static int gfx_mouse_x = -100, gfx_mouse_y = -100;      /* where the mouse really is (pixels) */
 
 static inline u32 gfx_blend(u32 d, u32 s, u32 a) {
@@ -614,9 +624,9 @@ static void present_line(int y, int x0, int x1) {
         }
     }
     /* Mouse cursor on top, blended softly with the picture */
-    if (cr >= 0 && cr < CURSOR_H * gfx_scale && !gfx_cursor_hidden) {
-        int cw = CURSOR_W * gfx_scale;
-        const u32 *img = (gfx_scale == 2 ? cursor_images_2x[gfx_cursor_shape] : cursor_images[gfx_cursor_shape]) + cr * cw;
+    if (cr >= 0 && cr < cur_h() && !gfx_cursor_hidden) {
+        int cw = cur_w();
+        const u32 *img = cur_img() + cr * cw;
         for (x = 0; x < cw; x++) {
             int px = gfx_cursor_x + x;
             u32 c = img[x], p;
@@ -692,13 +702,13 @@ static void p_cursor_set(int x, int y) {
     int ox = gfx_cursor_x, oy = gfx_cursor_y;
     gfx_mouse_x = x;
     gfx_mouse_y = y;
-    x -= cursor_hot[gfx_cursor_shape][0] * gfx_scale;         /* the tip (or middle) is at the mouse position */
-    y -= cursor_hot[gfx_cursor_shape][1] * gfx_scale;
+    x -= gfx_cursor_shape == CURSOR_SHAPES ? gfx_own_hx : cursor_hot[gfx_cursor_shape][0] * gfx_scale;   /* the tip (or middle) */
+    y -= gfx_cursor_shape == CURSOR_SHAPES ? gfx_own_hy : cursor_hot[gfx_cursor_shape][1] * gfx_scale;   /* is at the mouse */
     if (x == gfx_cursor_x && y == gfx_cursor_y) return;
     gfx_cursor_x = x;
     gfx_cursor_y = y;
-    present_area(ox, oy, ox + CURSOR_W * gfx_scale, oy + CURSOR_H * gfx_scale);   /* old spot: restore */
-    present_area(x, y, x + CURSOR_W * gfx_scale, y + CURSOR_H * gfx_scale);       /* new spot: draw */
+    present_area(ox, oy, ox + CURSOR_OWN_MAX, oy + CURSOR_OWN_MAX);   /* old spot: restore (as big as a pointer can be) */
+    present_area(x, y, x + cur_w(), y + cur_h());                     /* new spot: draw */
 }
 
 /* --- Smooth shapes anywhere (positions in 1/256 pixel) ----------------------
@@ -841,7 +851,7 @@ void cursor_hide(int hidden) {
     hidden = !!hidden;
     if (hidden == gfx_cursor_hidden) return;
     gfx_cursor_hidden = hidden;
-    present_area(gfx_cursor_x, gfx_cursor_y, gfx_cursor_x + CURSOR_W * gfx_scale, gfx_cursor_y + CURSOR_H * gfx_scale);
+    present_area(gfx_cursor_x, gfx_cursor_y, gfx_cursor_x + cur_w(), gfx_cursor_y + cur_h());
 }
 /* 0 arrow, 1 left-right, 2 up-down, 3 top-left/bottom-right, 4 top-right/bottom-left */
 void cursor_shape(int shape) {
@@ -850,6 +860,26 @@ void cursor_shape(int shape) {
     gfx_cursor_shape = shape;
     gfx_cursor_x = -100000;                                   /* (so p_cursor_set draws it again) */
     p_cursor_set(gfx_mouse_x, gfx_mouse_y);
-    present_area(ox, oy, ox + CURSOR_W * gfx_scale, oy + CURSOR_H * gfx_scale);
+    present_area(ox, oy, ox + CURSOR_OWN_MAX, oy + CURSOR_OWN_MAX);
+}
+/* A program's own pointer (over its window): w x h points, tip at hx, hy; drawn twice as big on a fine screen.
+   The same picture again costs nothing (it is compared). */
+void cursor_own(const u32 *px, int w, int h, int hx, int hy) {
+    int S2 = gfx_scale, ox = gfx_cursor_x, oy = gfx_cursor_y;
+    if (w < 1 || h < 1 || w * S2 > CURSOR_OWN_MAX || h * S2 > CURSOR_OWN_MAX) return;
+    if (gfx_cursor_shape == CURSOR_SHAPES && gfx_own_w == w * S2 && gfx_own_h == h * S2 &&
+        gfx_own_hx == hx * S2 && gfx_own_hy == hy * S2) {
+        int same = 1;
+        for (int j = 0; j < h && same; j++)
+            for (int i = 0; i < w && same; i++) same = gfx_cursor_own[(j * S2) * gfx_own_w + i * S2] == px[j * w + i];
+        if (same) return;
+    }
+    for (int j = 0; j < h * S2; j++)
+        for (int i = 0; i < w * S2; i++) gfx_cursor_own[j * (w * S2) + i] = px[(j / S2) * w + i / S2];
+    gfx_own_w = w * S2; gfx_own_h = h * S2; gfx_own_hx = hx * S2; gfx_own_hy = hy * S2;
+    gfx_cursor_shape = CURSOR_SHAPES;
+    gfx_cursor_x = -100000;
+    p_cursor_set(gfx_mouse_x, gfx_mouse_y);
+    present_area(ox, oy, ox + CURSOR_OWN_MAX, oy + CURSOR_OWN_MAX);
 }
 #undef S

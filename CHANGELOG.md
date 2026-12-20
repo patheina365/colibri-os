@@ -14,6 +14,17 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.4.0 — 20.12.2026
+
+- **X11-Programme (pygame, PyPC) viel flüssiger:** Lokale Verbindungen hatten nur 16 KB Puffer; ein Programm,
+  das sein ganzes Bild an X11 schickt (mehrere MB), musste dafür hunderte Male warten — etwa 0,8 Sekunden pro
+  Bild. Jetzt 256 KB für lokale Verbindungen (39 MB/s im Test-PC) und 64 KB für Pipes wie bei Linux.
+- **Die Maus verschwindet nicht mehr über X11-Fenstern:** Xwayland meldet „kein eigener Zeiger“ für jedes
+  X11-Fenster; das versteckte die Maus wie bei einem Spiel, und sie kam nach dem Verlassen nicht zurück.
+- **Programme können ihren eigenen Mauszeiger setzen** (SDK: `c_cursor_image`): über ihrem Fensterinhalt
+  zeigt Colibri ihr Bild, auf der Titelleiste und anderswo den normalen Pfeil. Linux-Programme (Wayland und
+  X11) bekommen das automatisch.
+
 ## 0.9.3.9 — 20.12.2026
 
 - **Terminal: kein grauer Geist mehr beim Löschen.** Der halb durchsichtige Hintergrund wurde über das alte

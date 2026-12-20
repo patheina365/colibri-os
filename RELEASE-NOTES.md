@@ -226,3 +226,12 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **Terminal: no grey ghost when deleting.** Its see-through background was blended over the old picture instead
   of replacing it, so deleted letters and the old cursor shone through for a moment. New in the SDK: `c_clear`
   starts a window's picture over, also with a see-through colour.
+
+## 0.9.4.0
+
+- **X11 programs (pygame) much smoother:** local connections had 16 KB buffers, so a program sending its whole
+  picture to X11 waited hundreds of times per frame. Now 256 KB for local connections (39 MB/s in the emulator)
+  and 64 KB for pipes, as on Linux.
+- **The mouse no longer disappears over X11 windows** (Xwayland says "no pointer of its own" for every X11 window).
+- **Programs can set their own mouse pointer** (SDK: `c_cursor_image`): Colibri shows it over their window's
+  content, the usual arrow elsewhere. Linux programs (Wayland and X11) get this by themselves.

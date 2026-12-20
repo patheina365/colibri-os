@@ -100,7 +100,7 @@ static Sock *local_find(const char *name, int len) {    /* the program listening
     return 0;
 }
 static int local_join(Sock *a, Sock *b) {               /* two pipes crosswise: a writes what b reads, and back */
-    Pipe *p = pipe_new(), *q = p ? pipe_new() : 0;
+    Pipe *p = pipe_new(PIPE_SIZE_SOCKET), *q = p ? pipe_new(PIPE_SIZE_SOCKET) : 0;
     if (!q) { if (p) { pipe_unref(p, 0); pipe_unref(p, 1); } return 0; }
     a->out = p; b->in = p;
     b->out = q; a->in = q;
@@ -384,7 +384,7 @@ static i64 sock_pair(int family, int type, u64 fds) {
     if ((type & 0xF) != 1 && (type & 0xF) != 2 && (type & 0xF) != 5) return -LX_EAFNOSUPPORT;
     if (!user_ok(fds, 8)) return -C_EFAULT;
     for (int k = 0; k < 2; k++) {
-        if ((fd[k] = fd_free()) >= MAX_FILES || !(s[k] = sock_new(1)) || !(p[k] = pipe_new())) break;
+        if ((fd[k] = fd_free()) >= MAX_FILES || !(s[k] = sock_new(1)) || !(p[k] = pipe_new(PIPE_SIZE_SOCKET))) break;
         current->files[fd[k]].used = 1;                 /* (taken, so the second fd_free finds another) */
     }
     if (!p[1]) {                                        /* something ran out: give back what was taken */

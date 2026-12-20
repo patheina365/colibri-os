@@ -77,3 +77,4 @@ void cursor_set(int x, int y);
 int cursor_where(int *x, int *y);       /* the mouse in real pixels; 0 = the pointer is hidden */
 void cursor_hide(int hidden);            /* 1: the pointer is not drawn (the mouse still moves it) */
 void cursor_shape(int shape);            /* 0 arrow, 1 left-right, 2 up-down, 3 and 4 diagonal (resizing) */
+void cursor_own(const u32 *px, int w, int h, int hx, int hy);   /* a program's own pointer (points; tip at hx, hy) */

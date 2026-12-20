@@ -146,6 +146,9 @@ int c_drop_names(const CEvent *e, char *out, int max) {
     return n;
 }
 int c_cursor_show(int visible) { return (int)c_syscall(SYS_CURSOR, visible, 0, 0, 0, 0); }
+int c_cursor_image(CWindow *win, const uint32_t *px, int w, int h, int hx, int hy) {
+    return (int)c_syscall(SYS_CURSOR_IMAGE, win->id, (long)px, (long)(w | h << 16), (long)(hx | hy << 16), 0);
+}
 int c_random_bytes(void *buf, size_t n) {
     for (size_t k = 0; k < n; k += 4096) {          /* (the kernel gives at most 4096 at a time) */
         size_t m = n - k < 4096 ? n - k : 4096;

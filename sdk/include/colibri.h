@@ -839,6 +839,9 @@ int c_drop_file(const CEvent *e, char *path, int max);
    by itself when that window closes or another one comes to the front.
    -> 0, or < 0 if you may not hide it now. */
 int c_cursor_show(int visible);
+/* The window's own mouse pointer over its content: w x h points (at most 64 x 64, ARGB, see-through allowed),
+   the tip at hx, hy. px 0: Colibri's arrow again. Elsewhere (title bar, other windows) the usual pointer. */
+int c_cursor_image(CWindow *win, const uint32_t *px, int w, int h, int hx, int hy);
 /* Unpredictable bytes from the kernel's random source (the processor's RDRAND, mixed with the
    time counter): for keys, TLS, salts. 0 = ok */
 int c_random_bytes(void *buf, size_t n);

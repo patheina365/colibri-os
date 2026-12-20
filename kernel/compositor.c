@@ -34,6 +34,8 @@ typedef struct {
     int top_ok;                     /* ... if it chose one (otherwise glass as always) */
     u32 top_from;                   /* the colour before the last change: the bar glides over */
     u64 top_since;                  /* (when that change began, ms) */
+    u32 *cur_px;                    /* its own mouse pointer over its content (0 = Colibri's): w x h points, tip */
+    int cur_w, cur_h, cur_hx, cur_hy;
 } Window;
 
 /* --- Animations ----------------------------------------------------------
@@ -783,6 +785,26 @@ int window_cursor_show(int pid, int visible) {
     return 0;
 }
 
+/* The pointer for where the mouse is: a double arrow on an edge or corner, a program's own over its content,
+   else the arrow */
+static int window_at(int x, int y);
+static int window_edge_at(int x, int y, int *edges);
+static void pointer_shape_now(void) {
+    int e = 0, shape = 0, id;
+    if (window_edge_at(mx, my, &e) >= 0) {
+        if ((e & 3) && (e & 12)) shape = ((e & 1) && (e & 4)) || ((e & 2) && (e & 8)) ? 3 : 4;
+        else shape = (e & 3) ? 1 : 2;
+    } else if ((id = window_at(mx, my)) >= 0 && windows[id].cur_px) {
+        Window *w = &windows[id];
+        int top = w->y + top_h(w);
+        if (mx >= w->x && mx < w->x + w->w && my >= top && my < top + w->h) {
+            cursor_own(w->cur_px, w->cur_w, w->cur_h, w->cur_hx, w->cur_hy);
+            return;
+        }
+    }
+    cursor_shape(shape);
+}
+
 static void notify_focus(int old, int new_id) {
     CEvent e;
     if (old == new_id) return;
@@ -939,6 +961,8 @@ static void window_remove(int id) {
     int i, j, old = topmost(), g;
     window_mark_dirty(w);
     gfx_glass_cache_free(&w->gc);           /* (the fading copy below must not share it) */
+    kfree(w->cur_px);                       /* its own mouse pointer */
+    w->cur_px = 0;
     user_unmap_phys(w->pid, w->user, w->pages);
     /* keep the picture for a short fade-out (not for the desktop or hidden windows) */
     for (g = 0; g < MAX_GHOSTS && ghosts[g].used; g++) ;
@@ -1042,6 +1066,23 @@ static void send_to_window(int id, int type, int x, int y);
 
 /* The smallest size the program wants (content, in points). A window that
    is smaller now grows to it. */
+/* A program's own mouse pointer over its window's content (pixels 0: Colibri's arrow again) */
+#define CURSOR_OWN_POINTS 64
+int window_cursor_image(int pid, int id, const u32 *px, int w, int h, int hx, int hy) {
+    Window *win = owned_window(pid, id);
+    if (!win) return -C_EINVAL;
+    kfree(win->cur_px);
+    win->cur_px = 0;
+    if (px) {
+        if (w < 1 || h < 1 || w > CURSOR_OWN_POINTS || h > CURSOR_OWN_POINTS || hx < 0 || hy < 0 || hx >= w || hy >= h) return -C_EINVAL;
+        if (!(win->cur_px = kmalloc((u64)w * h * 4))) return -C_ENOMEM;
+        memcpy(win->cur_px, px, (u64)w * h * 4);
+        win->cur_w = w; win->cur_h = h; win->cur_hx = hx; win->cur_hy = hy;
+    }
+    pointer_shape_now();
+    return 0;
+}
+
 int window_min_size(int pid, int id, int mw, int mh) {
     Window *w = owned_window(pid, id);
     int nw, nh;
@@ -2575,14 +2616,7 @@ static void mouse_moved(int old_x, int old_y) {
         if (windows[resize_win].used) resize_follow(0);
         return;
     }
-    {                                                           /* on an edge or corner: double arrow */
-        int e = 0, shape = 0;
-        if (window_edge_at(mx, my, &e) >= 0) {
-            if ((e & 3) && (e & 12)) shape = ((e & 1) && (e & 4)) || ((e & 2) && (e & 8)) ? 3 : 4;
-            else shape = (e & 3) ? 1 : 2;
-        }
-        cursor_shape(shape);
-    }
+    pointer_shape_now();
     id = window_at(mx, my);
     if (fs_window() >= 0) {                                     /* the slid-in title bar's buttons light up */
         int h = fs_top == 256 && my >= BAR_H + 6 && my < BAR_H + 32 && mx >= 10 && mx < 10 + 3 * 22;

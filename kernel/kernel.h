@@ -642,6 +642,7 @@ int dnd_image_bytes(int size);
 int dnd_get(int pid, int *kind, char *out, int max);
 int dnd_accept(int pid, int yes);
 int window_min_size(int pid, int id, int w, int h);
+int window_cursor_image(int pid, int id, const u32 *px, int w, int h, int hx, int hy);   /* its own mouse pointer (0: none) */
 int window_title_color(int pid, int id, u32 color);
 int window_menu_set(int pid, int id, const char *text, int len);
 int window_menu_get(int id, char *out, int max);

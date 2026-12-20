@@ -1614,7 +1614,7 @@ static i64 sys_pipe(u64 nr, u64 a, u64 b) {
     if (!user_ok(a, 8)) return -C_EFAULT;
     for (int fd = 3; fd < MAX_FILES && k < 2; fd++) if (!current->files[fd].used) fds[k++] = fd;
     if (k < 2) return -C_EMFILE;
-    if (!(pp = pipe_new())) return -C_ENOMEM;
+    if (!(pp = pipe_new(PIPE_SIZE))) return -C_ENOMEM;
     for (k = 0; k < 2; k++) {
         OpenFile *o = &current->files[fds[k]];
         memset(o, 0, sizeof(*o));
@@ -2355,6 +2355,12 @@ static Frame *desktop_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
     case SYS_CURSOR: ret = window_cursor_show(current->pid, (int)a); break;
     case SYS_WINDOW_TITLE_COLOR: ret = window_title_color(current->pid, a, (u32)b); break;
     case SYS_WINDOW_MIN_SIZE: ret = window_min_size(current->pid, a, b, c); break;
+    case SYS_CURSOR_IMAGE: {                                    /* (the picture is copied: at most 64 x 64 points) */
+        int w = (int)(c & 0xFFFF), h = (int)(c >> 16 & 0xFFFF);
+        if (b && (w > 64 || h > 64 || !user_ok(b, (u64)w * h * 4))) { ret = -C_EFAULT; break; }
+        ret = window_cursor_image(current->pid, (int)a, b ? (const u32 *)b : 0, w, h, (int)(d & 0xFFFF), (int)(d >> 16 & 0xFFFF));
+        break;
+    }
     case SYS_MENU_SET:
         if (c > 4096 || (c && !user_ok(b, c))) { ret = -C_EFAULT; break; }
         ret = window_menu_set(current->pid, a, (const char *)b, (int)c);
