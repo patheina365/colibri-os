@@ -677,6 +677,44 @@ static void draw_done(void) {
     if (back_button()) next_step(S_PLACE);
 }
 
+/* Before the desktop: Colibri puts in what it brings along (Firefox, Java ...; the kernel starts
+   the installer when asked with now.prepare_go). Meanwhile the hummingbird's journey runs, with
+   how far it is (now.prepare, the one being put in now.prepare_name). The desktop comes only
+   when everything is there, so every app works at once. */
+static uint32_t *journey_last;          /* the last picture of it: the finale fades from there */
+static void prepare(void) {
+    uint64_t start = c_millis();
+    float bar = 0;
+    c_pref_set_int("now.prepare_go", C_PREF_BOOL, 1);
+    c_cursor_show(0);
+    for (;;) {
+        float t = (c_millis() - start) / 1000.0f, goal = c_pref_int("now.prepare", 0) / 1000.0f, a;
+        int done = c_pref_int("now.prepare_end", 0) != 0, pw = 420, ph = 104, px = (win.w - pw) / 2, py = win.h - ph - 70;
+        char what[64] = "", line[96];
+        CEvent e;
+        if (done) goal = 1;
+        bar += (goal - bar) * 0.12f;                    /* the bar glides to where the work is */
+        if (done && bar > 0.985f && t > 1.5f) break;
+        if (t > 30 * 60) break;                         /* (something is stuck: go on anyway) */
+        c_journey_frame(&win, t);
+        a = c_ease(t / 0.6f);                           /* the card fades away into the journey at the start */
+        if (a < 1) c_round_rect(&win, (win.w - CARD_W) / 2, (win.h - CARD_H) / 2, CARD_W, CARD_H, 20,
+                                ((c_theme.dark ? C_RGB(36, 38, 46) : C_RGB(250, 250, 252)) & 0xFFFFFF) | (uint32_t)(245 * (1 - a)) << 24);
+        c_round_rect(&win, px, py, pw, ph, 18, C_RGBA(10, 20, 24, 120));
+        center_text(py + 16, c_tr("Getting Colibri ready ..."), C_FONT_LARGE, C_RGB(255, 255, 255));
+        if (!c_pref_text("now.prepare_name", what, sizeof(what)) && what[0] && !done) {
+            snprintf(line, sizeof(line), c_tr("Putting in %s"), what);
+            center_text(py + 50, line, C_FONT_NORMAL, C_RGBA(255, 255, 255, 200));
+        }
+        c_round_rect(&win, px + 30, py + ph - 24, pw - 60, 6, 3, C_RGBA(255, 255, 255, 70));
+        c_round_rect(&win, px + 30, py + ph - 24, (int)((pw - 60) * (bar < 0.02f ? 0.02f : bar)), 6, 3, C_RGB(255, 255, 255));
+        c_present(&win);
+        while (c_event(&e, 0)) ;                        /* keep the window answering */
+        c_event(&e, 20);
+    }
+    if ((journey_last = malloc((size_t)win.pw * win.ph * 4))) memcpy(journey_last, win.pixels, (size_t)win.pw * win.ph * 4);
+}
+
 /* The little show after setting up: the card shrinks away, the hummingbird
    flies in, says hello, and everything fades into the wallpaper -- then the
    desktop takes over (it draws the same wallpaper, so there is no jump). */
@@ -693,6 +731,11 @@ static void finale(void) {
         if (t > 2.6f) break;
         memcpy(win.pixels, wallpaper, (size_t)win.pw * win.ph * 4);
         a = c_ease(t / 0.45f);                          /* 0..0.45 s: the card shrinks and fades */
+        if (journey_last) {                             /* (after the journey: that fades into the wallpaper instead) */
+            uint32_t k = (uint32_t)(255 * (1 - c_ease(t / 0.8f)));
+            if (k) for (long i = 0; i < (long)win.pw * win.ph; i++) win.pixels[i] = c_mix(win.pixels[i], journey_last[i], k);
+            a = 1;
+        }
         if (a < 1) {
             cw = (int)(CARD_W * (1 - 0.35f * a)); ch = (int)(CARD_H * (1 - 0.35f * a));
             c_round_rect(&win, (win.w - cw) / 2, (win.h - ch) / 2, cw, ch, 20,
@@ -1044,6 +1087,7 @@ int main(void) {
             draw();
             c_ui_end(&ui);
             if (step == S_COUNT) {                      /* "Start Using Colibri": the show, then the desktop */
+                prepare();
                 finale();
                 c_pref_set_int("system.setup_done", C_PREF_BOOL, 1);
                 exit(0);

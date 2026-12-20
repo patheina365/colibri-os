@@ -73,6 +73,7 @@ static void save(void) {
     const char *files[2] = {PREFS_BACKUP, PREFS_FILE};
     for (int k = 0; k < pref_count; k++) {
         int kl = (int)strlen(prefs[k].key);
+        if (!memcmp(prefs[k].key, "now.", 4)) continue;   /* "now.": only until the next start (progress, ...) */
         buf[i] = (u8)kl;
         memcpy(buf + i + 1, prefs[k].key, kl);
         i += 1 + kl;
@@ -133,6 +134,7 @@ int prefs_set(const char *key, int type, const void *value, int len) {
     p->type = (u8)type;
     p->len = (u16)len;
     memcpy(p->value, value, len);
+    if (!memcmp(key, "now.", 4)) return 0;             /* (not kept: nothing to save) */
     save();
     return 0;
 }

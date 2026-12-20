@@ -4,7 +4,9 @@
 An arrow, black with a white border and a soft shadow, drawn 8 times larger
 and shrunk -- so its edges are smooth instead of hard pixel steps.
 Also the double arrows shown on a window's edges and corners (resize):
-shape 0 arrow, 1 left-right, 2 up-down, 3 top-left/bottom-right, 4 top-right/bottom-left.
+shape 0 arrow, 1 left-right, 2 up-down, 3 top-left/bottom-right, 4 top-right/bottom-left;
+programs may choose the others over their windows (c_cursor_shape): 5 text, 6 hand (a link),
+7 cross (aiming, picking a point), 8 move (all four ways), 9 busy (an hourglass).
 
 Usage:  python3 cursor.py output.h
 """
@@ -22,6 +24,20 @@ ARROW = [(0, 0), (0, 21), (5, 16.5), (8.6, 24.8), (12, 23.4), (8.4, 15.3), (14.8
 DOUBLE = [(-10, 0), (-4.5, -5.5), (-4.5, -1.6), (4.5, -1.6), (4.5, -5.5), (10, 0),
           (4.5, 5.5), (4.5, 1.6), (-4.5, 1.6), (-4.5, 5.5)]
 MID = 12                    # where the middle of a double arrow sits (both ways)
+# the text pointer: an I with small feet, middle at (0, 0)
+TEXT = [(-5, -10.5), (-1.6, -9.6), (1.6, -9.6), (5, -10.5), (5, -7.8), (1.6, -7.2), (1.6, 7.2), (5, 7.8), (5, 10.5),
+        (1.6, 9.6), (-1.6, 9.6), (-5, 10.5), (-5, 7.8), (-1.6, 7.2), (-1.6, -7.2), (-5, -7.8)]
+# a hand pointing up (links), tip of the finger at (0, 0)
+HAND = [(-1.8, 1), (0, -0.4), (1.8, 1), (1.8, 9.5), (4.2, 9), (6, 9.8), (8, 10.2), (9.6, 11.6), (9.6, 18.5),
+        (7, 24.5), (-2.5, 24.5), (-6.4, 18), (-7.6, 13.6), (-6.2, 12.4), (-1.8, 15.6)]
+# a thin cross (aiming), middle at (0, 0)
+CROSS = [(-1.6, -10), (1.6, -10), (1.6, -1.6), (10, -1.6), (10, 1.6), (1.6, 1.6), (1.6, 10), (-1.6, 10), (-1.6, 1.6), (-10, 1.6), (-10, -1.6), (-1.6, -1.6)]
+# all four ways (moving something), middle at (0, 0)
+MOVE = [(0, -10.5), (4, -6.5), (1.4, -6.5), (1.4, -1.4), (6.5, -1.4), (6.5, -4), (10.5, 0), (6.5, 4), (6.5, 1.4),
+        (1.4, 1.4), (1.4, 6.5), (4, 6.5), (0, 10.5), (-4, 6.5), (-1.4, 6.5), (-1.4, 1.4), (-6.5, 1.4), (-6.5, 4),
+        (-10.5, 0), (-6.5, -4), (-6.5, -1.4), (-1.4, -1.4), (-1.4, -6.5), (-4, -6.5)]
+# busy: an hourglass, middle at (0, 0)
+BUSY = [(-6, -10), (6, -10), (6, -7), (1.2, 0), (6, 7), (6, 10), (-6, 10), (-6, 7), (-1.2, 0), (-6, -7)]
 
 
 def shapes():
@@ -31,6 +47,11 @@ def shapes():
         a = math.radians(deg)
         c, s = math.cos(a), math.sin(a)
         out.append(([(x * c - y * s + MID, x * s + y * c + MID) for x, y in DOUBLE], MID, MID))
+    for shape in (TEXT, None, CROSS, MOVE, BUSY):
+        if shape is None:                                   # the hand: its tip is the hot spot
+            out.append(([(x + 10, y + 3) for x, y in HAND], 10, 3))
+        else:
+            out.append(([(x + MID, y + MID) for x, y in shape], MID, MID))
     return out
 
 

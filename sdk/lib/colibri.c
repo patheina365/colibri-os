@@ -149,6 +149,8 @@ int c_cursor_show(int visible) { return (int)c_syscall(SYS_CURSOR, visible, 0, 0
 int c_cursor_image(CWindow *win, const uint32_t *px, int w, int h, int hx, int hy) {
     return (int)c_syscall(SYS_CURSOR_IMAGE, win->id, (long)px, (long)(w | h << 16), (long)(hx | hy << 16), 0);
 }
+int c_cursor_shape(CWindow *win, int shape) { return (int)c_syscall(SYS_CURSOR_IMAGE, win->id, 0, shape, 0, 0); }
+int c_window_for(CWindow *win, int pid) { return (int)c_syscall(SYS_WINDOW_FOR, win->id, pid, 0, 0, 0); }
 int c_random_bytes(void *buf, size_t n) {
     for (size_t k = 0; k < n; k += 4096) {          /* (the kernel gives at most 4096 at a time) */
         size_t m = n - k < 4096 ? n - k : 4096;
@@ -575,6 +577,7 @@ int c_dialog_kept_event(CEvent *e);
    time, so the app draws again even when nothing happens */
 static uint64_t anim_until;
 void c_animate(int ms) { uint64_t t = c_millis() + (uint64_t)ms; if (t > anim_until) anim_until = t; }
+int c_animating(void) { return anim_until && c_millis() < anim_until; }
 
 int c_event(CEvent *e, int timeout_ms) {
     int r;

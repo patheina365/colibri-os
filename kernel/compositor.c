@@ -34,8 +34,10 @@ typedef struct {
     int top_ok;                     /* ... if it chose one (otherwise glass as always) */
     u32 top_from;                   /* the colour before the last change: the bar glides over */
     u64 top_since;                  /* (when that change began, ms) */
+    int for_pid;                    /* shows the work of this program (a Wayland client ...), 0 = its own */
     u32 *cur_px;                    /* its own mouse pointer over its content (0 = Colibri's): w x h points, tip */
     int cur_w, cur_h, cur_hx, cur_hy;
+    int cur_shape;                  /* ... or one of Colibri's over it (C_POINTER_TEXT ...), 0 = the arrow */
 } Window;
 
 /* --- Animations ----------------------------------------------------------
@@ -761,6 +763,7 @@ static int may_hide_cursor(int id, int pid) {
     if (id < 0 || id >= MAX_WINDOWS) return 0;
     w = &windows[id];
     if (!w->used || w->pid != pid || w->hidden) return 0;
+    if (setup_mode && (w->flags & WINDOW_BACKGROUND)) return 1;    /* the setup: it is the whole screen */
     if (w->flags & WINDOW_PANEL) return id == top_panel() && w->w >= screen_w && w->h >= screen_h;
     return id == topmost();
 }
@@ -778,6 +781,7 @@ int window_cursor_show(int pid, int visible) {
     }
     id = top_panel();
     if (!may_hide_cursor(id, pid)) id = topmost();
+    for (int k = 0; setup_mode && !may_hide_cursor(id, pid) && k < MAX_WINDOWS; k++) id = k;   /* (the setup's own window) */
     if (!may_hide_cursor(id, pid)) return -C_EPERM;
     cursor_win = id;
     cursor_pid = pid;
@@ -794,12 +798,12 @@ static void pointer_shape_now(void) {
     if (window_edge_at(mx, my, &e) >= 0) {
         if ((e & 3) && (e & 12)) shape = ((e & 1) && (e & 4)) || ((e & 2) && (e & 8)) ? 3 : 4;
         else shape = (e & 3) ? 1 : 2;
-    } else if ((id = window_at(mx, my)) >= 0 && windows[id].cur_px) {
+    } else if ((id = window_at(mx, my)) >= 0 && (windows[id].cur_px || windows[id].cur_shape)) {
         Window *w = &windows[id];
         int top = w->y + top_h(w);
         if (mx >= w->x && mx < w->x + w->w && my >= top && my < top + w->h) {
-            cursor_own(w->cur_px, w->cur_w, w->cur_h, w->cur_hx, w->cur_hy);
-            return;
+            if (w->cur_px) { cursor_own(w->cur_px, w->cur_w, w->cur_h, w->cur_hx, w->cur_hy); return; }
+            shape = w->cur_shape;
         }
     }
     cursor_shape(shape);
@@ -1068,11 +1072,23 @@ static void send_to_window(int id, int type, int x, int y);
    is smaller now grows to it. */
 /* A program's own mouse pointer over its window's content (pixels 0: Colibri's arrow again) */
 #define CURSOR_OWN_POINTS 64
+/* SYS_WINDOW_FOR: the window shows another program's work (the Wayland app draws Firefox's windows):
+   the dock and the window list count it as that program's app */
+int window_shown_for(int pid, int id, int for_pid) {
+    Window *win = owned_window(pid, id);
+    char tmp[4];
+    if (!win || (for_pid && process_name(for_pid, tmp, sizeof(tmp)) < 0)) return -C_EINVAL;
+    win->for_pid = for_pid;
+    windows_changed = 1;
+    return 0;
+}
+
 int window_cursor_image(int pid, int id, const u32 *px, int w, int h, int hx, int hy) {
     Window *win = owned_window(pid, id);
     if (!win) return -C_EINVAL;
     kfree(win->cur_px);
     win->cur_px = 0;
+    win->cur_shape = !px && w > 0 && w < CURSOR_SHAPES ? w : 0;    /* (no picture: w is one of Colibri's shapes) */
     if (px) {
         if (w < 1 || h < 1 || w > CURSOR_OWN_POINTS || h > CURSOR_OWN_POINTS || hx < 0 || hy < 0 || hx >= w || hy >= h) return -C_EINVAL;
         if (!(win->cur_px = kmalloc((u64)w * h * 4))) return -C_ENOMEM;
@@ -1145,12 +1161,12 @@ int windows_list(CWindowInfo *list, int max) {
         if (is_frameless(w) || w->waiting) continue;
         memset(o, 0, sizeof(*o));
         o->id = order[i];
-        o->pid = w->pid;
+        o->pid = w->for_pid ? w->for_pid : w->pid;
         o->x = w->x; o->y = w->y; o->w = w->w; o->h = w->h;
         o->minimized = w->hidden;
         o->focused = order[i] == top && key_focus < 0;
         memcpy(o->title, w->title, sizeof(o->title) - 1);
-        process_name(w->pid, o->app, sizeof(o->app));
+        process_app(o->pid, o->app, sizeof(o->app));
         n++;
     }
     return n;
@@ -1628,6 +1644,10 @@ static void glass_forget(int x, int y, int w, int h, Window *below) {
 static u32 *unlock_snap;
 static u64 unlock_start;
 #define UNLOCK_MS 450
+/* locking: the reverse -- the lock screen comes down over the desktop (a picture of it in lock_desk) */
+static u32 *lock_desk, *lock_pic;
+static u64 lock_start;
+#define LOCK_MS 380
 
 /* advance animations: redraw their area, end finished ones */
 #define LOCK_ANIM_MS 200
@@ -1673,6 +1693,11 @@ static void anim_step(void) {
     if (lock_sel_since) {                         /* someone else picked: the circles grow and shrink */
         mark_dirty(0, lock_avatar_y() - 10, screen_w, 130);
         if (time_ms() - lock_sel_since >= LOCK_ANIM_MS + 60) lock_sel_since = 0; else any = 1;
+    }
+    if (lock_start) {                             /* the lock screen coming down */
+        mark_dirty(0, 0, screen_w, screen_h);
+        if (time_ms() - lock_start >= LOCK_MS) lock_start = 0;
+        else any = 1;
     }
     if (unlock_start) {                           /* the lock screen sliding away */
         mark_dirty(0, 0, screen_w, screen_h);
@@ -1816,6 +1841,10 @@ static void lock_click(void) {
     }
 }
 
+/* the blinking text cursor in the password field: on for 530 ms, off for 530 ms; on right after a key */
+static u64 lock_typed_at;
+static int lock_caret_on(void) { return ((time_ms() - lock_typed_at) / 530) % 2 == 0; }
+
 static void draw_lock(void) {
     static const char *days[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
     static const char *months[] = {"January", "February", "March", "April", "May", "June", "July",
@@ -1880,9 +1909,11 @@ static void draw_lock(void) {
     } else if (!n) {
         w = text_width(tr("Enter Password"), FONT_NORMAL);
         gfx_text(cx - w / 2, fy + (38 - font_height(FONT_NORMAL)) / 2, tr("Enter Password"), FONT_NORMAL, RGBA(255, 255, 255, 160));
+        if (lock_caret_on()) gfx_round_rect(cx - w / 2 - 6, fy + 9, 2, 20, 1, white);     /* where typing begins */
     } else {
         int shown = n > 16 ? 16 : n, x0 = cx - (shown * 14 - 6) / 2;
         for (i = 0; i < shown; i++) draw_circle(x0 + i * 14, fy + 15, 8, white);
+        if (lock_caret_on()) gfx_round_rect(x0 + shown * 14 - 2, fy + 9, 2, 20, 1, white);
     }
     if (lock_msg && ticks < lock_msg_until) {
         w = text_width(tr(lock_msg), FONT_BOLD);
@@ -1903,6 +1934,16 @@ int compositor_lock(void) {
     if (locked) return 0;
     lock_sel = users_current();
     build_lock_bg();
+    {   /* the desktop as it is now: the lock screen comes down over it */
+        u64 px = (u64)screen_w * gfx_scale * screen_h * gfx_scale * 4;
+        if (!lock_desk) lock_desk = kmalloc(px);
+        if (!lock_pic) lock_pic = kmalloc(px);
+        if (lock_desk && lock_pic) {
+            gfx_save_region(0, 0, screen_w, screen_h, lock_desk);
+            lock_start = time_ms();
+            anim_running = 1;
+        }
+    }
     locked = 1;
     lock_len = 0;
     memset(lock_pw, 0, sizeof(lock_pw));
@@ -1942,6 +1983,7 @@ static void lock_key(InputEvent *e) {
                 anim_running = 1;
             }
             locked = 0;
+            lock_start = 0;
             memset(lock_pw, 0, sizeof(lock_pw));
             lock_len = 0;
             windows_changed = 1;
@@ -1967,6 +2009,7 @@ static void lock_key(InputEvent *e) {
         else { lock_pw[lock_len++] = (char)(0xE0 | (k >> 12)); lock_pw[lock_len++] = (char)(0x80 | ((k >> 6) & 63)); lock_pw[lock_len++] = (char)(0x80 | (k & 63)); }
         lock_pw[lock_len] = 0;
     } else return;
+    lock_typed_at = time_ms();
     lock_dirty();
 }
 
@@ -2146,6 +2189,16 @@ static void compose(void) {
     gfx_clip(dirty_x0, dirty_y0, dirty_x1 - dirty_x0, dirty_y1 - dirty_y0);
     if (locked) {                                               /* nothing of the apps shows */
         draw_lock();
+        if (lock_start && lock_desk && lock_pic) {              /* coming down over the desktop, slower at the end */
+            u64 t = (time_ms() - lock_start) * 256 / LOCK_MS;
+            int dy, S = gfx_scale;
+            if (t > 256) t = 256;
+            dy = (int)((u64)screen_h * (256 * 256 - (256 - t) * (256 - t)) / (256 * 256));
+            gfx_clip(0, 0, 0, 0);
+            gfx_save_region(0, 0, screen_w, screen_h, lock_pic);
+            gfx_blit(0, 0, screen_w, screen_h, lock_desk, screen_w * S, 0, 0);
+            if (dy > 0) gfx_blit(0, 0, screen_w, dy, lock_pic + (u64)(screen_h - dy) * S * screen_w * S, screen_w * S, 0, 0);
+        }
         draw_light();
         draw_trust();
         draw_no_keyboard();
@@ -2777,7 +2830,7 @@ static int setup_check(void) {
 static void shell_keep_alive(void) {
     if (ticks < shell_next_check) return;
     shell_next_check = ticks + 1000;
-    if (setup_check()) return;
+    if (setup_check()) { packages_tick(); return; }   /* (the setup waits for what Colibri brings along) */
     ssh_service();
     services_tick();
     force_quit_tick();
@@ -2941,6 +2994,10 @@ void compositor_loop(void) {
         clock_step();
         if (locked && lock_msg_until && ticks > lock_msg_until) { lock_msg_until = 0; lock_dirty(); }
         if (locked && (sudo_wait_seconds() != lock_wait_shown)) lock_dirty();         /* the countdown */
+        if (locked) {                                                                 /* the text cursor blinks */
+            static int caret_was = -1;
+            if (lock_caret_on() != caret_was) { caret_was = lock_caret_on(); lock_dirty(); }
+        }
         usb_service();
         hardware_service();
         net_service();

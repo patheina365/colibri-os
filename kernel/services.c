@@ -183,19 +183,26 @@ void services_needed(const char *program) {
 /* The packages Colibri brings along (/system/packages; build.py: "preinstalled"): once after switch-on, when
    the setup is done, the installer puts in what is missing or older (only what Colibri signed) -- the only
    time the kernel gives a program the right to write /system without a password */
-static void packages_tick(void) {
-    static int done;
+/* What Colibri brings along (/system/packages: Firefox, Java ...) is put in by the installer, once:
+   right when the setup asks for it (now.prepare_go: it shows its waiting picture meanwhile), or 8 s
+   after a start of a PC set up already (a newer Colibri may bring newer ones). The installer tells
+   how far it is in now.prepare (0..1000) and ends with now.prepare_end. */
+void packages_tick(void) {
+    static int done, pid;
+    static char program[160];
     Node *d;
-    if (done || ticks < 8000 || !prefs_get_int("system.setup_done", 0)) return;
+    if (done) {                                         /* the installer is gone (ended or crashed): nobody waits for ever */
+        if (pid > 0 && !process_path_is(pid, program)) { prefs_set_int("now.prepare_end", C_PREF_BOOL, 1); pid = 0; }
+        return;
+    }
+    if (!prefs_get_int("now.prepare_go", 0) && (ticks < 8000 || !prefs_get_int("system.setup_done", 0))) return;
     done = 1;
-    if (!(d = node_find("/system/packages")) || !d->is_dir) return;
+    if (!(d = node_find("/system/packages")) || !d->is_dir) { prefs_set_int("now.prepare_end", C_PREF_BOOL, 1); return; }
     {
-        char program[160];
         const char *argv[3] = {"installer", "--system", "/system/packages"};
-        int pid;
-        if (!app_program("/system/core/installer", program, sizeof(program))) return;
-        pid = process_start_args(program, 3, argv, 0);
+        if (app_program("/system/core/installer", program, sizeof(program))) pid = process_start_args(program, 3, argv, 0);
         if (pid > 0) process_allow_sudo(pid, 60 * 60 * 1000);
+        else prefs_set_int("now.prepare_end", C_PREF_BOOL, 1);
         klog("Packages: checking what Colibri brings along (%d)", pid);
     }
 }

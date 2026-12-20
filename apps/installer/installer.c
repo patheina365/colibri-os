@@ -662,33 +662,78 @@ static void forget_package(void) {
     step = S_INTRO;
 }
 
+/* How far the bundled packages are, for the setup's waiting picture (now.prepare 0..1000, the one
+   being put in now.prepare_name): by their size, so a big one moves the bar more. */
+static long long sys_total, sys_done;
+static int sys_shown = -1;
+static void sys_progress(long long extra) {
+    int pm = sys_total > 0 ? (int)((sys_done + extra) * 1000 / sys_total) : 0;
+    if (pm > 999) pm = 999;
+    if (pm / 5 == sys_shown / 5) return;                    /* (every half percent is enough) */
+    sys_shown = pm;
+    c_pref_set_int("now.prepare", C_PREF_INT, pm);
+}
+static int finished_has(const char *list, const char *name) {
+    char k[300];
+    snprintf(k, sizeof(k), "|%s|", name);
+    return strstr(list, k) != 0;
+}
+
 static int install_system_packages(const char *dir) {
+    static char finished[4096] = "|";                       /* "|file|file|": done with these (put in, or not needed) */
     char names[400], done_names[400] = "";
     int ok = 0, progress = 1;
+    {
+        DIR *d = opendir(dir);
+        struct dirent *e;
+        while (d && (e = readdir(d))) {
+            char path[300];
+            struct stat st;
+            size_t n = strlen(e->d_name);
+            if (n < 9 || strcasecmp(e->d_name + n - 8, ".colibri")) continue;
+            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+            if (!stat(path, &st)) sys_total += st.st_size;
+        }
+        if (d) closedir(d);
+    }
+    sys_progress(0);
     for (int round = 0; round < 8 && progress; round++) {
         DIR *d = opendir(dir);
         struct dirent *e;
         progress = 0;
         while (d && (e = readdir(d))) {
             char path[300];
+            struct stat st;
+            long long size;
             size_t n = strlen(e->d_name);
-            if (n < 9 || strcasecmp(e->d_name + n - 8, ".colibri")) continue;
+            if (n < 9 || strcasecmp(e->d_name + n - 8, ".colibri") || finished_has(finished, e->d_name)) continue;
             snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+            size = stat(path, &st) ? 0 : st.st_size;
             forget_package();
-            if (load_package(path) < 0) { printf("Packages: %s: %s\n", e->d_name, problem); continue; }
-            if (signature != C_SIGNED_COLIBRI) { printf("Packages: %s is not signed by Colibri: left out\n", e->d_name); continue; }
-            if (installed && installed_version[0] && c_version_compare(installed_version, head->version) >= 0) continue;
+            if (load_package(path) < 0) { printf("Packages: %s: %s\n", e->d_name, problem); goto finished; }
+            if (signature != C_SIGNED_COLIBRI) { printf("Packages: %s is not signed by Colibri: left out\n", e->d_name); goto finished; }
+            if (installed && installed_version[0] && c_version_compare(installed_version, head->version) >= 0) goto finished;
             if (missing[0]) continue;                   /* (what it needs comes in this round: the next one) */
-            while (step != S_DONE && step != S_PROBLEM) work();
-            if (step == S_PROBLEM) { printf("Packages: %s: %s\n", head->name, problem); continue; }
+            c_pref_set_text("now.prepare_name", head->name);
+            while (step != S_DONE && step != S_PROBLEM) {
+                work();
+                if (head && head->files) sys_progress(size * file_index / (long long)(head->files + 1));
+            }
+            if (step == S_PROBLEM) { printf("Packages: %s: %s\n", head->name, problem); goto finished; }
             printf("Packages: %s %s put in\n", head->name, head->version);
             add_name(done_names, sizeof(done_names), head->name);
             ok++;
             progress = 1;
+        finished:
+            if (strlen(finished) + n + 2 < sizeof(finished)) { strcat(finished, e->d_name); strcat(finished, "|"); }
+            sys_done += size;
+            sys_progress(0);
         }
         if (d) closedir(d);
     }
     forget_package();
+    c_pref_set_int("now.prepare", C_PREF_INT, 1000);
+    c_pref_set_int("now.prepare_end", C_PREF_BOOL, 1);
     if (ok) {
         snprintf(names, sizeof(names), c_tr("Ready to use: %s"), done_names);
         c_notify(names);

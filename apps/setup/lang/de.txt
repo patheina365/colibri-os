@@ -265,3 +265,9 @@ Install Colibri fresh on %s (%s)
 = Colibri neu installieren auf %s (%s)
 The Colibri there is erased with its accounts and files. Windows stays.
 = Das Colibri dort wird mit Konten und Dateien gelöscht. Windows bleibt.
+
+# Getting ready
+Getting Colibri ready ...
+= Colibri wird vorbereitet …
+Putting in %s
+= %s wird installiert

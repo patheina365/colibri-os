@@ -1,7 +1,7 @@
 {
   "name": "Firefox",
   "group": "Runtimes",
-  "version": "153.9.0esr-1",
+  "version": "153.9.0esr-2",
   "author": "Mozilla (Firefox ESR, MPL 2.0)",
   "description": "The real Firefox from Mozilla, unchanged: the Linux build of Firefox ESR, running on Colibri's Linux layer. For every website, videos included.",
   "folder": "extern.nosync/linux-dl/firefox/colibri",

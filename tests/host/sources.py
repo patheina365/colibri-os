@@ -5,7 +5,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 LIB = os.path.join(HERE, "sdk", "lib")
 READER = os.path.join(HERE, "reader")
 PARTS = ["picture.c", "pack.c", "filetype.c", "code.c", "textview.c", "textedit.c", "file.c", "utf8.c", "paint.c", "raster.c", "ttf.c", "outline.c", "glyphs.c",
-         "model.c", "base64.c", "table.c", "markdown.c", "read.c", "unpack.c", "symbols.c"]
+         "model.c", "base64.c", "table.c", "markdown.c", "read.c", "unpack.c", "symbols.c", "journey.c"]
 
 
 def build(name, sanitize=True):

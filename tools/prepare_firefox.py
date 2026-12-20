@@ -26,7 +26,8 @@ LEAVE_OUT = ("updater", "updater.ini", "update-settings.ini", "crashreporter", "
              "precomplete", "removed-files", "firefox-bin.sig", "firefox.sig", "libxul.so.sig")
 
 # Firefox's own settings for Colibri ("policies", the way companies set up Firefox): it is updated as a
-# runtime, not by itself; nothing is sent to Mozilla on its own
+# runtime, not by itself; nothing is sent to Mozilla on its own. Its windows get Colibri's title bar
+# (the tabs not in it: Firefox's own buttons would sit next to Colibri's)
 POLICIES = """{
   "policies": {
     "DisableAppUpdate": true,
@@ -34,7 +35,10 @@ POLICIES = """{
     "DisableDefaultBrowserAgent": true,
     "DontCheckDefaultBrowser": true,
     "OverrideFirstRunPage": "",
-    "OverridePostUpdatePage": ""
+    "OverridePostUpdatePage": "",
+    "Preferences": {
+      "browser.tabs.inTitlebar": {"Value": 0, "Status": "default"}
+    }
   }
 }
 """

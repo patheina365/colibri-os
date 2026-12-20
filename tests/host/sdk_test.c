@@ -1,7 +1,7 @@
 /* The SDK's parts that only compute, on the Mac: time zones and summer time (region.c), the connection
    test (nettest.c), accent colours, folder sizes and app versions (appinfo.c), UTF-8 (utf8.c), base64,
-   packing (pack.c), and the symbols drawn with smooth edges (symbols.c on paint.c).
-   clang -I tests/host tests/host/sdk_test.c sdk/lib/region.c sdk/lib/nettest.c sdk/lib/appinfo.c sdk/lib/utf8.c sdk/lib/base64.c sdk/lib/pack.c sdk/lib/paint.c sdk/lib/raster.c sdk/lib/symbols.c -lm && /tmp/sdk */
+   packing (pack.c), the symbols drawn with smooth edges (symbols.c on paint.c) and the hummingbird's journey (journey.c).
+   clang -I tests/host tests/host/sdk_test.c sdk/lib/region.c sdk/lib/nettest.c sdk/lib/appinfo.c sdk/lib/utf8.c sdk/lib/base64.c sdk/lib/pack.c sdk/lib/paint.c sdk/lib/raster.c sdk/lib/symbols.c sdk/lib/journey.c -lm && /tmp/sdk */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -348,8 +348,40 @@ static void symbols(void) {
 }
 void c_clip(CWindow *w, int x, int y, int a, int b) { if (a <= 0 || b <= 0) { w->cx0 = w->cy0 = 0; w->cx1 = w->pw / (w->scale ? w->scale : 1); w->cy1 = w->ph / (w->scale ? w->scale : 1); return; } w->cx0 = x; w->cy0 = y; w->cx1 = x + a; w->cy1 = y + b; }
 
+/* the hummingbird's journey (journey.c): where one round ends and the next begins, nothing jumps
+   (it changes no more than between two pictures anywhere else); all of it is drawn */
+static long journey_change(CWindow *c, uint32_t *a, uint32_t *b, float t0, float t1) {
+    long differ = 0;
+    c->pixels = a; c_journey_frame(c, t0);
+    c->pixels = b; c_journey_frame(c, t1);
+    for (int i = 0; i < 320 * 200; i++) {
+        int d = 0;
+        for (int k = 0; k < 24; k += 8) { int x = (int)(a[i] >> k & 255) - (int)(b[i] >> k & 255); d += x < 0 ? -x : x; }
+        differ += d > 24;
+    }
+    return differ;
+}
+static void journey(void) {
+    static uint32_t a[320 * 200], b[320 * 200];
+    CWindow c;
+    long seam, elsewhere, open = 0, other = 0;
+    float len = c_journey_length();
+    memset(&c, 0, sizeof(c));
+    c.w = c.pw = c.cx1 = 320; c.h = c.ph = c.cy1 = 200; c.scale = 1;
+    must("one round lasts a while", len > 20 && len < 120);
+    seam = journey_change(&c, a, b, len - 0.03f, len + 0.03f);
+    elsewhere = journey_change(&c, a, b, 7 - 0.03f, 7 + 0.03f);
+    must("where a round ends nothing jumps", seam < elsewhere * 2 + 320 * 200 / 100);
+    for (int i = 0; i < 320 * 200; i++) open += (b[i] >> 24) != 255;
+    must("every pixel is drawn (nothing see-through)", open == 0);
+    c.pixels = b; c_journey_frame(&c, 7 + len / 3);
+    for (int i = 0; i < 320 * 200; i++) other += a[i] != b[i];
+    must("a third of a round later it is another landscape", other > 320 * 200 / 2);
+}
+
 int main(void) {
     CHECKS_START();
+    journey();
     region();
     nettest();
     appinfo();

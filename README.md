@@ -72,7 +72,7 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 
 | Package | Version | What it is | Size |
 |---|---|---|---|
-| [Firefox](../../tree/package/firefox) | 153.9.0esr-1 | The real Firefox from Mozilla, unchanged: the Linux build of Firefox ESR, running on Colibri's Linux layer | 300.4 MB |
+| [Firefox](../../tree/package/firefox) | 153.9.0esr-2 | The real Firefox from Mozilla, unchanged: the Linux build of Firefox ESR, running on Colibri's Linux layer | 300.4 MB |
 | [GTK](../../tree/package/gtk) | 3.24.49-3 | For Linux programs with windows made with GTK (Firefox, GIMP, many tools): GTK 3 and the libraries they draw and write text with | 17.7 MB |
 | [Java 17](../../tree/package/java-17) | 17.0.21-2 | Java 17 (LTS) for programs written in Java, e.g | 136.4 MB |
 | [Java 21](../../tree/package/java-21) | 21.0.13-3 | Java 21 (LTS) for programs written in Java, e.g | 159.0 MB |

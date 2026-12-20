@@ -107,6 +107,7 @@ static void stick_later(const char *path, int n, u64 size) {
 
 static int always_loaded(const char *path) {
     if (in_folder(path, "/system/runtimes/")) return 0;
+    if (in_folder(path, "/system/packages/")) return 0;    /* (only read once, by the installer) */
     return in_folder(path, "/system/") || in_folder(path, "/apps/") || in_folder(path, "/drivers/");
 }
 

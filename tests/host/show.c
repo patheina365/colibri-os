@@ -73,7 +73,12 @@ int main(int argc, char **argv) {
     CWindow c;
     if (argc < 6) return 2;
     if (getenv("FONTS")) c_fonts_folder = getenv("FONTS");
-    if (!strcmp(argv[1], "shapes")) shapes(&c);
+    if (!strcmp(argv[1], "journey")) {               /* show journey x <seconds> <scale> <out.png>: the waiting picture */
+        int sc = atoi(argv[4]) > 0 ? atoi(argv[4]) : 1;
+        canvas(&c, 1280 * sc, 800 * sc, 0xFF000000);
+        c.w = 1280; c.h = 800; c.scale = sc;
+        c_journey_frame(&c, (float)atof(argv[3]));
+    } else if (!strcmp(argv[1], "shapes")) shapes(&c);
     else if (!strcmp(argv[1], "icons")) icons(&c, atoi(argv[4]));
 #ifdef WITH_PDF
     else if (!strcmp(argv[1], "pdf")) {

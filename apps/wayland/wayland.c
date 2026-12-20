@@ -45,7 +45,8 @@ typedef struct { void *name; unsigned namelen; IoVec *iov; unsigned long iovlen;
 /* --- Objects -------------------------------------------------------------------------------------- */
 enum { T_NONE, T_DISPLAY, T_REGISTRY, T_CALLBACK, T_COMPOSITOR, T_SURFACE, T_REGION, T_SHM, T_POOL, T_BUFFER,
        T_SEAT, T_POINTER, T_KEYBOARD, T_TOUCH, T_OUTPUT, T_XDG_WM, T_POSITIONER, T_XDG_SURFACE, T_TOPLEVEL, T_POPUP,
-       T_DECO_MGR, T_DECO, T_SUBCOMP, T_SUBSURFACE, T_DATA_MGR, T_DATA_SOURCE, T_DATA_DEVICE, T_VIEWPORTER, T_VIEWPORT };
+       T_DECO_MGR, T_DECO, T_SUBCOMP, T_SUBSURFACE, T_DATA_MGR, T_DATA_SOURCE, T_DATA_DEVICE, T_VIEWPORTER, T_VIEWPORT,
+       T_SHAPE_MGR, T_SHAPE_DEV, T_KDE_DECO_MGR, T_KDE_DECO };
 
 static const struct { const char *name; int type, version; } globals[] = {
     {"wl_compositor", T_COMPOSITOR, 5},
@@ -57,6 +58,8 @@ static const struct { const char *name; int type, version; } globals[] = {
     {"wl_subcompositor", T_SUBCOMP, 1},
     {"wl_data_device_manager", T_DATA_MGR, 3},
     {"wp_viewporter", T_VIEWPORTER, 1},
+    {"wp_cursor_shape_manager_v1", T_SHAPE_MGR, 1},         /* the program asks for Colibri's pointers by name */
+    {"org_kde_kwin_server_decoration_manager", T_KDE_DECO_MGR, 1},   /* (GTK 3's way to ask for Colibri's title bar) */
 };
 #define GLOBALS ((int)(sizeof(globals) / sizeof(globals[0])))
 
@@ -106,6 +109,7 @@ struct Client {
     int npointers, nkeyboards, noutputs;
     unsigned cursor;                    /* its mouse pointer: a surface (0 = none), and where its tip is */
     int cursor_hx, cursor_hy;
+    int shape;                          /* ... or one of Colibri's, asked by name (C_POINTER_... + 1; 0 = not asked) */
     int gone;
 };
 
@@ -372,6 +376,7 @@ static void window_open(Surface *s, int w, int h) {
     if (s->c->xwayland && !s->xwin) s->xwin = xwm_window_of(s->id, s->title, sizeof(s->title));
     if (c_window_open(&s->win, w, h, s->title[0] ? s->title : s->c->xwayland ? "X11" : "Linux", resizable ? WINDOW_RESIZABLE : 0) < 0) return;
     s->open = 1;
+    if (s->c->pid > 0 && !s->c->xwayland) c_window_for(&s->win, s->c->pid);   /* the dock: Firefox's window is Firefox's */
     for (int i = 0; i < s->c->noutputs; i++) { w_begin(s->c, s->id, 0); w_u32(s->c->outputs[i]); w_end(); }   /* wl_surface.enter */
     if (s->min_w || s->min_h) c_window_min_size(&s->win, s->min_w, s->min_h);
     if (s->fullscreen) c_window_fullscreen(&s->win, 1);
@@ -382,7 +387,8 @@ static void window_open(Surface *s, int w, int h) {
 static void cursor_apply(Client *c) {
     Surface *cs = c->cursor ? obj_data(c, c->cursor, T_SURFACE) : 0;
     if (!pointer_at || pointer_at->c != c || !pointer_at->open) return;
-    if (cs && cs->cur_px) c_cursor_image(&pointer_at->win, cs->cur_px, cs->cur_w, cs->cur_h, c->cursor_hx, c->cursor_hy);
+    if (c->shape) c_cursor_shape(&pointer_at->win, c->shape - 1);
+    else if (cs && cs->cur_px) c_cursor_image(&pointer_at->win, cs->cur_px, cs->cur_w, cs->cur_h, c->cursor_hx, c->cursor_hy);
     else c_cursor_image(&pointer_at->win, 0, 0, 0, 0, 0);
 }
 
@@ -490,7 +496,21 @@ static void bound(Client *c, unsigned id, int type, int version) {
             w_begin(c, id, 5); w_str("Colibri screen"); w_end();
         }
         if (version >= 2) { w_begin(c, id, 2); w_end(); }                                           /* done */
+    } else if (type == T_KDE_DECO_MGR) {
+        w_begin(c, id, 0); w_u32(2); w_end();           /* default_mode: the server's (Colibri draws the title bar) */
     }
+}
+
+/* wp_cursor_shape_device_v1.set_shape: the names (1 default ... 34 zoom_out) -> Colibri's pointers */
+static int pointer_by_name(unsigned shape) {
+    static const unsigned char map[35] = {
+        C_POINTER_ARROW, C_POINTER_ARROW, C_POINTER_ARROW, C_POINTER_ARROW, C_POINTER_HAND, C_POINTER_BUSY, C_POINTER_BUSY,
+        C_POINTER_CROSS, C_POINTER_CROSS, C_POINTER_TEXT, C_POINTER_TEXT, C_POINTER_ARROW, C_POINTER_ARROW, C_POINTER_MOVE,
+        C_POINTER_ARROW, C_POINTER_ARROW, C_POINTER_HAND, C_POINTER_HAND, C_POINTER_LEFT_RIGHT, C_POINTER_UP_DOWN,
+        C_POINTER_DIAGONAL2, C_POINTER_DIAGONAL, C_POINTER_UP_DOWN, C_POINTER_DIAGONAL, C_POINTER_DIAGONAL2,
+        C_POINTER_LEFT_RIGHT, C_POINTER_LEFT_RIGHT, C_POINTER_UP_DOWN, C_POINTER_DIAGONAL2, C_POINTER_DIAGONAL,
+        C_POINTER_LEFT_RIGHT, C_POINTER_UP_DOWN, C_POINTER_MOVE, C_POINTER_ARROW, C_POINTER_ARROW};
+    return shape < 35 ? map[shape] : C_POINTER_ARROW;
 }
 
 static void keyboard_new(Client *c, unsigned id, int version) {
@@ -631,6 +651,7 @@ static void request(Client *c, unsigned id, int op, R *r) {
             cs = sid ? obj_data(c, sid, T_SURFACE) : 0;
             if (cs && cs->role == ROLE_NONE) cs->role = ROLE_CURSOR;
             c->cursor = sid;
+            c->shape = 0;
             c->cursor_hx = r_i32(r);
             c->cursor_hy = r_i32(r);
             if (pointer_at && pointer_at->c == c) {     /* no picture: it hides the mouse (games). Not for X11: Xwayland
@@ -710,6 +731,33 @@ static void request(Client *c, unsigned id, int op, R *r) {
             unsigned nid = r_u32(r);
             if (obj_new(c, nid, T_DECO, 1, 0)) { w_begin(c, nid, 0); w_u32(2); w_end(); }
         }
+        break;
+    case T_SHAPE_MGR:
+        if (op == 0) delete_id(c, id);
+        else if (op == 1 || op == 2) obj_new(c, r_u32(r), T_SHAPE_DEV, 1, 0);   /* get_pointer / get_tablet_tool_v2 */
+        break;
+    case T_SHAPE_DEV:
+        if (op == 0) delete_id(c, id);
+        else if (op == 1) {                             /* set_shape(serial, shape) */
+            r_u32(r);
+            c->shape = pointer_by_name(r_u32(r)) + 1;
+            c->cursor = 0;
+            if (pointer_at && pointer_at->c == c) {
+                pointer_at->hide_cursor = 0;
+                c_cursor_show(1);
+                cursor_apply(c);
+            }
+        }
+        break;
+    case T_KDE_DECO_MGR:
+        if (op == 0) {                                  /* create(id, surface) */
+            unsigned nid = r_u32(r);
+            if (obj_new(c, nid, T_KDE_DECO, 1, 0)) { w_begin(c, nid, 0); w_u32(2); w_end(); }   /* mode: the server's */
+        }
+        break;
+    case T_KDE_DECO:
+        if (op == 0) delete_id(c, id);                  /* release */
+        else if (op == 1) { r_u32(r); w_begin(c, id, 0); w_u32(2); w_end(); }   /* request_mode: still ours */
         break;
     case T_DECO:
         if (op == 0) delete_id(c, id);

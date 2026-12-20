@@ -14,6 +14,27 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.8.0 — 20.12.2026
+
+- **Nach der Einrichtung: die Kolibri-Reise.** Während Colibri die mitgelieferten Programme installiert (Firefox,
+  Java, Python …), fliegt ein bunter Kolibri endlos durch Wald, Wüste und Wiese – mit Schneebergen, Tafelbergen,
+  Kakteen, Lichtstrahlen, Blättern, Geiern, Vogelschwärmen und Schmetterlingen. Darunter ein Ladebalken mit dem
+  echten Fortschritt („Firefox wird installiert“). Der Schreibtisch kommt erst, wenn alles da ist: Firefox & Co.
+  starten sofort. Die Animation steckt im SDK (`c_journey_frame`).
+- **Stick-Start viel kürzer:** Die mitgelieferten Pakete (749 MB) werden beim Start nicht mehr in den Speicher
+  gelesen, sondern erst, wenn der Installer sie öffnet.
+- **Firefox gehört zur Firefox-App:** Programme gehören jetzt zu der App, die sie gestartet hat, und ein Fenster
+  kann für ein anderes Programm stehen (der Wayland-Teil sagt das für jedes Linux-Fenster). Das Dock zeigt Firefox
+  als laufend, statt zu hüpfen und es dann als geschlossen zu zeigen; oben steht „Firefox“.
+- **Firefox mit Colibris Titelleiste:** keine eigenen Knöpfe rechts mehr.
+- **Colibris Mauszeiger für alle Programme:** fünf neue Zeiger (Text, Hand, Fadenkreuz, Verschieben, Sanduhr).
+  Programme wählen sie mit `c_cursor_shape`, Linux-Programme über Wayland (`wp_cursor_shape`) – Firefox zeigt
+  damit Colibris scharfe Zeiger statt eigener, pixeliger.
+- **WLAN-Schalter oben in der Leiste gleitet** jetzt, statt zu springen (die Leiste zeichnet weiter, solange
+  etwas gleitet: `c_animating`).
+- **Sperren mit Animation:** Der Sperrbildschirm gleitet von oben herein. Im Passwortfeld blinkt ein Textcursor.
+- Einstellungen, die mit `now.` beginnen, werden nicht gespeichert (gelten bis zum nächsten Start).
+
 ## 0.9.7.1 — 20.12.2026
 
 - **Colibri auf der SSD frisch neu installieren:** Die Einrichtung vom Stick bietet jetzt „Colibri neu

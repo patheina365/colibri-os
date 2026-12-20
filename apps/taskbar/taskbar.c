@@ -1272,7 +1272,7 @@ int main(void) {
             if (e.type == EV_REDRAW) { dock_size_read(); apps_reload(); load_menus(); }   /* (the language may have changed: the names, the menus) */
         }
         if (now_ms() - wifi_polled >= (wifi_open || joining.name[0] ? 1000u : 3000u)) wifi_new = wifi_poll() | battery_poll() | sound_poll();
-        if (!got && !wifi_new && tm->tm_min == last_minute && !animating && !seen) continue;   /* nothing new: no redraw */
+        if (!got && !wifi_new && tm->tm_min == last_minute && !animating && !seen && !c_animating()) continue;   /* nothing new: no redraw */
         last_minute = tm->tm_min;
         redraw_all();
     }

@@ -176,7 +176,20 @@ enum { C_CLIPBOARD_SET, C_CLIPBOARD_GET };      /* GET: -> the whole length, eve
 
 /* Services: programs that run for others (kernel/services.c). Each package can bring one: service.txt */
 #define SYS_MEMINFO         598 /* (&CMemInfo): where the working memory goes */
-#define SYS_CURSOR_IMAGE    599 /* (window, pixels, w | h << 16, hx | hy << 16): its own mouse pointer over it (0 = Colibri's) */
+#define SYS_WINDOW_FOR      600 /* (window, pid): the window shows that program's work (the Wayland app for Firefox ...): the dock counts it as that program's app */
+#define SYS_CURSOR_IMAGE    599 /* (window, pixels, w | h << 16, hx | hy << 16): its own mouse pointer over it; pixels 0: one of Colibri's (w = C_POINTER_..., 0 = the arrow) */
+
+/* Colibri's mouse pointers a program may choose over its window (c_cursor_shape) */
+#define C_POINTER_ARROW     0
+#define C_POINTER_LEFT_RIGHT 1
+#define C_POINTER_UP_DOWN   2
+#define C_POINTER_DIAGONAL  3   /* top left - bottom right */
+#define C_POINTER_DIAGONAL2 4   /* top right - bottom left */
+#define C_POINTER_TEXT      5
+#define C_POINTER_HAND      6   /* a link, something to press */
+#define C_POINTER_CROSS     7
+#define C_POINTER_MOVE      8
+#define C_POINTER_BUSY      9
 #define SYS_SERVICES        597 /* (C_SERVICES_GET, index, 0, &CService) -> how many there are; (C_SERVICES_..., 0, name, 0): sudo */
 enum { C_SERVICES_GET, C_SERVICES_START, C_SERVICES_STOP, C_SERVICES_OFF, C_SERVICES_ON };
 enum { C_SERVICE_ALWAYS, C_SERVICE_NEEDED, C_SERVICE_KNOCK };                      /* when it starts */

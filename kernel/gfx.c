@@ -26,7 +26,7 @@ static void pgfx_clip(int x, int y, int w, int h) {
 #include "cursor_data.h"
 static int gfx_cursor_x = -100, gfx_cursor_y = -100;    /* top left of the image */
 static int gfx_cursor_hidden;                            /* an app hid it (cursor_hide) */
-static int gfx_cursor_shape;                             /* 0 arrow, 1-4 double arrows (cursor_data.h), CURSOR_SHAPES: a program's own */
+static int gfx_cursor_shape;                             /* 0 arrow, 1-4 double arrows, 5-9 text, hand, cross, move, busy (cursor_data.h), CURSOR_SHAPES: a program's own */
 #define CURSOR_OWN_MAX 128                                /* a program's own pointer: at most this big (real pixels) */
 static u32 gfx_cursor_own[CURSOR_OWN_MAX * CURSOR_OWN_MAX];
 static int gfx_own_w, gfx_own_h, gfx_own_hx, gfx_own_hy;

@@ -626,6 +626,8 @@ u64 *process_pml4(int pid);
 u64 user_map_phys(int pid, u64 phys, u64 pages);
 void user_unmap_phys(int pid, u64 virt, u64 pages);
 int process_path_is(int pid, const char *path);
+int process_app(int pid, char *out, int max);
+void packages_tick(void);                       /* services.c: the bundled packages (/system/packages) */
 int process_path_starts(int pid, const char *prefix);
 int process_name(int pid, char *out, int max);
 int process_current(char *name, int max);   /* running program, 0 = kernel */
@@ -653,6 +655,7 @@ int dnd_get(int pid, int *kind, char *out, int max);
 int dnd_accept(int pid, int yes);
 int window_min_size(int pid, int id, int w, int h);
 int window_cursor_image(int pid, int id, const u32 *px, int w, int h, int hx, int hy);   /* its own mouse pointer (0: none) */
+int window_shown_for(int pid, int id, int for_pid);   /* SYS_WINDOW_FOR */
 int window_title_color(int pid, int id, u32 color);
 int window_menu_set(int pid, int id, const char *text, int len);
 int window_menu_get(int id, char *out, int max);

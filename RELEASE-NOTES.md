@@ -305,3 +305,17 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 
 - **Install Colibri fresh on a drive that has it already:** the setup from the stick offers it; only Colibri's own
   part is made new, Windows and every other part stay as they are.
+
+## 0.9.8.0
+
+- **After the setup: the hummingbird's journey.** While Colibri puts in what it brings along (Firefox, Java,
+  Python ...), a colourful hummingbird flies on and on through a forest, a desert and a meadow, with a bar that
+  shows the real progress. The desktop comes when everything is there, so every app starts at once. For every
+  app: `c_journey_frame` in the SDK.
+- **Faster start from the stick:** the bundled packages (749 MB) are no longer read into memory at the start.
+- **Programs belong to the app that started them,** and a window can be shown for another program
+  (`c_window_for`): Firefox's windows count as Firefox in the dock.
+- **Firefox uses Colibri's title bar.**
+- **Colibri's pointers for every program:** text, hand, cross, move and busy, chosen with `c_cursor_shape`;
+  Linux programs get them through `wp_cursor_shape_v1`.
+- The Wi-Fi switch in the top bar slides; the lock screen slides in; the password field has a blinking cursor.

@@ -121,6 +121,10 @@ char *c_paste_text(size_t *n);                                   /* malloc'd, wi
 /* Small helpers that many apps need */
 void c_size_text(char *out, int max, unsigned long long bytes);  /* "512 bytes", "1.5 KB", "12.3 MB", "2.0 GB" */
 float c_ease(float t);                        /* animations: 0..1 -> 0..1, slow at both ends (outside 0..1: clamped) */
+/* The hummingbird's journey, for while people wait: it flies on and on, in colour, through a forest,
+   a desert and a meadow and back, with no seam. One whole picture at time t (seconds), over the window. */
+void c_journey_frame(CWindow *win, float t);
+float c_journey_length(void);                   /* seconds for one round (then it is the same again) */
 
 /* --- Theme: the colours to draw with -----------------------------------------
    c_theme follows the settings (light or dark, glass or not) by itself: draw with c_theme.text,
@@ -288,6 +292,7 @@ int c_processes(CProcess *list, int max);
 int c_kill(int pid);
 uint64_t c_millis(void);        /* since boot */
 void c_animate(int ms);         /* something moves for so long: c_event comes back every picture meanwhile, so you draw again */
+int c_animating(void);          /* 1 = something asked for that and still moves (draw again even without an event) */
 
 /* --- Languages: every text a person reads in the language they chose ------------
    Write texts in English and pass them through c_tr:
@@ -876,6 +881,10 @@ int c_cursor_show(int visible);
 /* The window's own mouse pointer over its content: w x h points (at most 64 x 64, ARGB, see-through allowed),
    the tip at hx, hy. px 0: Colibri's arrow again. Elsewhere (title bar, other windows) the usual pointer. */
 int c_cursor_image(CWindow *win, const uint32_t *px, int w, int h, int hx, int hy);
+int c_cursor_shape(CWindow *win, int shape);    /* one of Colibri's pointers over the window: C_POINTER_TEXT ... (0 = the arrow) */
+/* The window shows another program's work (a window system for Linux programs draws their windows):
+   the dock and the window list count it as that program's app (pid 0: your own again) */
+int c_window_for(CWindow *win, int pid);
 /* Unpredictable bytes from the kernel's random source (the processor's RDRAND, mixed with the
    time counter): for keys, TLS, salts. 0 = ok */
 int c_random_bytes(void *buf, size_t n);
@@ -1114,7 +1123,8 @@ const char *c_sudo_text(int r);             /* why c_sudo / c_sudo_ticket said n
    and a safety copy). A key without a dot belongs to your program:
    c_pref_set_int("font_size", C_PREF_INT, 14) in the text editor is stored
    as "texteditor.font_size". Keys with a dot ("system.dark") can be read by
-   everyone; writing someone else's keys needs sudo. */
+   everyone; writing someone else's keys needs sudo. Keys starting with "now."
+   are not saved: they last until the next start (how far some work is ...). */
 long long c_pref_int(const char *key, long long fallback);   /* bool, int, colour */
 int c_pref_text(const char *key, char *out, int size);       /* 0 = found */
 int c_pref_set_int(const char *key, int type, long long value);   /* type C_PREF_BOOL/INT/COLOR */

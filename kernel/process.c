@@ -53,6 +53,8 @@ enum { FDEV_NONE, FDEV_NULL, FDEV_ZERO, FDEV_RANDOM };
 typedef struct Process {
     int pid, state, kernel;             /* kernel = 1: runs in the kernel (ring 0) */
     char name[32];
+    char app[32];                       /* the app it belongs to: an app's own program, or started by one
+                                           (Firefox, started by the Firefox app: "firefox"); "" = none */
     char path[128];
     u64 *pml4;
     struct Vm *vm;                      /* its memory regions (vm.c) */
@@ -403,6 +405,14 @@ int process_path_is(int pid, const char *path) {
 int process_path_starts(int pid, const char *prefix) {
     Process *p = proc_find(pid);
     return p && p->state != PS_DEAD && path_starts(p->path, prefix);
+}
+
+/* the app a program belongs to (its own name if none) */
+int process_app(int pid, char *out, int max) {
+    Process *p = proc_find(pid);
+    if (!p) { out[0] = 0; return -1; }
+    format(out, max, "%s", p->app[0] ? p->app : p->name);
+    return 0;
 }
 
 int process_name(int pid, char *out, int max) {
@@ -946,6 +956,8 @@ int process_start_args(const char *path, int argc, const char *const *argv, cons
         proc_set_name(p, n);
         for (i = 0; p->name[i]; i++) if (p->name[i] == '/') p->name[i] = 0;
         if (is_app_file(p->name)) p->name[strlen(p->name) - 4] = 0;
+        p->app[0] = 0;
+        if (n == folder && !memcmp(path, "/apps/", 6)) format(p->app, sizeof(p->app), "%s", p->name);
     }
     p->pml4 = (u64 *)page_alloc();
     if (!p->pml4) { p->state = PS_FREE; return -C_ENOMEM; }
@@ -987,6 +999,7 @@ int process_start_args(const char *path, int argc, const char *const *argv, cons
     if (setup && setup->from) {
         Process *from = setup->from;
         p->parent = from->pid;
+        if (!p->app[0]) memcpy(p->app, from->app, sizeof(p->app));     /* started by an app: belongs to it */
         p->session = ssh_is_service(from->pid) ? 0 : session_of(from);   /* each SSH sign-in is a session of its own (sudo) */
         for (i = 0; i < 3; i++) {
             int fd = setup->fds[i];
@@ -2374,6 +2387,7 @@ static Frame *desktop_calls(Frame *f, u64 nr, u64 a, u64 b, u64 c, u64 d) {
         ret = window_cursor_image(current->pid, (int)a, b ? (const u32 *)b : 0, w, h, (int)(d & 0xFFFF), (int)(d >> 16 & 0xFFFF));
         break;
     }
+    case SYS_WINDOW_FOR: ret = window_shown_for(current->pid, (int)a, (int)b); break;
     case SYS_MENU_SET:
         if (c > 4096 || (c && !user_ok(b, c))) { ret = -C_EFAULT; break; }
         ret = window_menu_set(current->pid, a, (const char *)b, (int)c);
