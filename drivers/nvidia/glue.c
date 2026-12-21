@@ -491,7 +491,8 @@ static ColNv *card;                          /* stage 1: one card */
 static nv_state_t *ctl;                      /* the "control device" the core asks for */
 
 nv_state_t *nv_get_ctl_state(void) {
-    if (!ctl) ctl = mem_get(sizeof(nv_state_t));
+    if (!ctl && (ctl = mem_get(sizeof(nv_state_t))))
+        ctl->flags |= NV_FLAG_INITIALIZED | NV_FLAG_CONTROL;   /* (as nvidia_ctl_open: the core lets only it make clients) */
     return ctl;
 }
 nv_state_t *nv_get_adapter_state(NvU32 domain, NvU8 bus, NvU8 slot) {

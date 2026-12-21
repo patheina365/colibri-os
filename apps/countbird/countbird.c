@@ -67,6 +67,14 @@ static void say(const char *t) {
     message_until = c_millis() + 3000;
 }
 
+/* Memory ran out: say so, and change no more cells in this action (no_mem is cleared
+   at every new event). An action that prepares first checks it before it changes anything. */
+static int no_mem;
+static void no_memory(void) {
+    no_mem = 1;
+    say("Not enough memory");
+}
+
 /* the number of a colour in the list (added when new); 0 = none */
 static unsigned color_index(CColor c) {
     if (c == C_OFFICE_COLOR_NONE || c == C_OFFICE_COLOR_AUTO) return 0;
@@ -86,7 +94,22 @@ typedef struct { int i; char *before, *after; unsigned sb, sa; int group; Sheet 
 static Change *hist;
 static int hist_n, hist_pos, hist_cap, group_id;
 
-static char *dup_or_0(const char *s) { return s && s[0] ? strdup(s) : 0; }
+static char *dup_or_0(const char *s) {
+    char *d;
+    if (!s || !s[0]) return 0;
+    if (!(d = strdup(s))) no_memory();
+    return d;
+}
+
+/* room for one more step in the history; 0 = no memory for it */
+static int hist_room(void) {
+    Change *q;
+    if (hist_n < hist_cap) return 1;
+    if (!(q = realloc(hist, (size_t)(hist_cap * 2 + 256) * sizeof(Change)))) { no_memory(); return 0; }
+    hist = q;
+    hist_cap = hist_cap * 2 + 256;
+    return 1;
+}
 
 static void raw_set(int i, const char *t, unsigned s) {
     free(cell[i]);
@@ -107,8 +130,10 @@ static void drop_redo(void) {
 /* the one way to change a cell: remembered for Undo */
 static void set_cell(int i, const char *t, unsigned s) {
     const char *old = cell[i] ? cell[i] : "";
+    char *before, *after;
     if (!t) t = "";
     if (!strcmp(old, t) && style[i] == s) return;
+    if (no_mem) return;                         /* memory ran out earlier in this action */
     drop_redo();
     if (hist_n >= 30000) {                      /* too long: forget the oldest action */
         int g = hist[0].group, k = 0;
@@ -117,10 +142,12 @@ static void set_cell(int i, const char *t, unsigned s) {
         hist_n -= k;
         hist_pos = hist_n;
     }
-    if (hist_n >= hist_cap) { hist_cap = hist_cap * 2 + 256; hist = realloc(hist, hist_cap * sizeof(Change)); }
+    before = dup_or_0(old);
+    after = dup_or_0(t);
+    if ((old[0] && !before) || (t[0] && !after) || !hist_room()) { free(before); free(after); no_memory(); return; }
     hist[hist_n].i = i;
-    hist[hist_n].before = dup_or_0(old);
-    hist[hist_n].after = dup_or_0(t);
+    hist[hist_n].before = before;
+    hist[hist_n].after = after;
     hist[hist_n].sb = style[i];
     hist[hist_n].sa = s;
     hist[hist_n].group = group_id;
@@ -146,6 +173,7 @@ static const char *after_field(const char *s, char sep, int n) {
 static char *extra_text(Sheet *s, int which) {
     int n = which == EXTRA_MERGES ? s->n_merges : which == -3 ? s->n_charts : s->n_rules, k;
     char *out = malloc((size_t)n * (160 + 2 * RULE_TEXT_MAX) + 2), *o = out;
+    if (!out) { no_memory(); return 0; }
     *o = 0;
     for (k = 0; k < n; k++) {
         if (which == EXTRA_MERGES) o += sprintf(o, "%d %d %d %d;", s->merges[k].c0, s->merges[k].r0, s->merges[k].c1, s->merges[k].r1);
@@ -197,10 +225,10 @@ static void extra_set(Sheet *s, int which, const char *t) {
 
 /* call after changing the list; before = extra_text() from before the change */
 static void remember_extra(int which, char *before) {
-    char *after = extra_text(S, which);
-    if (!strcmp(before, after)) { free(before); free(after); return; }
+    char *after = before ? extra_text(S, which) : 0;
+    if (!before || !after || !strcmp(before, after)) { free(before); free(after); return; }
     drop_redo();
-    if (hist_n >= hist_cap) { hist_cap = hist_cap * 2 + 256; hist = realloc(hist, hist_cap * sizeof(Change)); }
+    if (!hist_room()) { free(before); free(after); return; }
     hist[hist_n].i = which;
     hist[hist_n].before = before;
     hist[hist_n].after = after;
@@ -317,7 +345,7 @@ static char *rewrite(const char *t, int mode) {
     const char *s = t;
     Sheet *home = rw_home ? rw_home : D, *target = rw_target ? rw_target : S;
     if (!t || t[0] != '=') return dup_or_0(t);
-    out = malloc(strlen(t) * 20 + 256);
+    if (!(out = malloc(strlen(t) * 20 + 256))) { no_memory(); return 0; }
     o = out;
     while (*s) {
         int c, r, ac, ar, len, plen;
@@ -456,7 +484,7 @@ static void clear_sheet(void) {
     for (int k = 0; k < nsheets; k++) { free_sheet(sheets[k]); sheets[k] = 0; }
     S = 0;
     nsheets = 1;
-    sheets[0] = sheet_alloc("Sheet1");
+    if (!(sheets[0] = sheet_alloc("Sheet1"))) { c_notify("Not enough memory for CountBird"); exit(1); }
     show_sheet(0);
     ncolors = 1;
     clear_history();
@@ -478,7 +506,7 @@ static void add_sheet(void) {
     do snprintf(name, sizeof(name), "Sheet%d", n++); while (find_sheet(name));
     memmove(sheets + cur + 2, sheets + cur + 1, (nsheets - cur - 1) * sizeof(Sheet *));
     sheets[cur + 1] = sheet_alloc(name);
-    if (!sheets[cur + 1]) { memmove(sheets + cur + 1, sheets + cur + 2, (nsheets - cur - 1) * sizeof(Sheet *)); say("Out of memory"); return; }
+    if (!sheets[cur + 1]) { memmove(sheets + cur + 1, sheets + cur + 2, (nsheets - cur - 1) * sizeof(Sheet *)); no_memory(); return; }
     nsheets++;
     show_sheet(cur + 1);
     modified = 1;
@@ -1351,6 +1379,7 @@ static void copy(int cut) {
     clip_c = c0; clip_r = r0; clip_cut = cut;
     clip = calloc(clip_w * clip_h, sizeof(char *));
     clip_style = calloc(clip_w * clip_h, sizeof(unsigned));
+    if (!clip || !clip_style) { free(clip); free(clip_style); clip = 0; clip_style = 0; no_memory(); return; }
     for (int r = r0; r <= r1; r++)
         for (int c = c0; c <= c1; c++) {
             int i = r * COLS + c, k = (r - r0) * clip_w + c - c0;
@@ -1372,10 +1401,16 @@ static void paste(void) {
     if (clip_cut) {
         int dc = c0 - clip_c, dr = r0 - clip_r;
         char **moved = calloc(NCELLS, sizeof(char *));
+        if (!moved) { no_memory(); return; }
         /* 1. formulas that point into the moved block follow it */
         rw_dc = dc; rw_dr = dr;
         rw_c0 = clip_c; rw_r0 = clip_r; rw_c1 = clip_c + clip_w - 1; rw_r1 = clip_r + clip_h - 1;
         for (int i = 0; i < NCELLS; i++) moved[i] = cell[i] && cell[i][0] == '=' ? rewrite(cell[i], RW_MOVE) : 0;
+        if (no_mem) {                                 /* nothing moved yet: leave it all as it is */
+            for (int i = 0; i < NCELLS; i++) free(moved[i]);
+            free(moved);
+            return;
+        }
         /* 2. empty the old place, 3. fill the new one */
         for (int r = rw_r0; r <= rw_r1; r++)
             for (int c = rw_c0; c <= rw_c1; c++) set_cell(r * COLS + c, "", 0);
@@ -1605,11 +1640,16 @@ static void merges_restructure(int mode, int at) {
 }
 
 static void charts_restructure(int mode, int at);
-static void restructure(int mode) {
+static int restructure(int mode) {
     char *mb = extra_text(S, EXTRA_MERGES), *rb = extra_text(S, EXTRA_RULES), *cb = extra_text(S, -3);
     char **nt = calloc(NCELLS, sizeof(char *));
     unsigned *ns = calloc(NCELLS, sizeof(unsigned));
     int at = (mode == RW_INS_ROW || mode == RW_DEL_ROW) ? cr : cc;
+    if (!mb || !rb || !cb || !nt || !ns) {
+        free(mb); free(rb); free(cb); free(nt); free(ns);
+        no_memory();
+        return 0;
+    }
     rw_at = at;
     for (int r = 0; r < ROWS; r++)
         for (int c = 0; c < COLS; c++) {
@@ -1622,6 +1662,11 @@ static void restructure(int mode) {
             nt[d] = rewrite(cell[sr * COLS + sc], mode);
             ns[d] = style[sr * COLS + sc];
         }
+    if (no_mem) {                                     /* nothing changed yet: leave it all as it is */
+        for (int i = 0; i < NCELLS; i++) free(nt[i]);
+        free(mb); free(rb); free(cb); free(nt); free(ns);
+        return 0;
+    }
     begin_group();
     for (int i = 0; i < NCELLS; i++) {
         set_cell(i, nt[i], ns[i]);
@@ -1638,6 +1683,7 @@ static void restructure(int mode) {
     if (mode == RW_INS_COL) { memmove(colw + at + 1, colw + at, (COLS - at - 1) * sizeof(int)); colw[at] = DEF_COL_W; }
     if (mode == RW_DEL_COL) { memmove(colw + at, colw + at + 1, (COLS - at - 1) * sizeof(int)); colw[COLS - 1] = DEF_COL_W; }
     ec = cc; er = cr;
+    return 1;
 }
 
 /* sort the rows of the selection by the active column */
@@ -1670,16 +1716,22 @@ static void sort_rows(int down) {
     if (r0 < r1 && kind[r0 * COLS + cc] == V_TEXT && kind[(r0 + 1) * COLS + cc] == V_NUM) r0++;
     n = r1 - r0 + 1;
     order = malloc(n * sizeof(int));
+    old = calloc(n * (c1 - c0 + 1), sizeof(char *));
+    olds = calloc(n * (c1 - c0 + 1), sizeof(unsigned));
+    if (!order || !old || !olds) { free(order); free(old); free(olds); no_memory(); return; }
     for (int k = 0; k < n; k++) order[k] = r0 + k;
     sort_col = cc; sort_down = down;
     qsort(order, n, sizeof(int), sort_cmp);
-    old = calloc(n * (c1 - c0 + 1), sizeof(char *));
-    olds = calloc(n * (c1 - c0 + 1), sizeof(unsigned));
     for (int k = 0; k < n; k++)
         for (int c = c0; c <= c1; c++) {
             old[k * (c1 - c0 + 1) + c - c0] = dup_or_0(cell[order[k] * COLS + c]);
             olds[k * (c1 - c0 + 1) + c - c0] = style[order[k] * COLS + c];
         }
+    if (no_mem) {                                    /* a copy is missing: sort nothing */
+        for (int j = 0; j < n * (c1 - c0 + 1); j++) free(old[j]);
+        free(old); free(olds); free(order);
+        return;
+    }
     begin_group();
     for (int k = 0; k < n; k++)
         for (int c = c0; c <= c1; c++) {
@@ -2609,10 +2661,10 @@ static void command(int id) {
         set_style(0x30, S_ALIGN(style[cr * COLS + cc]) == a ? 0 : a << 4);     /* again = automatic */
         break;
     }
-    case CMD_INS_ROW: restructure(RW_INS_ROW); say("Row inserted"); break;
-    case CMD_DEL_ROW: restructure(RW_DEL_ROW); say("Row deleted"); break;
-    case CMD_INS_COL: restructure(RW_INS_COL); say("Column inserted"); break;
-    case CMD_DEL_COL: restructure(RW_DEL_COL); say("Column deleted"); break;
+    case CMD_INS_ROW: if (restructure(RW_INS_ROW)) say("Row inserted"); break;
+    case CMD_DEL_ROW: if (restructure(RW_DEL_ROW)) say("Row deleted"); break;
+    case CMD_INS_COL: if (restructure(RW_INS_COL)) say("Column inserted"); break;
+    case CMD_DEL_COL: if (restructure(RW_DEL_COL)) say("Column deleted"); break;
     case CMD_SORT_UP: sort_rows(0); break;
     case CMD_SORT_DOWN: sort_rows(1); break;
     case CMD_AUTOSUM: autosum(); break;
@@ -4358,6 +4410,7 @@ int main(int argc, char **argv) {
         int got = c_event(&e, editing || c_millis() < message_until ? 530 : -1), want_menu = 0;
         while (got) {
             int stop = 0;
+            no_mem = 0;                             /* a new event: try again */
             switch (e.type) {
             case EV_CLOSE:
                 if (editing) commit_edit();

@@ -14,6 +14,19 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.8.7 — 21.12.2026
+
+- **Große Dateien gingen beim Speichern verloren:** Auf deinem PC waren per SSH kopierte Dateien nach dem Neustart
+  0 Byte groß. Colibri brauchte zum Speichern ein zusammenhängendes Stück Speicher in Dateigröße, fand bei laufendem
+  Firefox keins und ließ die Datei leer. Jetzt geht das ohne zusammenhängendes Stück (Test: 40 MB vollständig
+  gespeichert). Wenn trotzdem kein Speicher da ist, steht es im Protokoll.
+- **Kopieren und Einfügen in Firefox** (und allen Linux-Programmen): Text und Kopier-Knöpfe auf Webseiten landen
+  in Colibris Zwischenablage, Einfügen holt von dort.
+- **Nvidia:** Vulkan scheiterte am ersten Auftrag an die Karte – das Steuer-Gerät fehlte ein Merkmal, an dem
+  Nvidias Kern es erkennt.
+- `log-before.txt` enthält jetzt wirklich das Protokoll des Starts davor.
+- **CountBird 2.6:** kein Absturz mehr, wenn der Speicher voll ist (Verlauf, Kopieren, Zeilen einfügen/löschen).
+
 ## 0.9.8.6 — 21.12.2026
 
 - **Alle Kerne auch beim Start von der SSD:** Auf deinem PC lief Colibri von der SSD nur auf 1 von 12 Kernen. Die

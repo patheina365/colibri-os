@@ -890,13 +890,15 @@ static int flush_changed(void) {
         node_path(k, path, sizeof(path));
         is_dir = k->is_dir;
         size = k->size;
-        if (!is_dir && size) {
+        if (!is_dir && size) {                          /* (from the files' area: its pages need not lie side by side --
+                                                           a 16 MB file found no such piece once Firefox ran, and was
+                                                           left as an empty file on the SSD) */
             pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-            copy = (u8 *)pages_alloc(pages);
+            copy = fa_alloc(pages, 0);
         }
         irq_restore(f);
         if (copy && !snapshot(path, copy, size)) {      /* deleted or changed in size meanwhile: next time */
-            pages_free((u64)copy, pages);
+            fa_free(copy, 0, pages);
             f = irq_save();
             if ((k = node_find(path)) != 0 && k->dirty == 1) k->dirty = 2;   /* (not again in this round) */
             irq_restore(f);
@@ -907,9 +909,9 @@ static int flush_changed(void) {
             const char *last;
             format(p2, sizeof(p2), "%s/x", path);
             ok = dir_for(p2, 1, &last) != 0;
-        } else if (size && !copy) ok = 0;
+        } else if (size && !copy) { ok = 0; klog("Stick: no memory to save %s now -- tries again", path); }
         else if (write_file(path, copy, size) < 0) { ok = 0; klog("Stick: could not save %s", path); }
-        if (copy) pages_free((u64)copy, pages);
+        if (copy) fa_free(copy, 0, pages);
         if (!ok) {
             r = -1;
             f = irq_save();
@@ -1037,7 +1039,15 @@ void fat_save_background(void) { if (fat_on) fat_save_soon(); }
    plug the stick into another computer and read it there */
 static void write_log(const char *file) {
     static char text[16384];
-    int len = klog_read(text, sizeof(text));
+    static int kept;
+    int len;
+    if (!kept) {                                        /* the start before's log, before this start's replaces it
+                                                           (the first write may come early: before waking the cores) */
+        Node *old = node_find(LOG_FILE);
+        kept = 1;
+        if (old && !old->is_dir && old->size && node_ready(old)) node_put(LOG_BEFORE_FILE, old->data, old->size);
+    }
+    len = klog_read(text, sizeof(text));
     node_put(file, text, (u64)len);
 }
 
@@ -1053,12 +1063,6 @@ void fat_save_log(void) {
    kept as the start's log: the newest 16 KB soon no longer reach back to it. */
 static void log_to_stick(void) {
     static u64 next = 20000, saved;
-    static int kept;
-    if (!kept && fat_on) {                              /* the start before's log, before this start's replaces it */
-        Node *old = node_find(LOG_FILE);
-        kept = 1;
-        if (old && !old->is_dir && old->size && node_ready(old)) node_put(LOG_BEFORE_FILE, old->data, old->size);
-    }
     if (time_ms() < next || klog_size() == saved) return;
     if (!saved) write_log(BOOT_LOG_FILE);
     next = time_ms() + 10000;                           /* (every 10 s: after a sudden restart little is missing) */

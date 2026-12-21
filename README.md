@@ -57,7 +57,7 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 
 | Package | Version | What it is | Size |
 |---|---|---|---|
-| [CountBird](../../tree/package/countbird) | 2.5 | Spreadsheets made simple: formulas with SUM, AVERAGE, IF and more, formats, sorting, undo and redo - saves as .count or .csv | 0.4 MB |
+| [CountBird](../../tree/package/countbird) | 2.6 | Spreadsheets made simple: formulas with SUM, AVERAGE, IF and more, formats, sorting, undo and redo - saves as .count or .csv | 0.4 MB |
 | [PageBird](../../tree/package/pagebird) | 2.8 | Write letters, homework and reports on real A4 pages: bold, italic, underline, fonts, sizes, colours, headings, lists, alignment, undo and redo | 0.3 MB |
 | [PowerBird](../../tree/package/powerbird) | 2.9 | Make presentations like the real thing: slides, text, shapes and pictures, 7 designs, 14 transitions, animations and a Designer - and show them full screen | 0.4 MB |
 

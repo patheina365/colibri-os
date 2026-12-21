@@ -356,3 +356,12 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 
 - **All cores when started from an SSD:** the start program keeps the memory below 1 MB that the other cores wake up
   in before anything else; started from an SSD, Colibri sometimes ran on one core only.
+
+## 0.9.8.7
+
+- **Fixed: big files could stay empty on the drive** when memory was busy (they need no contiguous memory to be
+  saved any more).
+- **Clipboard for Linux programs:** copy and paste between Firefox and Colibri.
+- Nvidia: Vulkan gets past its first request to the card.
+- `log-before.txt` really holds the previous start's log.
+- CountBird 2.6: no crash when memory runs out.

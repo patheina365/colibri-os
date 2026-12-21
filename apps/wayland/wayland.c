@@ -23,6 +23,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <errno.h>
 #include "wayland.h"
 
 #define SOCKET_DIR  "/tmp/run"
@@ -46,7 +48,7 @@ typedef struct { void *name; unsigned namelen; IoVec *iov; unsigned long iovlen;
 enum { T_NONE, T_DISPLAY, T_REGISTRY, T_CALLBACK, T_COMPOSITOR, T_SURFACE, T_REGION, T_SHM, T_POOL, T_BUFFER,
        T_SEAT, T_POINTER, T_KEYBOARD, T_TOUCH, T_OUTPUT, T_XDG_WM, T_POSITIONER, T_XDG_SURFACE, T_TOPLEVEL, T_POPUP,
        T_DECO_MGR, T_DECO, T_SUBCOMP, T_SUBSURFACE, T_DATA_MGR, T_DATA_SOURCE, T_DATA_DEVICE, T_VIEWPORTER, T_VIEWPORT,
-       T_SHAPE_MGR, T_SHAPE_DEV, T_KDE_DECO_MGR, T_KDE_DECO };
+       T_SHAPE_MGR, T_SHAPE_DEV, T_KDE_DECO_MGR, T_KDE_DECO, T_DATA_OFFER };
 
 static const struct { const char *name; int type, version; } globals[] = {
     {"wl_compositor", T_COMPOSITOR, 5},
@@ -105,8 +107,10 @@ struct Client {
     int out_fds[8], out_nfds;
     Obj *obj;
     unsigned cap;
-    unsigned pointers[8], keyboards[8], outputs[8];
-    int npointers, nkeyboards, noutputs;
+    unsigned pointers[8], keyboards[8], outputs[8], datadevs[8];
+    int npointers, nkeyboards, noutputs, ndatadevs;
+    Obj sobj[64];                       /* objects Colibri made for it (ids 0xFF000000 + n): clipboard offers */
+    unsigned char out_close[8];         /* (out_fds) close ours once sent: a pipe's other end */
     unsigned cursor;                    /* its mouse pointer: a surface (0 = none), and where its tip is */
     int cursor_hx, cursor_hy;
     int shape;                          /* ... or one of Colibri's, asked by name (C_POINTER_... + 1; 0 = not asked) */
@@ -114,6 +118,11 @@ struct Client {
 };
 
 static Client clients[MAX_CLIENTS];
+typedef struct { int text; char mime[64]; } DataSource;   /* a program's copied thing: its best kind of text */
+static const char *const text_mimes[] = {"text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"};
+static void selection_offer(Client *c);         /* (the clipboard, below) */
+static void selection_from(Client *c, unsigned src);
+static void xfer_add(int fd, int out, char *buf, size_t n);
 static unsigned serial = 1;
 static int listen_fd = -1, event_fd = -1;
 static int keymap_fd = -1;
@@ -130,7 +139,15 @@ static void say(const char *fmt, const char *a, long b) {      /* into the syste
 }
 void wl_say(const char *text) { say("%s", text, 0); }
 
-static Obj *obj_get(Client *c, unsigned id) { return id && id < c->cap && c->obj[id].type ? &c->obj[id] : 0; }
+static Obj *obj_get(Client *c, unsigned id) {
+    if (id >= 0xFF000000u) return id - 0xFF000000u < 64 && c->sobj[id - 0xFF000000u].type ? &c->sobj[id - 0xFF000000u] : 0;
+    return id && id < c->cap && c->obj[id].type ? &c->obj[id] : 0;
+}
+static unsigned sobj_new(Client *c, int type, void *data) {      /* an object Colibri makes (0 = no room) */
+    for (unsigned k = 0; k < 64; k++)
+        if (!c->sobj[k].type) { c->sobj[k].type = type; c->sobj[k].version = 3; c->sobj[k].data = data; return 0xFF000000u + k; }
+    return 0;
+}
 static void *obj_data(Client *c, unsigned id, int type) {
     Obj *o = obj_get(c, id);
     return o && o->type == type ? o->data : 0;
@@ -181,7 +198,10 @@ static void w_arr(const void *p, unsigned n) {
     if (n) memcpy(wc->out + wc->out_n, p, n);
     wc->out_n += (int)((n + 3) & ~3u);
 }
-static void w_fd(int fd) { if (wc->out_nfds < 8) wc->out_fds[wc->out_nfds++] = fd; }
+static void w_fd(int fd) { if (wc->out_nfds < 8) { wc->out_close[wc->out_nfds] = 0; wc->out_fds[wc->out_nfds++] = fd; } }
+static void w_fd_close(int fd) {                    /* ... and close it here once it has been sent */
+    if (wc->out_nfds < 8) { wc->out_close[wc->out_nfds] = 1; wc->out_fds[wc->out_nfds++] = fd; } else close(fd);
+}
 static void w_end(void) {
     unsigned op = *(unsigned *)(wc->out + wat + 4);
     *(unsigned *)(wc->out + wat + 4) = (unsigned)(wc->out_n - wat) << 16 | op;
@@ -208,7 +228,10 @@ static void flush(Client *c) {
         r = c_syscall(NR_SENDMSG, c->fd, (long)&m, 0x4000 /* MSG_NOSIGNAL */ | 0x40 /* MSG_DONTWAIT */, 0, 0);
         if (r == -E_AGAIN) break;
         if (r <= 0) { c->gone = 1; break; }
-        if (m.control) c->out_nfds = 0;
+        if (m.control) {
+            for (int i = 0; i < c->out_nfds; i++) if (c->out_close[i]) close(c->out_fds[i]);
+            c->out_nfds = 0;
+        }
         done += (int)r;
     }
     if (done) { memmove(c->out, c->out + done, (size_t)(c->out_n - done)); c->out_n -= done; }
@@ -248,6 +271,7 @@ static void protocol_error(Client *c, unsigned id, unsigned code, const char *te
     c->gone = 1;
 }
 static void delete_id(Client *c, unsigned id) {
+    if (id >= 0xFF000000u) { if (id - 0xFF000000u < 64) memset(&c->sobj[id - 0xFF000000u], 0, sizeof(Obj)); return; }   /* (ours: no delete_id) */
     if (id < c->cap) memset(&c->obj[id], 0, sizeof(Obj));
     w_begin(c, 1, 1); w_u32(id); w_end();          /* wl_display.delete_id */
 }
@@ -818,17 +842,117 @@ static void request(Client *c, unsigned id, int op, R *r) {
         break;
     }
     case T_DATA_SOURCE:
-        if (op == 1) delete_id(c, id);
+        if (op == 0) {                                  /* offer(mime): remember the best kind of text */
+            DataSource *d = o->data;
+            const char *mime = r_str(r);
+            for (int k = 0; d && k < 5; k++)
+                if (!strcmp(mime, text_mimes[k]) && (!d->text || k < d->text - 1)) { d->text = k + 1; snprintf(d->mime, sizeof(d->mime), "%s", mime); }
+        } else if (op == 1) { free(o->data); delete_id(c, id); }
         break;
     case T_DATA_MGR:
-        if (op == 0) obj_new(c, r_u32(r), T_DATA_SOURCE, o->version, 0);
-        else if (op == 1) obj_new(c, r_u32(r), T_DATA_DEVICE, o->version, 0);
+        if (op == 0) {
+            unsigned nid = r_u32(r);
+            DataSource *d = calloc(1, sizeof(DataSource));
+            if (!d || !obj_new(c, nid, T_DATA_SOURCE, o->version, d)) free(d);
+        } else if (op == 1) {
+            unsigned nid = r_u32(r);
+            if (obj_new(c, nid, T_DATA_DEVICE, o->version, 0) && c->ndatadevs < 8) c->datadevs[c->ndatadevs++] = nid;
+            if (keys_at && keys_at->c == c) selection_offer(c);   /* (it has the keyboard already) */
+        }
         break;
     case T_DATA_DEVICE:
-        if (op == 2) delete_id(c, id);
+        if (op == 1) { selection_from(c, r_u32(r)); r_u32(r); }        /* set_selection(source, serial): it copied */
+        else if (op == 2) { list_drop(c->datadevs, &c->ndatadevs, id); delete_id(c, id); }
+        break;
+    case T_DATA_OFFER:
+        if (op == 1) {                                  /* receive(mime, fd): the text into its pipe */
+            size_t n = 0;
+            int fd;
+            char *t;
+            r_str(r);
+            fd = r_fd(r);
+            if (fd < 0) break;
+            t = c_paste_text(&n);
+            if (t && n) xfer_add(fd, 1, t, n);
+            else { free(t); close(fd); }
+        } else if (op == 2) delete_id(c, id);           /* destroy */
         break;
     default:
         break;
+    }
+}
+
+/* --- The clipboard ---------------------------------------------------------------------------------
+   Colibri's clipboard (c_copy_text / c_paste_text) is the one clipboard for every program, Linux ones too.
+   Copying in a Linux program (wl_data_device.set_selection): Colibri asks it for the text through a pipe
+   (wl_data_source.send) and puts what comes into Colibri's clipboard. Pasting: when a window of a Linux
+   program gets the keyboard, it is offered what Colibri's clipboard holds (wl_data_offer) and gets it
+   through a pipe it hands over (receive). Text only, for now. Each pipe is waited on in the main loop. */
+#define XFERS 8
+static struct { int fd, out; char *buf; size_t n, at, cap; } xfers[XFERS];   /* out: to a program (paste), else from it */
+
+static void xfer_add(int fd, int out, char *buf, size_t n) {
+    for (int i = 0; i < XFERS; i++)
+        if (!xfers[i].buf && !xfers[i].fd) {
+            fcntl(fd, F_SETFL, O_NONBLOCK);
+            xfers[i].fd = fd; xfers[i].out = out; xfers[i].buf = buf; xfers[i].n = n; xfers[i].at = 0; xfers[i].cap = n;
+            return;
+        }
+    close(fd);
+    free(buf);
+}
+static void xfer_end(int i) {
+    if (!xfers[i].out && xfers[i].n) c_copy_text(xfers[i].buf, xfers[i].n);   /* copied in a Linux program */
+    close(xfers[i].fd);
+    free(xfers[i].buf);
+    memset(&xfers[i], 0, sizeof(xfers[i]));
+}
+static void xfer_work(int i) {
+    if (xfers[i].out) {
+        long r = write(xfers[i].fd, xfers[i].buf + xfers[i].at, xfers[i].n - xfers[i].at);
+        if (r > 0) xfers[i].at += (size_t)r;
+        if (r < 0 && errno != EAGAIN) { xfer_end(i); return; }
+        if (xfers[i].at >= xfers[i].n) xfer_end(i);
+        return;
+    }
+    for (;;) {
+        long r;
+        if (xfers[i].n + 4096 > xfers[i].cap) {
+            size_t cap = xfers[i].cap ? xfers[i].cap * 2 : 16384;
+            char *b = cap <= C_CLIPBOARD_MAX ? realloc(xfers[i].buf, cap) : 0;
+            if (!b) { xfer_end(i); return; }
+            xfers[i].buf = b; xfers[i].cap = cap;
+        }
+        r = read(xfers[i].fd, xfers[i].buf + xfers[i].n, xfers[i].cap - xfers[i].n);
+        if (r > 0) { xfers[i].n += (size_t)r; continue; }
+        if (r < 0 && errno == EAGAIN) return;
+        xfer_end(i);                                    /* the end (or broken): what came is copied */
+        return;
+    }
+}
+
+/* a program copied (set_selection): ask its source for text */
+static void selection_from(Client *c, unsigned src) {
+    DataSource *d = src ? obj_data(c, src, T_DATA_SOURCE) : 0;
+    int fds[2];
+    if (!d || !d->text || pipe(fds) < 0) return;
+    w_begin(c, src, 1); w_str(d->mime); w_fd_close(fds[1]); w_end();          /* wl_data_source.send */
+    xfer_add(fds[0], 0, 0, 0);
+}
+
+/* the keyboard came to this program: offer it what Colibri's clipboard holds */
+static void selection_offer(Client *c) {
+    size_t n = 0;
+    char *t = c_paste_text(&n);
+    int has = t && n;
+    free(t);
+    for (int i = 0; i < c->ndatadevs; i++) {
+        unsigned dev = c->datadevs[i], offer = has ? sobj_new(c, T_DATA_OFFER, 0) : 0;
+        if (offer) {
+            w_begin(c, dev, 0); w_u32(offer); w_end();                               /* data_offer (new id) */
+            for (int k = 0; k < 3; k++) { w_begin(c, offer, 0); w_str(text_mimes[k]); w_end(); }   /* offer */
+        }
+        w_begin(c, dev, 5); w_u32(offer); w_end();                                   /* selection */
     }
 }
 
@@ -990,6 +1114,7 @@ static void keys_to(Surface *s) {
         for (int i = 0; i < keys_at->c->nkeyboards; i++) { w_begin(keys_at->c, keys_at->c->keyboards[i], 2); w_u32(serial++); w_u32(keys_at->id); w_end(); }
     keys_at = s;
     if (s) {
+        selection_offer(s->c);                          /* (before the keys come: what it may paste) */
         for (int i = 0; i < s->c->nkeyboards; i++) { w_begin(s->c, s->c->keyboards[i], 1); w_u32(serial++); w_u32(s->id); w_arr(0, 0); w_end(); }
         send_mods(s->c, 0);
     }
@@ -1114,8 +1239,8 @@ int main(void) {
     if (listen_fd < 0 || event_fd < 0) { say("could not listen on %s", SOCKET_PATH, 0); return 1; }
     c_keep_on_broken_pipe();
     for (;;) {
-        PollFd p[3 + MAX_CLIENTS];
-        int n = 0, who[MAX_CLIENTS], first, xw = -1;
+        PollFd p[3 + MAX_CLIENTS + XFERS];
+        int n = 0, who[MAX_CLIENTS], first, xw = -1, xf[XFERS], nx = 0;
         CEvent e;
         p[n].fd = event_fd; p[n].events = POLLIN; p[n++].revents = 0;
         p[n].fd = listen_fd; p[n].events = POLLIN; p[n++].revents = 0;
@@ -1128,7 +1253,12 @@ int main(void) {
                 p[n].events = POLLIN | (clients[i].out_n ? POLLOUT : 0);
                 p[n++].revents = 0;
             }
+        int cend = n;                                   /* (the clients end here) */
+        for (int i = 0; i < XFERS; i++)                 /* the clipboard's pipes */
+            if (xfers[i].fd) { xf[nx++] = i; p[n].fd = xfers[i].fd; p[n].events = xfers[i].out ? POLLOUT : POLLIN; p[n++].revents = 0; }
         if (c_syscall(NR_POLL, (long)p, n, -1, 0, 0) < 0) continue;
+        for (int k = 0; k < nx; k++)
+            if (p[n - nx + k].revents) xfer_work(xf[k]);
         while (c_event(&e, 0)) window_event(&e);
         if (xw >= 0 && (p[xw].revents & (POLLIN | POLLHUP | POLLERR))) xwm_read();
         else if (xw >= 0 && (p[xw].revents & POLLOUT)) xwm_write();
@@ -1138,7 +1268,7 @@ int main(void) {
                 if (fd < 0) break;
                 client_new((int)fd);
             }
-        for (int k = first; k < n; k++) {
+        for (int k = first; k < cend; k++) {
             Client *c = &clients[who[k - first]];
             if (!c->used) continue;
             if (p[k].revents & POLLIN) client_read(c);
