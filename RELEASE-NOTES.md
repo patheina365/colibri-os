@@ -376,3 +376,14 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - Review fixes: no crash when a Vulkan program dies during a GPU request; sound writes bounded; packed downloads
   keep the 48 MB limit and broken ones fail; Onyx deletes an instance only when idle; no Nvidia test pattern or
   5 s wait; helper cores not woken for nothing; Wayland frees copied text.
+
+## 0.9.8.9
+
+- Safer saving: a file is replaced only once its new content is fully saved; names with emoji and other scripts
+  are kept; `help`, `history` and `clear` can be redirected in the terminal.
+- Fixed: renaming big, not yet read files back and forth (e.g. swapping two over a spare name) could lose a
+  file's content. A file moved into /tmp stays readable.
+- Saving no longer gets stuck on a move or delete that always fails; a full stick is reported.
+- USB audio: speakers and headsets on USB.
+- Nvidia: Vulkan programs can register with the driver.
+- Packed downloads over the 48 MB limit fail instead of being cut off.

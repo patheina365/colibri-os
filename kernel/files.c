@@ -165,11 +165,14 @@ static int node_ready_all(Node *k) {
     return 1;
 }
 
+static void node_unlink_memory(Node *k);
+
 /* rename / move (mv). A file there already is replaced; a folder there is not. */
 int node_rename(Node *k, const char *to) {
     /* A file still on the stick (not read yet, or read piece by piece) moves without being read: only its entry
        moves at the next save (fat.c, fat_moved). Anything else is read first and saved anew at its new place. */
-    int moves = !k->is_dir && (k->lazy || k->paged) && fat_move_room(k);
+    int moves = !k->is_dir && (k->lazy || k->paged) && fat_move_room(k) &&
+                !(strlen(to) >= 5 && !memcmp(to, "/tmp/", 5));           /* (/tmp is never on the stick: a file going there is read first) */
     char dir[256], from[256];
     int i, last = -1, n;
     Node *p, *there;
@@ -187,8 +190,10 @@ int node_rename(Node *k, const char *to) {
     if (!n || n > 255) return -C_EINVAL;
     for (Node *q = p; q; q = q->parent) if (q == k) return -C_EINVAL;     /* not into itself */
     fat_node_path(k, from, sizeof(from));
-    if (there && node_delete(there) < 0) return -C_EBUSY;
-    if (!moves && fat_deleted(k) < 0) return -C_ENOMEM;   /* away from the old place on the stick (a folder with all in it); no room to note it: nothing moves */
+    if (!moves && fat_deleted(k) < 0) return -C_ENOMEM;
+    /* The replacement will switch the destination entry on disk. Deleting
+       it first would lose the old version if the new one cannot be saved. */
+    if (there) node_unlink_memory(there);
     {
         Node **pp;
         for (pp = &k->parent->child; *pp && *pp != k; pp = &(*pp)->next) ;
@@ -256,17 +261,21 @@ static void node_drop_data(Node *k) {
 }
 
 int node_delete(Node *k) {
-    Node **p;
     if (!k->parent) return -C_EINVAL;
     if (k->is_dir && k->child) return -C_EINVAL;
-    if (fat_deleted(k) < 0) return -C_ENOMEM;          /* (could not even be noted for the stick: it stays, nothing is lost) */
+    if (fat_deleted(k) < 0) return -C_ENOMEM;
+    node_unlink_memory(k);
+    return 0;
+}
+
+static void node_unlink_memory(Node *k) {
+    Node **p;
     if (node_in_apps(k)) { apps_changed = 1; apps_changed_at = time_ms(); }
     for (p = &k->parent->child; *p && *p != k; p = &(*p)->next) ;
     if (*p) *p = k->next;
     node_drop_data(k);
     k->data = 0; k->size = 0; k->capacity = 0;     /* a file still open reads nothing instead of freed memory */
     k->lazy = 0;                                   /* (a read from the stick that ends now leaves it alone: node_ready) */
-    return 0;
 }
 
 /* Room for content: whole pages. Small files from the stick keep their

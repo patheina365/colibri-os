@@ -13,6 +13,7 @@
    the same file. Folders are files full of 32-byte entries: name, first
    cluster, size. */
 #include "kernel.h"
+#include "fat_name.h"
 
 /* An open FAT32 part. Normally the one Colibri saves to ("home"); the installer and the
    updater open a second one for a while: vol_use() puts one aside and takes the other. */
@@ -180,15 +181,6 @@ static int same_name(const char *a, const char *b) {
     }
 }
 
-/* long name piece (UCS-2) -> UTF-8, the same way boot.c reads names */
-static int put_char(char *out, int n, u16 c) {
-    if (n > 250) return n;
-    if (c < 0x80) out[n++] = (char)c;
-    else if (c < 0x800) { out[n++] = (char)(0xC0 | (c >> 6)); out[n++] = (char)(0x80 | (c & 63)); }
-    else out[n++] = '_';
-    return n;
-}
-
 static u8 short_sum(const u8 *n) {
     u8 s = 0;
     for (int i = 0; i < 11; i++) s = (u8)(((s & 1) << 7) + (s >> 1) + n[i]);
@@ -223,9 +215,10 @@ static int dir_find(Dir *d, const char *name, Found *f) {
             continue;
         }
         if (e->attr & ATTR_LABEL) { lfn_ok = 0; continue; }   /* the stick's name */
-        if (lfn_ok && short_sum(e->name) == lfn_sum) {
-            for (int j = 0; j < 259 && lfn[j] && lfn[j] != 0xFFFF; j++) k = put_char(got, k, lfn[j]);
-        } else {
+        if (lfn_ok && short_sum(e->name) == lfn_sum && (k = fat_name_utf8(got, sizeof(got), lfn, 260)) >= 0) {
+        } else {                                        /* (no long name, or a broken one: the 8.3 name still finds it) */
+            k = 0;
+            lfn_ok = 0;
             const u8 *s = e->name;
             for (int j = 0; j < 8 && s[j] != ' '; j++) got[k++] = (char)s[j];
             if (s[8] != ' ') { got[k++] = '.'; for (int j = 8; j < 11 && s[j] != ' '; j++) got[k++] = (char)s[j]; }
@@ -306,25 +299,12 @@ static void make_short(Dir *d, const char *name, u8 *out) {
     }
 }
 
-/* UTF-8 -> UCS-2 for long names */
-static int to_ucs2(const char *s, u16 *out, int max) {
-    int n = 0;
-    const u8 *p = (const u8 *)s;
-    while (*p && n < max) {
-        if (*p < 0x80) out[n++] = *p++;
-        else if ((*p & 0xE0) == 0xC0 && p[1]) { out[n++] = (u16)((*p & 31) << 6 | (p[1] & 63)); p += 2; }
-        else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) { out[n++] = (u16)((*p & 15) << 12 | (p[1] & 63) << 6 | (p[2] & 63)); p += 3; }
-        else { out[n++] = '_'; p++; while ((*p & 0xC0) == 0x80) p++; }
-    }
-    return n;
-}
-
 /* add a new entry (long name + short name); returns the short entry's index */
 static int dir_add(Dir *d, const char *name, u8 attr, u32 cluster, u32 size) {
     u16 u[256];
     u8 sn[11];
-    int len = to_ucs2(name, u, 255), parts = (len + 12) / 13, need = parts + 1, run = 0, at = -1;
-    if (len == 0) return -1;
+    int len = fat_name_utf16(name, u, 255), parts = (len + 12) / 13, need = parts + 1, run = 0, at = -1;
+    if (len <= 0) return -1;
     make_short(d, name, sn);
     for (;;) {
         run = 0;
@@ -355,6 +335,7 @@ static int dir_add(Dir *d, const char *name, u8 attr, u32 cluster, u32 size) {
 static u32 dir_for(const char *path, int create, const char **last) {
     u32 cur = vol.base;
     char part_name[256];
+    *last = 0;  /* on failure: null for I/O errors, empty for an absent parent */
     for (;;) {
         int n = 0;
         Dir d;
@@ -369,11 +350,11 @@ static u32 dir_for(const char *path, int create, const char **last) {
         if (dir_load(&d, cur) < 0) return 0;
         if (dir_find(&d, part_name, &f)) {
             dir_free(&d);
-            if (!f.is_dir) return 0;
+            if (!f.is_dir) { *last = ""; return 0; }
             cur = f.cluster;
             continue;
         }
-        if (!create) { dir_free(&d); return 0; }
+        if (!create) { dir_free(&d); *last = ""; return 0; }
         {   /* new folder: one empty cluster with "." and ".." */
             u32 c = cluster_alloc(0);
             u8 *z = sector_buf;
@@ -444,6 +425,9 @@ static int entry_switch(Dir *d, int entry, u32 first, u32 size) {
     return dir_save(d, entry, entry);
 }
 
+/* a notice from the saving worker (it has no lock: fat_service shows it) */
+static const char *volatile fat_note;
+
 static int write_file(const char *path, const u8 *data, u64 size) {
     const char *name;
     u32 dirc, first = 0;
@@ -456,12 +440,25 @@ static int write_file(const char *path, const u8 *data, u64 size) {
     if (dir_load(&d, dirc) < 0) return -1;
     there = dir_find(&d, name, &f);
     if (there && f.is_dir) goto out;
+    /* Even on a full disk the current entry must stay intact until the
+       entire replacement is safe. The saving worker retries on failure. */
     w = chain_write(data, size, &first);
-    if (w == -2 && there && f.cluster) {              /* no room for old and new at once: the old one has to go first */
-        if (entry_switch(&d, f.entry, 0, 0) < 0) goto out;
+    if (w == -2 && there && f.cluster) {
+        /* Old and new do not both fit: the only way left is the old one, freed first (the entry
+           shows an empty file meanwhile -- a power cut right now loses it, so it is said). */
+        static int told;
+        klog("Stick: %s -- no room for the old and the new copy together: the old one goes first", path);
+        if (!told) { told = 1; fat_note = "The stick is almost full: files are saved without a spare copy. Make some room."; }
+        if (entry_switch(&d, f.entry, 0, 0) < 0 || win_flush() < 0 || drive_flush(vol.disk) < 0) { r = -1; goto out; }
         chain_free(f.cluster);
         f.cluster = 0;
+        if (win_flush() < 0) { r = -1; goto out; }
         w = chain_write(data, size, &first);
+    }
+    if (w == -2) {
+        static int told_full;
+        klog("Stick: no room to save %s (%lu bytes)", path, size);
+        if (!told_full) { told_full = 1; fat_note = "The stick is full: some files could not be saved. Make some room."; }
     }
     if (w < 0) goto out;
     if (win_flush() < 0 || drive_flush(vol.disk) < 0) goto undo;    /* the new content is safe ... */
@@ -560,11 +557,14 @@ static int delete_path(const char *path) {
     Dir d;
     Found f;
     int r = 0;
-    if (!dirc || !*name) return 0;                    /* was never on the stick */
+    if (!dirc) return name ? 0 : -1;
+    if (!*name) return 0;
     if (dir_load(&d, dirc) < 0) return -1;
     if (dir_find(&d, name, &f)) {
         for (int i = f.first_slot; i <= f.entry; i++) dir_entry(&d, i)->name[0] = ENTRY_GONE;
         r |= dir_save(&d, f.first_slot, f.entry);
+        /* Never release clusters while the directory may still point to them. */
+        if (r < 0 || drive_flush(vol.disk) < 0) { dir_free(&d); return -1; }
         if (f.is_dir) free_tree(f.cluster, 0); else chain_free(f.cluster);
         r |= win_flush();
     }
@@ -665,6 +665,7 @@ static int node_path(Node *n, char *out, int max) {
     int len;
     if (!n->parent) { out[0] = 0; return 0; }
     len = node_path(n->parent, out, max);
+    if (len >= max) return max;
     return len + format(out + len, max - len, "/%s", n->name);
 }
 int fat_node_path(Node *n, char *out, int max) { return node_path(n, out, max); }
@@ -693,8 +694,11 @@ static void fat_give(void);
 #define MOVES_MAX 64
 static struct { char from[256], to[256]; } moves[MOVES_MAX];
 static int moves_n;
+/* The moves are kept in the order they were made and done in that order (merging them lost files:
+   "mv A t; mv B A; mv t B" became A->B before B->A, and B's content was freed). Where a file is on
+   the stick now: follow its moves back, newest first. */
 static const char *stick_path(const char *path) {     /* (with the lock or in a save) */
-    for (int i = 0; i < moves_n; i++) if (!strcmp(moves[i].to, path)) return moves[i].from;
+    for (int i = moves_n - 1; i >= 0; i--) if (!strcmp(moves[i].to, path)) path = moves[i].from;
     return path;
 }
 /* May n move this way now? (else the caller reads it and saves it anew, as with any file) */
@@ -709,14 +713,10 @@ int fat_moved(Node *n, const char *from) {
     f = irq_save();
     for (i = 0; i < gone_count; i++)                  /* it replaces a file there: move_path takes that one away */
         if (!strcmp(gone[i], to)) { memmove(gone[i], gone[i + 1], (u64)(gone_count - i - 1) * sizeof(gone[0])); gone_count--; i--; }
-    for (i = 0; i < moves_n; i++) if (!strcmp(moves[i].to, from)) break;   /* moved before: from where it really is */
-    if (i == moves_n) {
-        if (moves_n >= MOVES_MAX) { irq_restore(f); return -1; }
-        format(moves[i].from, sizeof(moves[i].from), "%s", from);
-        moves_n++;
-    }
-    format(moves[i].to, sizeof(moves[i].to), "%s", to);
-    if (!strcmp(moves[i].from, moves[i].to)) { moves[i] = moves[--moves_n]; }   /* back where it was */
+    if (moves_n >= MOVES_MAX) { irq_restore(f); return -1; }
+    format(moves[moves_n].from, sizeof(moves[0].from), "%s", from);
+    format(moves[moves_n].to, sizeof(moves[0].to), "%s", to);
+    moves_n++;
     changes = 1;
     last_change = time_ms();
     irq_restore(f);
@@ -729,38 +729,38 @@ static int move_path(const char *from, const char *to) {
     Dir a, b;
     Found f, t;
     int r = 0;
-    if (!fd || !*fname) return 0;
+    if (!fd) return fname ? 0 : -1;
+    if (!*fname) return 0;
     if (!(td = dir_for(to, 1, &tname)) || !*tname) return -1;
     if (dir_load(&a, fd) < 0) return -1;
     if (!dir_find(&a, fname, &f) || f.is_dir) { dir_free(&a); return 0; }
-    if (td == fd) {                                   /* the same folder: one copy of it */
-        if (dir_find(&a, tname, &t) && t.entry != f.entry) {
-            if (t.is_dir) { dir_free(&a); return -1; }
-            for (int k = t.first_slot; k <= t.entry; k++) dir_entry(&a, k)->name[0] = ENTRY_GONE;
-            r |= dir_save(&a, t.first_slot, t.entry);
-            chain_free(t.cluster);
-        }
-        if (dir_add(&a, tname, ATTR_CHANGED, f.cluster, f.size) < 0) r = -1;
-        else {
-            for (int k = f.first_slot; k <= f.entry; k++) dir_entry(&a, k)->name[0] = ENTRY_GONE;
-            r |= dir_save(&a, f.first_slot, f.entry);
-        }
-    } else {
-        if (dir_load(&b, td) < 0) { dir_free(&a); return -1; }
-        if (dir_find(&b, tname, &t)) {                /* a file there before: it goes */
-            if (t.is_dir) { dir_free(&b); dir_free(&a); return -1; }
-            for (int k = t.first_slot; k <= t.entry; k++) dir_entry(&b, k)->name[0] = ENTRY_GONE;
-            r |= dir_save(&b, t.first_slot, t.entry);
-            chain_free(t.cluster);
-        }
-        if (dir_add(&b, tname, ATTR_CHANGED, f.cluster, f.size) < 0) r = -1;   /* the new entry first ... */
-        else if (win_flush() < 0 || drive_flush(vol.disk) < 0) r = -1;
-        else {                                        /* ... then the old one goes (a power cut between: two names, no loss) */
-            for (int k = f.first_slot; k <= f.entry; k++) dir_entry(&a, k)->name[0] = ENTRY_GONE;
-            r |= dir_save(&a, f.first_slot, f.entry);
-        }
-        dir_free(&b);
+    Dir *dst = td == fd ? &a : &b;
+    if (dst == &b && dir_load(&b, td) < 0) { dir_free(&a); return -1; }
+    /* Switch an existing destination in place, without a gap where neither
+       version is there. After a retry, both entries may already share a chain. */
+    int replace = dir_find(dst, tname, &t) && !(dst == &a && t.entry == f.entry);
+    if (replace && t.is_dir) {
+        /* A folder there on the stick was deleted before the file moved in (the deletes come after the
+           moves in a save): it goes now, then the move again. */
+        if (dst == &b) dir_free(&b);
+        dir_free(&a);
+        static int again;
+        if (again || delete_path(to) < 0 || win_flush() < 0) return -1;
+        again = 1;
+        r = move_path(from, to);
+        again = 0;
+        return r;
     }
+    if (replace) {
+        if (t.is_dir || entry_switch(dst, t.entry, f.cluster, f.size) < 0) r = -1;
+    } else if (dir_add(dst, tname, ATTR_CHANGED, f.cluster, f.size) < 0) r = -1;
+    if (!r && (win_flush() < 0 || drive_flush(vol.disk) < 0)) r = -1;
+    if (!r) {
+        if (replace && t.cluster != f.cluster) chain_free(t.cluster);
+        for (int k = f.first_slot; k <= f.entry; k++) dir_entry(&a, k)->name[0] = ENTRY_GONE;
+        r = dir_save(&a, f.first_slot, f.entry);
+    }
+    if (dst == &b) dir_free(&b);
     dir_free(&a);
     r |= win_flush();
     return r;
@@ -781,8 +781,8 @@ int fat_deleted(Node *n) {
     if (!fat_on || in_tmp(n)) return 0;
     node_path(n, p, sizeof(p));
     f = irq_save();
-    for (int i = 0; i < moves_n; i++)                      /* moved, not saved yet: it is still at its old place */
-        if (!strcmp(moves[i].to, p)) { format(p, sizeof(p), "%s", moves[i].from); moves[i] = moves[--moves_n]; break; }
+    /* (moved, not saved yet: the moves stay, and it is deleted at this place after them -- the deletes
+       come after the moves in a save) */
     len = (int)strlen(p);
     for (int i = 0; i < gone_count; i++)                   /* inside this folder: covered */
         if (!memcmp(gone[i], p, len) && gone[i][len] == '/') {
@@ -955,6 +955,11 @@ int fat_save_text(char *out, int max) {
 
 /* Everything that changed onto the stick; 0 = all saved. Waits if the saving worker
    is busy right now, so whoever calls this knows: when it returns, it is on the stick. */
+/* A move or delete that fails again and again (a broken folder on the stick, say) is given up after
+   FAILS_MAX rounds -- else it would stop every later save for ever. */
+#define FAILS_MAX 5
+static int head_fails;
+
 int fat_flush(void) {
     int r = 0;
     u64 t0 = time_ms(), f;
@@ -965,30 +970,51 @@ int fat_flush(void) {
     changes = 0;
     if (fat_progress && !irq_enabled()) { fp_done = 0; fp_total = gone_count + count_dirty(node_root()); }
     irq_restore(f);
-    for (;;) {                                          /* moves first: a deleted folder must not take a file that moved out of it */
+    for (;;) {                                          /* moves first, in order: a deleted folder must not take a file that moved out of it */
         char from[256], to[256];
+        int ok;
         f = irq_save();
         if (!moves_n) { irq_restore(f); break; }
         memcpy(from, moves[0].from, sizeof(from));
         memcpy(to, moves[0].to, sizeof(to));
         irq_restore(f);
-        if (move_path(from, to) < 0) { r = -1; klog("Stick: could not move %s", from); break; }   /* (stays noted: next time) */
+        ok = move_path(from, to) >= 0;
+        if (!ok && ++head_fails < FAILS_MAX) { r = -1; klog("Stick: could not move %s -- tries again", from); break; }
+        if (!ok) {                                      /* never works: it must not stop all saving for ever */
+            klog("Stick: could not move %s to %s %d times -- given up", from, to, FAILS_MAX);
+            fat_note = "A file could not be moved on the stick. Its old place is kept.";
+        }
+        head_fails = 0;
         f = irq_save();
-        if (moves_n && !strcmp(moves[0].to, to)) moves[0] = moves[--moves_n];   /* (not changed meanwhile: done) */
+        if (moves_n && !strcmp(moves[0].from, from) && !strcmp(moves[0].to, to)) {   /* done: out of the list, the rest in order */
+            moves_n--;
+            if (moves_n) memmove(moves, moves + 1, (u64)moves_n * sizeof(moves[0]));
+        }
         irq_restore(f);
     }
-    for (;;) {
+    while (!r) {
         char path[256];
         f = irq_save();
         if (!gone_count) { irq_restore(f); break; }
         memcpy(path, gone[0], sizeof(path));
-        memmove(gone[0], gone[1], (u64)(gone_count - 1) * sizeof(gone[0]));
-        gone_count--;
         irq_restore(f);
         fp_step();
-        if (delete_path(path) < 0) r = -1;
+        /* Keep a failed delete queued. Do not write a newly created file
+           at the same path until the old deletion has succeeded. */
+        if (delete_path(path) < 0) {
+            if (++head_fails < FAILS_MAX) { r = -1; break; }
+            klog("Stick: could not delete %s %d times -- given up", path, FAILS_MAX);
+            fat_note = "A file could not be deleted on the stick. It may come back after a restart.";
+        }
+        head_fails = 0;
+        f = irq_save();
+        if (gone_count && !strcmp(gone[0], path)) {
+            gone_count--;
+            if (gone_count) memmove(gone, gone + 1, (u64)gone_count * sizeof(*gone));
+        }
+        irq_restore(f);
     }
-    if (flush_changed() < 0) r = -1;
+    if (!r && flush_changed() < 0) r = -1;
     if (win_flush() < 0) r = -1;
     fsinfo_save();
     if (r < 0) changes = 1;                             /* (before the lock goes: whoever waits for it must see that not all is saved) */
@@ -1071,6 +1097,7 @@ static void log_to_stick(void) {
 }
 
 void fat_service(void) {
+    if (fat_note) { toast(tr(fat_note)); fat_note = 0; }
     static u64 last_try, next_look = 2000;
     if (!fat_on && vol.disk < 0 && time_ms() > next_look && time_ms() < 30000) {   /* stick showed up late? */
         next_look = time_ms() + 2000;

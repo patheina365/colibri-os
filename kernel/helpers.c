@@ -102,11 +102,10 @@ int gfx_helpers_wake(void) {
 
 /* fn(from, to, arg, who) for all of 0..items, shared; who: 0 = the screen's core, 1.. = a helper (its own scratch) */
 void gfx_parallel(GfxPart fn, int items, void *arg) {
-    int awake, was_on = irq_enabled();
+    int was_on = irq_enabled();
     if (items <= 0) return;
     if (!helpers || !helpers_used || items < 2) { fn(0, items, arg, 0); return; }   /* (alone: nobody woken for nothing) */
-    awake = gfx_helpers_wake();                              /* (they join as they wake: the job is open for them) */
-    (void)awake;
+    gfx_helpers_wake();                                      /* (they join as they wake: the job is open for them) */
     __atomic_store_n(&par_word, (u64)par_number << 32 | 0xFFFFFFFFu, __ATOMIC_RELEASE);    /* closed while it changes */
     par_number++;
     par_job.fn = fn;

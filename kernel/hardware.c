@@ -239,6 +239,10 @@ static void hw_usb(void) {
         const char *driver = "no driver yet";
         if (!d->used) continue;
         format(where, sizeof(where), "USB %d%s", d->root_port, d->parent >= 0 ? "+" : "");
+        if (d->audio.ready) {
+            hw_add(C_HW_SOUND, C_HW_WORKS, d->vid, d->pid, where, d->audio.name, "Colibri USB Audio");
+            if (!d->kind) continue;
+        }
         switch (d->kind) {
         case DEV_KEYBOARD: case DEV_MOUSE:
             kind = C_HW_INPUT;

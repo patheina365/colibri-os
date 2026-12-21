@@ -948,7 +948,7 @@ static int sound_section(int y) {
     y = sy + 2 * C_ROW_H + 16;
     if (!works && i.state != C_SOUND_WAIT && i.why[0])
         y += c_text_wrap(&win, CX + 4, y, CW - 8, c_tr(i.why), C_FONT_NORMAL, C_COLOR_BAD) + 16;
-    {   /* every speaker, jack and HDMI of every sound chip: one is picked, or "Automatic" */
+    {   /* USB audio, speakers, jacks and HDMI: one is picked, or "Automatic" */
         static char list[1024], picked[64];
         char *names[16];
         int n = 0, playing = -1;
@@ -962,7 +962,7 @@ static int sound_section(int y) {
             if (!e) break;
             p = e + 1;
         }
-        if (n > 1) {
+        if (n > 0) {
             sy = c_group(&win, CX, y, CW, "PLAY ON", n + 1);
             for (int k = 0; k <= n; k++) {
                 const char *name = k ? names[k - 1] : c_tr("Automatic");

@@ -14,6 +14,20 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.8.9 — 21.12.2026
+
+- **Sichereres Speichern auf dem Stick/der SSD:** Eine Datei wird erst ersetzt, wenn die neue ganz gespeichert ist;
+  Dateinamen mit Emojis und anderen Schriften kommen richtig an; im Terminal lassen sich `help`, `history` und
+  `clear` in eine Datei umleiten.
+- **Umbenennen ohne Datenverlust:** Werden große, noch nicht gelesene Dateien hin und her umbenannt (zum Beispiel
+  zwei Dateien über einen Hilfsnamen getauscht), geschieht das jetzt in der richtigen Reihenfolge – vorher konnte
+  dabei der Inhalt einer Datei verloren gehen. Eine Datei, die nach `/tmp` geschoben wird, bleibt lesbar.
+- **Speichern bleibt nicht mehr hängen:** Klappt ein Verschieben oder Löschen immer wieder nicht, gibt Colibri es
+  nach fünf Versuchen mit einer Meldung auf, statt gar nichts mehr zu speichern. Ist der Stick voll, kommt eine Meldung.
+- **USB-Audio:** Lautsprecher und Headsets am USB-Anschluss.
+- **Nvidia:** Vulkan-Programme können sich beim Treiber anmelden (das ging bisher schief).
+- Gepackte Downloads über 48 MB werden als Fehler gemeldet statt abgeschnitten.
+
 ## 0.9.8.8 — 21.12.2026
 
 - **Große Dateien waren nach einem Neustart 0 Byte groß**: Beim Start liest die Firmware des PCs die

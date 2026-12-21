@@ -2121,19 +2121,6 @@ void c_size_text(char *out, int max, unsigned long long n) {
 
 float c_ease(float t) { return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t); }
 
-uint32_t c_crc32(const void *data, size_t len) {
-    static uint32_t table[256];
-    const unsigned char *p = data;
-    uint32_t c = 0xFFFFFFFF;
-    if (!table[1])
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t t = i;
-            for (int k = 0; k < 8; k++) t = (t >> 1) ^ (0xEDB88320 & -(t & 1));
-            table[i] = t;
-        }
-    while (len--) c = table[(c ^ *p++) & 0xFF] ^ (c >> 8);
-    return ~c;
-}
 /* A runtime (Java, the Linux base ...) keeps its version in /system/runtimes/<id>/version */
 int c_runtime_version(const char *id, char *out, int max) {
     char path[160];
@@ -2149,3 +2136,16 @@ int c_runtime_version(const char *id, char *out, int max) {
     return n;
 }
 
+uint32_t c_crc32(const void *data, size_t len) {
+    static uint32_t table[256];
+    const unsigned char *p = data;
+    uint32_t c = 0xFFFFFFFF;
+    if (!table[1])
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t t = i;
+            for (int k = 0; k < 8; k++) t = (t >> 1) ^ (0xEDB88320 & -(t & 1));
+            table[i] = t;
+        }
+    while (len--) c = table[(c ^ *p++) & 0xFF] ^ (c >> 8);
+    return ~c;
+}

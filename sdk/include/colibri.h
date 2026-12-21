@@ -370,6 +370,7 @@ unsigned char *c_inflate_zlib_most(const unsigned char *in, size_t len, size_t *
 unsigned char *c_inflate_gzip_most(const unsigned char *in, size_t len, size_t *out_len, size_t most);
 unsigned char *c_deflate_zlib(const unsigned char *in, size_t len, size_t *out_len);    /* packs (for PNG, zip ...); malloc'd */
 uint32_t c_crc32(const void *data, size_t len);     /* the zip/PNG checksum (fast, with a table) */
+int c_runtime_version(const char *id, char *out, int max);   /* installed runtime ("java") -> "21.0.13"; -1 = not installed */
 
 int c_image_save(const char *path, const uint32_t *pixels, int w, int h);   /* as PNG (without alpha). 0 = ok */
 
@@ -733,7 +734,6 @@ int c_tcp_send_some(int h, const void *buf, int len);                /* sends wh
 int c_tcp_recv(int h, void *buf, int max, int timeout_ms);           /* > 0 bytes, 0 = nothing in time, -1 = closed, < -1 error */
 void c_tcp_close(int h);
 int c_cores(CCoreInfo *info);                                        /* the cores: how busy, who runs where (returns how many) */
-int c_runtime_version(const char *id, char *out, int max);   /* installed runtime ("java") -> "21.0.13"; -1 = not installed */
 /* Runtimes by kind and version (sdk/lib/runtime.c): several side by side (java-8, java-17, java-21 ...).
    A need is "java" (any), "java 8" (that one) or "java>=21" (that or newer) -- also a line of an app's needs.txt.
        char id[64], java[200];

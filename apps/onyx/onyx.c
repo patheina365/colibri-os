@@ -814,7 +814,7 @@ static int draw_settings(int x, int y, int w) {
             (ui.focus != 5 && ui.clicked)) store_save_instance(in);
         c_group_row(&win, x, sy + 2 * C_ROW_H, w, 2, labels[2], 0);
         if (c_button(&win, &ui, x + w - 16 - dw - 8 - fw, sy + 2 * C_ROW_H + 7, fw, C_BUTTON_H, "Show in Files", 0)) { instance_dir(in, t, sizeof(t)); c_spawn_app("files", t); }
-        if (c_button(&win, &ui, x + w - 16 - dw, sy + 2 * C_ROW_H + 7, dw, C_BUTTON_H, "Delete Instance ...", 0) && state == IDLE && !busy) { card_arg = chosen; open_card(CARD_DELETE); }
+        if (c_button(&win, &ui, x + w - 16 - dw, sy + 2 * C_ROW_H + 7, dw, C_BUTTON_H, state == IDLE && !busy ? "Delete Instance ..." : "!Delete Instance ...", 0)) { card_arg = chosen; open_card(CARD_DELETE); }
         y = sy + 3 * C_ROW_H + 28;
     }
     sy = c_group(&win, x, y, w, "MICROSOFT SIGN-IN", 1);

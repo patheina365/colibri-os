@@ -136,7 +136,7 @@ typedef struct {
     int nbits;
     unsigned char *out;
     size_t olen, ocap, most;                /* most: more output is an error (0: 512 MB) */
-    int error;
+    int error, too_big;                     /* too_big: it went past most (never "what could be read") */
 } Inf;
 
 typedef struct {
@@ -205,7 +205,7 @@ static int decode(Inf *s, const Huff *h) {
 static int out_reserve(Inf *s, size_t n) {
     size_t most = s->most ? s->most : (size_t)512 * 1024 * 1024;
     if (s->olen + n <= s->ocap) return 1;
-    if (s->olen + n > most) return 0;
+    if (s->olen + n > most) { s->too_big = 1; return 0; }
     size_t cap = s->ocap ? s->ocap : 65536;
     while (cap < s->olen + n) cap *= 2;
     if (cap > most) cap = most;
@@ -321,7 +321,7 @@ static unsigned char *inflate_most(const unsigned char *in, size_t len, size_t *
     s.len = len;
     s.most = most;
     if (most && most < 65536) { s.out = malloc(most ? most : 1); s.ocap = s.out ? most : 0; }
-    if (inflate_run(&s) < 0 && (s.olen == 0 || strict)) { free(s.out); return 0; }
+    if (inflate_run(&s) < 0 && (s.olen == 0 || strict || s.too_big)) { free(s.out); return 0; }
     *out_len = s.olen;
     if (used) *used = s.pos;
     if (!s.out) s.out = malloc(1);

@@ -21,8 +21,7 @@
    Several controllers (the board's and the graphics card's for HDMI): at the start
    all of them are looked through and every output is noted (hda_outputs: Settings >
    Sound, "sound outputs"). The one the person picked plays ("sound.output"); without
-   a pick: the first with a speaker, headphone or line-out pin, HDMI only if there is
-   nothing else. A new pick takes effect at once (hd_repick: the ring stops, the
+   a pick: USB audio first, then a speaker, headphone or line-out pin, then HDMI. A new pick takes effect at once (hd_repick: the ring stops, the
    other controller or pin starts). */
 #include "kernel.h"
 
@@ -522,6 +521,49 @@ static void hd_stop(void) {
     for (int c = 0; c < hd_n; c++) if (hd_ctl[c].state == HDC_PLAYS) hd_ctl[c].state = HDC_UNUSED;
 }
 
+/* Only this worker reads the mixer. USB slots can be reused after a
+   disconnect, so never retain a DMA pointer across a sleep. */
+static int ua_playing = -1;
+static void ua_changed(void) {
+    /* Plugging in a second device need not interrupt an explicit choice. */
+    if (hd_playing >= 0 && !strcmp(hd_pick, hd_choice[hd_playing].name)) return;
+    if (ua_playing >= 0 && devs[ua_playing].audio.ready &&
+        !strcmp(hd_pick, devs[ua_playing].audio.name)) return;
+    hd_repick = 1;
+    hd_wake();
+}
+
+static int ua_play_selected(void) {
+    u64 f = irq_save();
+    int pick = -1;
+    for (int i = 0; i < MAX_DEV; i++) if (devs[i].audio.ready) {
+        if (pick < 0) pick = i;
+        if (!strcmp(hd_pick, devs[i].audio.name)) { pick = i; break; }
+    }
+    for (int i = 0; i < hd_choice_n; i++)
+        if (!strcmp(hd_pick, hd_choice[i].name) && hd_ctl[hd_choice[i].ctl].state != HDC_FAILED) pick = -1;
+    if (pick < 0) { irq_restore(f); return 0; }
+    ua_playing = pick;
+    sound_card_ready("USB Audio", devs[pick].audio.name, hd_wake);
+    irq_restore(f);
+    for (;;) {
+        int active = 1;
+        module_alive();
+        f = irq_save();
+        if (hd_repick || !devs[pick].audio.ready) {
+            ua_playing = -1;
+            irq_restore(f);
+            return 1;
+        }
+        if (usb_try()) {
+            active = ua_pump(&devs[pick]);
+            usb_give();
+        }
+        irq_restore(f);
+        if (!hd_repick) module_rest(active ? 2 : 100);
+    }
+}
+
 static void hd_main(void) {
     hd_surveying = 1;                                           /* every output of every controller, once */
     for (int c = 0; c < hd_n; c++) if (hd_ctl[c].state != HDC_FAILED) hd_try(c, 1, 0);
@@ -535,13 +577,21 @@ static void hd_main(void) {
         int played = 0;
         hd_repick = 0;
         hd_playing = -1;
+        if (ua_play_selected()) continue;
         for (int i = 0; i < hd_choice_n && !played; i++)        /* the picked one */
             if (hd_pick[0] && !strcmp(hd_choice[i].name, hd_pick) && hd_ctl[hd_choice[i].ctl].state != HDC_FAILED &&
                 hd_try(hd_choice[i].ctl, 1, hd_choice[i].pin)) { hd_playing = i; played = 1; }
         for (int digital = 0; digital < 2 && !played; digital++)   /* by itself: speakers and jacks first, HDMI only if nothing else */
             for (int c = 0; c < hd_n && !played; c++)
                 if (hd_ctl[c].state != HDC_FAILED && hd_try(c, digital, 0)) played = 1;
-        if (!played) { if (!hd_failed) hd_fail("no speaker, headphone or HDMI output found"); return; }
+        if (!played) {
+            u64 f = irq_save();
+            sound_card_gone(hd_failed ? hd_why : "No audio output found.");
+            if (!hd_n) sound_card_none(0, "No audio output found.");
+            irq_restore(f);
+            while (!hd_repick) module_rest(500);                 /* a USB device can still arrive */
+            continue;
+        }
         if (hd_playing < 0)                                     /* (by itself: which of the list it is) */
             for (int i = 0; i < hd_choice_n; i++) if (hd_regs && hd_choice[i].pin == hd_out[0].pin && hd_ctl[hd_choice[i].ctl].state == HDC_PLAYS) hd_playing = i;
         hd_play();                                              /* (returns for a new pick) */
@@ -551,18 +601,23 @@ static void hd_main(void) {
 
 /* (sound.c, with the kernel lock) the outputs as text: per line '*' (plays) or ' ', then the name */
 int hda_outputs(char *out, int max) {
-    int n = 0;
+    int n = 0, count = 0;
     out[0] = 0;
-    for (int i = 0; i < hd_choice_n; i++) {
-        int l = (int)strlen(hd_choice[i].name);
+    for (int i = 0; i < MAX_DEV + hd_choice_n; i++) {
+        int usb = i < MAX_DEV;
+        if (usb && !devs[i].audio.ready) continue;
+        const char *name = usb ? devs[i].audio.name : hd_choice[i - MAX_DEV].name;
+        int playing = usb ? i == ua_playing : i - MAX_DEV == hd_playing;
+        int l = (int)strlen(name);
         if (n + l + 3 > max) break;
-        out[n++] = i == hd_playing ? '*' : ' ';
-        memcpy(out + n, hd_choice[i].name, (u64)l);
+        out[n++] = playing ? '*' : ' ';
+        memcpy(out + n, name, (u64)l);
         n += l;
         out[n++] = '\n';
         out[n] = 0;
+        count++;
     }
-    return hd_choice_n;
+    return count;
 }
 /* (sound.c) a new pick ("" = by itself): the worker starts it at once */
 void hda_pick(const char *name) {
@@ -625,7 +680,6 @@ void sound_service(void) {
     sound_keys_service();
     if (!started && ticks > 2500) {
         started = 1;
-        if (!hd_n) { sound_card_none(0, "This PC has no sound chip Colibri knows yet."); klog("Sound: no HD Audio chip"); return; }
         sound_card_none(1, 0);
         {                                                       /* the output the person picked before */
             int type;

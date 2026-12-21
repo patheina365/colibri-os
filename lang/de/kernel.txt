@@ -235,3 +235,12 @@ The sound driver got stuck and was stopped. Everything else keeps running.
 = Der Ton-Treiber hing und wurde gestoppt. Alles andere läuft weiter.
 The picture now comes from the graphics card's own driver.
 = Das Bild kommt jetzt vom eigenen Treiber der Grafikkarte.
+
+The stick is almost full: files are saved without a spare copy. Make some room.
+= Der Stick ist fast voll: Dateien werden ohne Sicherheitskopie gespeichert. Mach etwas Platz frei.
+The stick is full: some files could not be saved. Make some room.
+= Der Stick ist voll: Einige Dateien konnten nicht gespeichert werden. Mach etwas Platz frei.
+A file could not be moved on the stick. Its old place is kept.
+= Eine Datei konnte auf dem Stick nicht verschoben werden. Sie bleibt an ihrem alten Platz.
+A file could not be deleted on the stick. It may come back after a restart.
+= Eine Datei konnte auf dem Stick nicht gelöscht werden. Sie kommt nach einem Neustart vielleicht wieder.

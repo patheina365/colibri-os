@@ -4,6 +4,7 @@
    kernel_main on the PC belongs to Colibri alone. */
 #include "efi.h"
 #include "kernel.h"
+#include "fat_name.h"
 
 static BootInfo boot_info;
 static u8 kernel_stack[64 * 1024] __attribute__((aligned(16)));
@@ -118,29 +119,24 @@ static void stick_read_dir(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *dir, const 
         UINTN sz = sizeof(entry_buf);
         u16 *name;
         char child[256];
-        int n = 0, i, lower;
+        int n = 0, i;
         u64 attr, fsize;
-        if (EFI_ERROR(dir->Read(dir, &sz, e)) || sz == 0) break;
+        if (EFI_ERROR(dir->Read(dir, &sz, e)) || sz < 82) break;
         fsize = *(u64 *)(e + 8);
         attr = *(u64 *)(e + 72);
         name = (u16 *)(e + 80);
         if (name[0] == '.' && mac_junk(name, depth)) continue;   /* ., .. and the Mac's own hidden files */
-        while (path[n]) { child[n] = path[n]; n++; }
+        n = (int)strlen(path);
+        if (n + 1 >= (int)sizeof(child)) continue;
+        memcpy(child, path, n);
         child[n++] = '/';
-        {   /* A name all in capitals (an old 8.3 name like "APPS") becomes lower case, so programs
-               need not guess paths; "Brief.txt" keeps its own spelling. Finding a file ignores case anyway. */
-            int upper_only = 1;
-            for (i = 0; name[i]; i++) if (name[i] >= 'a' && name[i] <= 'z') upper_only = 0;
-            lower = upper_only;
-        }
-        for (i = 0; name[i] && n < 254; i++) {
-            u16 c = name[i];
-            if (lower && c >= 'A' && c <= 'Z') c += 32;
-            if (c < 0x80) child[n++] = c;
-            else if (c < 0x800 && n < 253) { child[n++] = 0xC0 | (c >> 6); child[n++] = 0x80 | (c & 63); }
-            else child[n++] = '_';
-        }
-        child[n] = 0;
+        int len = fat_name_utf8(child + n, (int)sizeof(child) - n, name, (int)((sz - 80) / 2));
+        if (len <= 0) continue;
+        /* Keep the usual lower-case spelling of old all-capital 8.3 names. */
+        for (i = 0; i < len; i++) if (child[n + i] >= 'a' && child[n + i] <= 'z') break;
+        if (i == len)
+            for (i = 0; i < len; i++) if (child[n + i] >= 'A' && child[n + i] <= 'Z') child[n + i] += 32;
+        n += len;
         if (stick_count >= MAX_STICK_FILES) return;
         if (attr & EFI_FILE_DIRECTORY) {
             EFI_FILE_PROTOCOL *sub;

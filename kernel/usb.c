@@ -117,7 +117,19 @@ typedef struct HidPart {
     Touchpad tp;                                      /* ... and its fingers (touchpad.c) */
 } HidPart;
 
+#include "usb_audio.h"
+typedef struct {
+    UaFormat fmt;
+    Ring out, fb;
+    int ready, next, queued, errors, fb_pending;
+    u32 rate, phase;
+    u64 fraction, until, progress;
+    char name[48];
+} UsbAudio;
+static void ua_changed(void);                     /* the sound worker, in hda.c */
+
 typedef struct UsbDev {
+    UsbAudio audio;
     int used;
     Xhci *x;
     int slot, root_port, speed, route, depth;
@@ -440,6 +452,8 @@ static void queue_interrupt(UsbDev *d);
 static void queue_interrupt_buf(UsbDev *d, u8 *buf);
 static void queue_part(UsbDev *d, HidPart *p, u8 *buf);
 
+static void ua_complete(UsbDev *d, int dci, const Trb *event);
+
 static void poll_hc(Xhci *x) {
     for (int guard = 0; guard < 512; guard++) {
         events_seen = 1;
@@ -461,6 +475,7 @@ static void poll_hc(Xhci *x) {
         } else if (type == EV_TRANSFER) {
             UsbDev *d = dev_by_slot(x, slot);
             if (d) {
+                if (d->audio.ready) ua_complete(d, dci, e);
                 d->code[dci] = e->s >> 24;
                 d->rest[dci] = e->s & 0xFFFFFF;
                 d->done[dci] = 1;
@@ -653,10 +668,10 @@ static int configure_endpoint(UsbDev *d, int dci, int type, int mps, int interva
     in_ctrl(d)[1] = 1 | (1u << dci);
     ep = in_ep(d, dci);
     ep[0] = (u32)interval << 16;
-    ep[1] = (3 << 1) | ((u32)type << 3) | ((u32)mps << 16);
+    ep[1] = ((type == 1 || type == 5) ? 0 : (3 << 1)) | ((u32)type << 3) | ((u32)mps << 16);
     ep[2] = (u32)(u64)r->t | 1;
     ep[3] = (u32)((u64)r->t >> 32);
-    ep[4] = (u32)(type == 7 || type == 3 ? mps | (mps << 16) : 1024);
+    ep[4] = (u32)((type & 1) ? mps | (mps << 16) : 1024);
     return command(d->x, (u64)d->in_ctx, 0, (TRB_CONFIGURE << 10) | ((u32)d->slot << 24), 0);
 }
 
@@ -670,7 +685,12 @@ static int xhci_interval(UsbDev *d, int b) {
     return b > 0 ? (b > 16 ? 15 : b - 1) : 0;
 }
 
+#include "usb_audio.c"
+
 static void dev_free(UsbDev *d) {
+    if (d->audio.ready) { d->audio.ready = 0; ua_changed(); }
+    if (d->audio.out.t) pages_free((u64)d->audio.out.t, 1);
+    if (d->audio.fb.t) pages_free((u64)d->audio.fb.t, 1);
     if (d->in_ctx) pages_free((u64)d->in_ctx, 1);
     if (d->out_ctx) pages_free((u64)d->out_ctx, 1);
     if (d->xfer_mem) pages_free(d->xfer_mem, 32);
@@ -950,7 +970,7 @@ static int hub_start(UsbDev *d) {
 
 static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_port) {
     UsbDev *d = 0;
-    u8 cfg[1024];
+    u8 cfg[2048];
     int slot, i, total;
     for (i = 0; i < MAX_DEV; i++) if (!devs[i].used) { d = &devs[i]; break; }
     if (!d) return -1;
@@ -960,7 +980,8 @@ static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_p
     dev_parse_config(d, cfg, total);
     /* switch it on (every system does this, also for devices it does not use:
        some -- like the Surface Type Cover -- start over again and again otherwise) */
-    if (d->config && control(d, 0x00, 9, (u16)d->config, 0, 0, 0) < 0 && (d->kind || d->parts)) goto fail;
+    int configured = d->config && control(d, 0x00, 9, (u16)d->config, 0, 0, 0) >= 0;
+    if (!configured && (d->kind || d->parts)) goto fail;
 
     if (d->parts) hid_setup_parts(d);                 /* keyboard / mouse / touchpad: what can each part do? */
     else
@@ -969,6 +990,7 @@ static int enumerate(Xhci *x, int root_port, int speed, int parent, int parent_p
     if (flap_quiet(d)) ;
     else if (parent >= 0) klog("USB: port %d / hub port %d: %s (%s)", root_port, parent_port, d->name, speed_name(speed));
     else klog("USB: port %d: %s (%s)", root_port, d->name, speed_name(speed));
+    if (configured && d->kind != DEV_DISK && d->kind != DEV_HUB) ua_setup(d, cfg, total);
     if (!d->kind) return 0;                           /* something we do not know: leave it */
 
     if (d->kind == DEV_KEYBOARD || d->kind == DEV_MOUSE) hid_start(d);

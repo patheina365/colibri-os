@@ -184,21 +184,40 @@ static int parse_pipeline(char **w, int count, Pipeline *pl, int *status) {
     return 0;
 }
 
+/* Built-ins run in the shell, without a child to inherit the redirection.
+   A history line is at most 255 bytes plus its number and padding. */
+static int builtin_print(int fd, const char *fmt, ...) {
+    char text[320];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(text, sizeof(text), fmt, ap);
+    va_end(ap);
+    if (n < 0 || n >= (int)sizeof(text)) return 1;
+    for (int at = 0; at < n; ) {
+        ssize_t wrote = write(fd, text + at, n - at);
+        if (wrote <= 0) return 1;
+        at += (int)wrote;
+    }
+    return 0;
+}
+
 /* help: the built-in commands and the programs in /system/bin */
-static void show_help(void) {
+static int show_help(int fd) {
+    int status = 0;
     DIR *d = opendir("/system/bin");
     struct dirent *e;
     int col = 0;
-    printf("\033[1mColibri\033[0m -- built in: cd, exit, clear, history, help\n");
-    printf("Programs in /system/bin:\n");
+    status |= builtin_print(fd, "\033[1mColibri\033[0m -- built in: cd, exit, clear, history, help\n");
+    status |= builtin_print(fd, "Programs in /system/bin:\n");
     while (d && (e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
-        printf("  %-12s", e->d_name);
-        if (++col % 6 == 0) printf("\n");
+        status |= builtin_print(fd, "  %-12s", e->d_name);
+        if (++col % 6 == 0) status |= builtin_print(fd, "\n");
     }
-    if (col % 6) printf("\n");
+    if (col % 6) status |= builtin_print(fd, "\n");
     if (d) closedir(d);
-    printf("Joined:  a | b   a > file   a >> file   a < file   a ; b   a && b   a || b\n");
+    status |= builtin_print(fd, "Joined:  a | b   a > file   a >> file   a < file   a ; b   a && b   a || b\n");
+    return status;
 }
 
 /* built in: only alone (they change the shell itself). 1 = it was one of them */
@@ -213,13 +232,13 @@ static int run_builtin(Pipeline *pl, int *status) {
         return 1;
     }
     if (!strcmp(a[0], "exit")) exit(argc > 1 ? atoi(a[1]) : last_status);
-    if (!strcmp(a[0], "clear")) { printf("\033[2J\033[H"); fflush(stdout); return 1; }
+    if (!strcmp(a[0], "clear")) { *status = builtin_print(pl->out_fd, "\033[2J\033[H"); return 1; }
     if (!strcmp(a[0], "history")) {
         int total = history_n < 32 ? history_n : 32;
-        for (int i = 0; i < total; i++) printf("%4d  %s\n", history_n - total + i + 1, history[(history_n - total + i) % 32]);
+        for (int i = 0; i < total; i++) *status |= builtin_print(pl->out_fd, "%4d  %s\n", history_n - total + i + 1, history[(history_n - total + i) % 32]);
         return 1;
     }
-    if (!strcmp(a[0], "help")) { show_help(); return 1; }
+    if (!strcmp(a[0], "help")) { *status = show_help(pl->out_fd); return 1; }
     return 0;
 }
 

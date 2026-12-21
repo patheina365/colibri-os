@@ -1061,6 +1061,7 @@ nv_file_private_t *NV_API_CALL nv_get_file_private(NvS32 fd, void **os_private) 
     return f ? &f->nvfp : NULL;
 }
 void NV_API_CALL nv_put_file_private(void *os_private) { (void)os_private; }
+nv_state_t *NV_API_CALL nv_get_state_ptr_from_nvfp(nv_file_private_t *nvfp) { return nvfp ? COLFILE(nvfp)->nv : NULL; }   /* (the card, or the control device: REGISTER_FD and others check which) */
 nv_alloc_mapping_list_node_t **NV_API_CALL nv_acquire_file_va(nv_file_private_t *nvfp, NvBool write) {
     (void)write;
     return &COLFILE(nvfp)->mappings;                     /* (one request at a time: no lock needed) */
