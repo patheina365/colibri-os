@@ -559,13 +559,12 @@ static void finish(CFetch *f, int conn_reusable) {
     f->conn = 0;
     if (f->gzip || f->deflate) {
         size_t n = 0;
-        unsigned char *d = f->gzip ? c_inflate_gzip((unsigned char *)f->body.data, f->body.len, &n)
-                                   : c_inflate_zlib((unsigned char *)f->body.data, f->body.len, &n);
-        if (d) {
-            c_buf_free(&f->body);
-            f->body.data = (char *)d;
-            f->body.len = f->body.cap = n;
-        }
+        unsigned char *d = f->gzip ? c_inflate_gzip_most((unsigned char *)f->body.data, f->body.len, &n, body_limit(f))
+                                   : c_inflate_zlib_most((unsigned char *)f->body.data, f->body.len, &n, body_limit(f));
+        if (!d) { fail(f, c_tr("The packed answer from %s could not be unpacked (broken, or too big)"), f->u.host); return; }
+        c_buf_free(&f->body);
+        f->body.data = (char *)d;
+        f->body.len = f->body.cap = n;
     }
     c_buf_addc(&f->body, 0);                              /* NUL at the end (not counted) */
     f->body.len--;

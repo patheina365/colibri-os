@@ -814,7 +814,7 @@ static int draw_settings(int x, int y, int w) {
             (ui.focus != 5 && ui.clicked)) store_save_instance(in);
         c_group_row(&win, x, sy + 2 * C_ROW_H, w, 2, labels[2], 0);
         if (c_button(&win, &ui, x + w - 16 - dw - 8 - fw, sy + 2 * C_ROW_H + 7, fw, C_BUTTON_H, "Show in Files", 0)) { instance_dir(in, t, sizeof(t)); c_spawn_app("files", t); }
-        if (c_button(&win, &ui, x + w - 16 - dw, sy + 2 * C_ROW_H + 7, dw, C_BUTTON_H, "Delete Instance ...", 0)) { card_arg = chosen; open_card(CARD_DELETE); }
+        if (c_button(&win, &ui, x + w - 16 - dw, sy + 2 * C_ROW_H + 7, dw, C_BUTTON_H, "Delete Instance ...", 0) && state == IDLE && !busy) { card_arg = chosen; open_card(CARD_DELETE); }
         y = sy + 3 * C_ROW_H + 28;
     }
     sy = c_group(&win, x, y, w, "MICROSOFT SIGN-IN", 1);
@@ -867,9 +867,14 @@ static void draw_card(void) {
         snprintf(t, sizeof(t), c_tr("Delete %s?"), instances[card_arg].name);
         a = c_sheet(&win, &ui, &card, t, "Its worlds, mods and settings are deleted too. The game's own files stay for your other instances.",
                     0, 0, "Delete", 0, 0, 0, 0);
-        if (a == 1) {
-            snprintf(t, sizeof(t), c_tr("%s deleted"), instances[card_arg].name);
-            store_delete_instance(card_arg);
+        if (a == 1 && (state != IDLE || busy)) {           /* (its files may be coming or its game running) */
+            card.open = 0;
+            say(C_NOTICE_BAD, c_tr("Not now: a game is loading or running. Stop it first."));
+        } else if (a == 1) {
+            char name[80];
+            snprintf(name, sizeof(name), "%s", instances[card_arg].name);
+            if (store_delete_instance(card_arg) < 0) snprintf(t, sizeof(t), c_tr("%s could not be deleted"), name);
+            else snprintf(t, sizeof(t), c_tr("%s deleted"), name);
             chosen = 0;
             mods_of = -1;
             card.open = 0;
@@ -951,7 +956,7 @@ static void draw(void) {
         if (i >= 0 && instance_menu >= 0 && instance_menu < instance_count) {
             char t[300];
             if (i == 0) { instance_dir(&instances[instance_menu], t, sizeof(t)); c_spawn_app("files", t); }
-            if (i == 2) { card_arg = instance_menu; open_card(CARD_DELETE); }
+            if (i == 2 && state == IDLE && !busy) { card_arg = instance_menu; open_card(CARD_DELETE); }
         }
     }
     draw_card();

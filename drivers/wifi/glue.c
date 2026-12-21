@@ -1045,9 +1045,8 @@ static void pbkdf2_sha1(const char *pass, const uint8_t *salt, int salt_len, uin
 }
 
 static int do_connect(const char *ssid, const char *password) {
-    int len = (int)strlen(ssid);
+    int len = (int)strlen(ssid), was_up = up;
     if (!sc || !the_if || broken || len < 1 || len > 32) return -1;
-    if (!up) { do_scan(); }
     set_nwid(ssid, len);                            /* also switches WPA off */
     if (password && password[0]) {
         struct ieee80211_wpaparams wpa;
@@ -1066,6 +1065,12 @@ static int do_connect(const char *ssid, const char *password) {
         the_if->if_ioctl(the_if, SIOCS80211WPAPARMS, (caddr_t)&wpa);
         the_if->if_ioctl(the_if, SIOCS80211WPAPSK, (caddr_t)&psk);
         explicit_bzero(&psk, sizeof(psk));
+    }
+    if (!was_up) {                                  /* the card was off: one start, straight to this network (it was
+                                                       started twice -- once to look around, once to join: ~20 s) */
+        if (set_flags_up()) { printf("WiFi: could not switch the card on (state %d)\n", ic->ic_state); return -1; }
+        up = 1;
+        return 0;
     }
     the_if->if_flags &= ~IFF_UP;                    /* restart: scan and join */
     set_flags_up();

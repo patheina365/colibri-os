@@ -365,6 +365,9 @@ unsigned char *c_inflate_most(const unsigned char *in, size_t len, size_t *out_l
 unsigned char *c_inflate_raw(const unsigned char *in, size_t len, size_t *out_len);    /* malloc'd, 0 = broken; forgiving: a cut end gives what could be read */
 unsigned char *c_inflate_zlib(const unsigned char *in, size_t len, size_t *out_len);
 unsigned char *c_inflate_gzip(const unsigned char *in, size_t len, size_t *out_len);
+/* the same, at most most bytes out (more: 0) -- for what comes from the network (a small packed answer can unpack huge) */
+unsigned char *c_inflate_zlib_most(const unsigned char *in, size_t len, size_t *out_len, size_t most);
+unsigned char *c_inflate_gzip_most(const unsigned char *in, size_t len, size_t *out_len, size_t most);
 unsigned char *c_deflate_zlib(const unsigned char *in, size_t len, size_t *out_len);    /* packs (for PNG, zip ...); malloc'd */
 uint32_t c_crc32(const void *data, size_t len);     /* the zip/PNG checksum (fast, with a table) */
 

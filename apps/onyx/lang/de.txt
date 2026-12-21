@@ -378,3 +378,8 @@ Now: %s  ·  %s of %s
 = Gerade: %s  ·  %s von %s
 Now: %s
 = Gerade: %s
+
+Not now: a game is loading or running. Stop it first.
+= Jetzt nicht: Ein Spiel lädt gerade oder läuft. Beende es zuerst.
+%s could not be deleted
+= %s konnte nicht gelöscht werden

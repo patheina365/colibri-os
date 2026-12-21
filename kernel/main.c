@@ -62,6 +62,7 @@ void kernel_main(BootInfo *info) {
     else klog("Screen: monitor did not say its resolution");
     klog("Started from %s, part at block %lu", info->boot_removable ? "a USB stick" : "a built-in drive", info->boot_start);
     if (info->boot_note[0]) klog("Start program: %s", info->boot_note);
+    if (info->read_later) klog("Start program: the firmware could not read %d file(s) whole -- Colibri reads them itself when opened", info->read_later);
 
     files_init(info);
     guard_boot();                       /* leave out bad memory pages, load function names */

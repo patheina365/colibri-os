@@ -164,10 +164,29 @@ static void stick_read_dir(EFI_BOOT_SERVICES *bs, EFI_FILE_PROTOCOL *dir, const 
             if (EFI_ERROR(dir->Open(dir, &f, name, 1, 0))) continue;
             if (fsize) {                                    /* whole pages: programs can share them (mmap) */
                 u64 addr = 0;
-                UINTN pages = (fsize + 4095) / 4096;
-                if (EFI_ERROR(((EFI_STATUS (EFIAPI *)(UINTN, UINTN, UINTN, u64 *))bs->AllocatePages)(0, EfiLoaderData, pages, &addr))) { f->Close(f); continue; }
+                UINTN pages = (fsize + 4095) / 4096, at = 0;
+                if (EFI_ERROR(((EFI_STATUS (EFIAPI *)(UINTN, UINTN, UINTN, u64 *))bs->AllocatePages)(0, EfiLoaderData, pages, &addr))) {
+                    f->Close(f);
+                    stick_later(child, n, fsize);           /* no room now: Colibri reads it itself later (never "gone") */
+                    boot_info.read_later++;
+                    continue;
+                }
                 buf = (void *)addr;
-                if (EFI_ERROR(f->Read(f, &got, buf))) got = 0;
+                while (at < fsize) {                        /* in pieces of 4 MB: some firmware fails one big read
+                                                               (a 16 MB file on an NVMe SSD came back empty) */
+                    UINTN piece = fsize - at > (4u << 20) ? (4u << 20) : fsize - at;
+                    if (EFI_ERROR(f->Read(f, &piece, (u8 *)buf + at)) || !piece) break;
+                    at += piece;
+                }
+                got = at;
+                if (got != fsize) {                         /* not all of it: never as a shorter (empty) file --
+                                                               Colibri's own drive driver reads it when it is opened */
+                    ((EFI_STATUS (EFIAPI *)(u64, UINTN))bs->FreePages)(addr, pages);
+                    f->Close(f);
+                    stick_later(child, n, fsize);
+                    boot_info.read_later++;
+                    continue;
+                }
                 memset((u8 *)buf + got, 0, pages * 4096 - got);    /* nothing old behind the end */
             }
             f->Close(f);

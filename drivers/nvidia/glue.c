@@ -750,6 +750,7 @@ static int SYSV probe(const NvPciGpu *g) {
             say("Starting Nvidia's core ...");
             if (!rm_init_rm(NULL)) { say("rm_init_rm failed -- see the lines above"); return -1; }
             rm_started = 1;
+            if (!rm_init_event_locks(NULL, nv_get_ctl_state())) say("(the control device's event lock failed)");   /* (as Linux: the control device has one too -- freeing a client takes it) */
             work_run_all();
             say("Core started.");
         }
@@ -768,6 +769,7 @@ static int SYSV probe(const NvPciGpu *g) {
         say("Starting Nvidia's core ...");
         if (!rm_init_rm(NULL)) { say("rm_init_rm failed -- see the lines above"); return -1; }
         rm_started = 1;
+        if (!rm_init_event_locks(NULL, nv_get_ctl_state())) say("(the control device's event lock failed)");   /* (as Linux: the control device has one too -- freeing a client takes it) */
         work_run_all();
         say("Core started.");
     }

@@ -484,6 +484,7 @@ static i64 pcm_ioctl(CharDev *d, void *ctx, u64 cmd, u64 arg) {
         Xferi *x = (Xferi *)arg;
         i64 r;
         if (!s) return -C_EBADFD;
+        if (!s->frame || x->frames > (u64)SND_RING / s->frame) return -C_EINVAL;   /* (frames * frame must not wrap past the check) */
         if (!user_ok(x->buf, x->frames * s->frame)) return -C_EFAULT;
         r = pcm_put(a, (const u8 *)x->buf, x->frames);
         if (r == -C_EAGAIN) return chardev_later(d, ctx);                       /* full: waits (or -EAGAIN when it may not) */

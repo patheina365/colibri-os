@@ -271,7 +271,26 @@ int c_wifi_join_check(CWifiJoin *j, const CWifiStatus *status) {
     j->name[0] = 0;
     return 0;
 }
-int c_wifi_networks(CWifiNet *list, int max) { int n = c_wifi(8, (char *)list, max * (int)sizeof(CWifiNet)); return n < 0 ? 0 : n; }
+/* The networks in a steady order, so a list does not jump about as their signals change: the one it is in,
+   then the saved one, then the others by name */
+static char wifi_now[33], wifi_saved[33];
+static int wifi_rank(const CWifiNet *w) { return !strcmp(w->ssid, wifi_now) ? 0 : !strcmp(w->ssid, wifi_saved) ? 1 : 2; }
+static int wifi_order(const void *a, const void *b) {
+    const CWifiNet *x = a, *y = b;
+    int r = wifi_rank(x) - wifi_rank(y);
+    return r ? r : strcasecmp(x->ssid, y->ssid);
+}
+int c_wifi_networks(CWifiNet *list, int max) {
+    CWifiStatus st;
+    int n = c_wifi(8, (char *)list, max * (int)sizeof(CWifiNet));
+    if (n <= 0) return 0;
+    memset(&st, 0, sizeof(st));
+    c_wifi_status(&st);
+    snprintf(wifi_now, sizeof(wifi_now), "%s", st.state >= 3 ? st.ssid : "");
+    snprintf(wifi_saved, sizeof(wifi_saved), "%s", st.saved);
+    qsort(list, (size_t)n, sizeof(CWifiNet), wifi_order);
+    return n;
+}
 int c_wifi_join(const char *name, const char *password) {
     char buf[128], out[512];
     snprintf(buf, sizeof(buf), "%s\n%s", name, password ? password : "");

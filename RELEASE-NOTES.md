@@ -365,3 +365,14 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - Nvidia: Vulkan gets past its first request to the card.
 - `log-before.txt` really holds the previous start's log.
 - CountBird 2.6: no crash when memory runs out.
+
+## 0.9.8.8
+
+- **Fixed: big files could show as empty after a restart** when the firmware failed to read them at start: they are
+  read in 4 MB pieces now, and a file that still fails is read later by Colibri itself, never shown as empty.
+- WiFi joins faster after switching it on (the card started once instead of twice).
+- Networks keep a steady order in menus.
+- Nvidia: the control device's event lock.
+- Review fixes: no crash when a Vulkan program dies during a GPU request; sound writes bounded; packed downloads
+  keep the 48 MB limit and broken ones fail; Onyx deletes an instance only when idle; no Nvidia test pattern or
+  5 s wait; helper cores not woken for nothing; Wayland frees copied text.

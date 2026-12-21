@@ -20,7 +20,7 @@
 #include <colibri.h>
 
 #define ONYX_DIR "/documents/Onyx"
-#define ONYX_VERSION "1.3"
+#define ONYX_VERSION "1.3.1"
 #define ONYX_AGENT "Onyx/" ONYX_VERSION " (Colibri OS; Minecraft launcher)"
 
 /* --- Instances --------------------------------------------------------------- */

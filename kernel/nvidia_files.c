@@ -19,7 +19,7 @@
 #define NV_ESC_XFER (200 + 11)                  /* NV_ESC_IOCTL_XFER_CMD: big arguments behind a pointer */
 #define NV_IOCTL_MAX 16384                      /* NV_ABSOLUTE_MAX_IOCTL_SIZE */
 
-typedef struct { void *file; int minor; } NvOpen;
+typedef struct { void *file; int minor, dead; } NvOpen;   /* dead: closed while its request runs (the worker frees it) */
 
 static struct {
     volatile int state;                         /* 0 free, 1 for the worker, 2 done */
@@ -77,13 +77,19 @@ static void nvf_work(void) {
         if (nvf_closing && nv_mod) nv_call(nv_call_file_close);
     }
     if (nvf_req.state == 1) {
-        NvOpen *o = nvf_req.owner;
-        u64 f;
+        u64 f = irq_save();
+        NvOpen *o = nvf_req.owner;                      /* (taken with the lock: a close sees the request running) */
+        irq_restore(f);
         if (!o->file) o->file = nv_mod->file_open((nvb_u32)o->minor);
         nvf_req.ret = !o->file ? -C_ENODEV : nv_call(nv_call_file_ioctl);
         f = irq_save();
         nvf_req.state = 2;
-        if (nvf_req.thread && nvf_req.thread->state == TS_WAITING) { nvf_req.thread->wake = 0; nvf_req.thread->state = TS_READY; }
+        if (o->dead) {                                  /* its program closed the file meanwhile (it died): the file
+                                                           goes now, after the driver is done with it */
+            if (o->file && nvf_close_n < NVF_CLOSES) nvf_closes[nvf_close_n++] = o->file;
+            nvf_req.owner = 0;
+            kfree(o);
+        } else if (nvf_req.thread && nvf_req.thread->state == TS_WAITING) { nvf_req.thread->wake = 0; nvf_req.thread->state = TS_READY; }
         irq_restore(f);
     }
 }
@@ -95,6 +101,7 @@ static int nvf_open(CharDev *d, int flags, void **ctx) {
     if (!nv_mod || nv_state == C_GPU_OFF) return -C_ENODEV;
     if (!(o = kmalloc(sizeof(NvOpen)))) return -C_ENOMEM;
     o->file = 0;
+    o->dead = 0;
     o->minor = (int)d->minor;
     *ctx = o;
     return 0;
@@ -103,6 +110,8 @@ static int nvf_open(CharDev *d, int flags, void **ctx) {
 static void nvf_close(CharDev *d, void *ctx) {
     NvOpen *o = ctx;
     (void)d;
+    if (nvf_req.state == 1 && nvf_req.owner == o) { o->dead = 1; return; }   /* the worker runs its request right now
+                                                           (without the lock): it frees o when the driver is done */
     if (o->file && nvf_close_n < NVF_CLOSES) { nvf_closes[nvf_close_n++] = o->file; if (nv_worker) worker_wake(nv_worker); }
     if (nvf_req.owner == o) nvf_req.owner = 0;  /* (an answer nobody fetches: the slot frees below) */
     kfree(o);

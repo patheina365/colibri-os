@@ -484,22 +484,7 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
     if (!((NvU64)(NvUPtr)cpu & 0x1FFFFF))                       /* the processor writes the whole picture each time: fast; */
         colibri_map_write_combining((NvU64)(NvUPtr)cpu, mp.size);   /* (only whole blocks of its own, nothing else in them) */
     else kms_say("  (the picture does not start on a 2 MB block: it stays uncached, slower)");
-    {                                                         /* does what the processor writes arrive? (one look, logged) */
-        volatile NvU32 *px = (volatile NvU32 *)cpu;
-        NvU32 back;
-        px[0] = 0x12345678u;
-        back = px[0];
-        kms_say("  picture memory at %llx, pitch %u: %s", (NvU64)(NvUPtr)cpu, pitch,
-                back == 0x12345678u ? "the processor reaches it" : "what is written does NOT come back");
-    }
-    {                                                         /* four bars until Colibri draws: is our picture what the screen shows? */
-        static const NvU32 bar[4] = {0xFF0000u, 0x00FF00u, 0x0000FFu, 0xFFFFFFu};
-        NvU32 x, y;
-        for (y = 0; y < h; y++) {
-            volatile NvU32 *row = (volatile NvU32 *)((NvU8 *)cpu + (NvU64)y * pitch);
-            for (x = 0; x < w; x++) row[x] = bar[x * 4 / w];
-        }
-    }
+    kms_say("  picture memory at %llx, pitch %u", (NvU64)(NvUPtr)cpu, pitch);
 
     nvkms_memset(&sp, 0, sizeof sp);
     sp.planes[0].memory = show_mem;
@@ -561,11 +546,6 @@ int colibri_kms_show(NvU32 w, NvU32 h, NvU64 *addr, NvU32 *pitch_out, NvU32 *hz1
     colibri_free(reply);
     kms_pump();
     if (!ok) { kms_say("  the screen did not take the new mode"); goto out; }
-    kms_say("  four coloured bars on the screen now (red, green, blue, white) for 5 seconds ...");
-    {
-        NvU64 until = colibri_now_ns() + 5000000000ull;
-        while (colibri_now_ns() < until) { colibri_wait_us(20000); kms_pump(); }
-    }
 
     show_cpu = cpu;
     *addr = (NvU64)(NvUPtr)cpu;

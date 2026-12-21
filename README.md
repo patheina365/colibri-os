@@ -95,7 +95,7 @@ Colibri's key: the installer shows "Checked by Colibri" and refuses one that was
 
 | Package | Version | What it is | Size |
 |---|---|---|---|
-| [Onyx](../../tree/package/onyx) | 1.3 | Every Minecraft version from Mojang, Fabric and mods from Modrinth in one click, sign-in with your Microsoft account (or an offline name) | 0.8 MB |
+| [Onyx](../../tree/package/onyx) | 1.3.1 | Every Minecraft version from Mojang, Fabric and mods from Modrinth in one click, sign-in with your Microsoft account (or an offline name) | 0.8 MB |
 <!-- /packages -->
 
 If a PC restarts again and again while Colibri starts, put an empty file

@@ -963,6 +963,7 @@ static void client_drop(Client *c) {
         if (o->type == T_SURFACE) surface_gone(o->data);
         else if (o->type == T_POOL) pool_unref(o->data);
         else if (o->type == T_BUFFER) { pool_unref(((Buffer *)o->data)->pool); free(o->data); }
+        else if (o->type == T_DATA_SOURCE) free(o->data);   /* (what it offered to copy) */
     }
     for (int i = 0; i < c->nfds; i++) close(c->fds[i]);
     free(c->obj);

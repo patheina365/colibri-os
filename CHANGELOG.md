@@ -14,6 +14,22 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.8.8 — 21.12.2026
+
+- **Große Dateien waren nach einem Neustart 0 Byte groß**: Beim Start liest die Firmware des PCs die
+  Dateien ein; bei großen Dateien scheiterte dieser eine große Lesebefehl auf der SSD, und Colibri zählte die Datei
+  dann als leer. Jetzt wird in 4-MB-Stücken gelesen, und klappt es trotzdem nicht, liest Colibris eigener
+  Laufwerks-Treiber die Datei, wenn sie geöffnet wird – nie mehr „leer“. Das Protokoll sagt, wie viele es waren.
+- **WLAN verbindet nach dem Einschalten schneller:** Die Karte wurde zweimal hintereinander gestartet (einmal zum
+  Umschauen, einmal zum Verbinden), zusammen etwa 20 Sekunden. Jetzt einmal.
+- **Netze im Menü springen nicht mehr:** feste Reihenfolge – verbundenes Netz, gespeichertes, dann nach Namen.
+- **Nvidia:** das Steuer-Gerät bekommt seine Ereignis-Sperre (beim Freigeben stürzte Nvidias Kern sonst ab).
+- **Aus der Prüfer-Runde:** kein Absturz mehr, wenn ein Vulkan-Programm mitten in einem Grafikkarten-Auftrag
+  beendet wird; die Ton-Prüfung lässt sich nicht mehr mit einer riesigen Zahl umgehen; gepackte Downloads halten
+  die 48-MB-Grenze ein, kaputte gelten nicht mehr als Erfolg; Onyx löscht eine Instanz nur, wenn nichts lädt oder
+  läuft; die Testbalken und 5 Sekunden Warten bei `gpu nvidia show` sind weg; die Helfer-Kerne werden nicht mehr
+  umsonst geweckt; der Wayland-Teil gibt kopierte Texte wieder frei.
+
 ## 0.9.8.7 — 21.12.2026
 
 - **Große Dateien gingen beim Speichern verloren:** Auf deinem PC waren per SSH kopierte Dateien nach dem Neustart

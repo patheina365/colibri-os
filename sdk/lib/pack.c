@@ -329,15 +329,15 @@ static unsigned char *inflate_most(const unsigned char *in, size_t len, size_t *
 }
 static unsigned char *inflate_raw(const unsigned char *in, size_t len, size_t *out_len, size_t *used) { return inflate_most(in, len, out_len, used, 0, 0); }
 
-static unsigned char *inflate_zlib(const unsigned char *in, size_t len, size_t *out_len) {
+static unsigned char *inflate_zlib(const unsigned char *in, size_t len, size_t *out_len, size_t most) {
     if (len < 2) return 0;
     if ((in[0] & 15) != 8 || ((in[0] << 8) | in[1]) % 31) {
-        return inflate_raw(in, len, out_len, 0);        /* some servers send raw deflate as "deflate" */
+        return inflate_most(in, len, out_len, 0, most, 0);   /* some servers send raw deflate as "deflate" */
     }
-    return inflate_raw(in + 2, len - 2, out_len, 0);
+    return inflate_most(in + 2, len - 2, out_len, 0, most, 0);
 }
 
-static unsigned char *inflate_gzip(const unsigned char *in, size_t len, size_t *out_len) {
+static unsigned char *inflate_gzip(const unsigned char *in, size_t len, size_t *out_len, size_t most) {
     if (len < 18 || in[0] != 0x1F || in[1] != 0x8B || in[2] != 8) return 0;
     int flags = in[3];
     size_t p = 10;
@@ -346,11 +346,13 @@ static unsigned char *inflate_gzip(const unsigned char *in, size_t len, size_t *
     if (flags & 16) { while (p < len && in[p]) p++; p++; }
     if (flags & 2) p += 2;
     if (p >= len) return 0;
-    return inflate_raw(in + p, len - p, out_len, 0);
+    return inflate_most(in + p, len - p, out_len, 0, most, 0);
 }
 
 /* ============================== the public part ============================== */
 unsigned char *c_inflate_raw(const unsigned char *in, size_t len, size_t *out_len) { return inflate_raw(in, len, out_len, 0); }
 unsigned char *c_inflate_most(const unsigned char *in, size_t len, size_t *out_len, size_t most) { return inflate_most(in, len, out_len, 0, most, 1); }
-unsigned char *c_inflate_zlib(const unsigned char *in, size_t len, size_t *out_len) { return inflate_zlib(in, len, out_len); }
-unsigned char *c_inflate_gzip(const unsigned char *in, size_t len, size_t *out_len) { return inflate_gzip(in, len, out_len); }
+unsigned char *c_inflate_zlib(const unsigned char *in, size_t len, size_t *out_len) { return inflate_zlib(in, len, out_len, 0); }
+unsigned char *c_inflate_gzip(const unsigned char *in, size_t len, size_t *out_len) { return inflate_gzip(in, len, out_len, 0); }
+unsigned char *c_inflate_zlib_most(const unsigned char *in, size_t len, size_t *out_len, size_t most) { return inflate_zlib(in, len, out_len, most); }
+unsigned char *c_inflate_gzip_most(const unsigned char *in, size_t len, size_t *out_len, size_t most) { return inflate_gzip(in, len, out_len, most); }
