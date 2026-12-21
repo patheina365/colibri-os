@@ -836,6 +836,13 @@ int process_post_event(int pid, CEvent *e) {
         CEvent *last = &p->q[(p->q_tail + 63) % 64];
         if (last->type == EV_MOUSE_MOVE && last->window == e->window) { *last = *e; return 1; }
     }
+    /* wheel steps the program has not taken yet join into one (none is lost; a busy program -- Firefox drawing a
+       video -- scrolls the whole way at once instead of step by step behind) */
+    if (e->type == EV_WHEEL && p->q_head != p->q_tail) {
+        CEvent *last = &p->q[(p->q_tail + 63) % 64];
+        if (last->type == EV_WHEEL && last->window == e->window && last->mods == e->mods &&
+            (last->wheel > 0) == (e->wheel > 0)) { last->wheel += e->wheel; last->x = e->x; last->y = e->y; return 1; }
+    }
     n = (p->q_tail + 1) % 64;
     if (n == p->q_head) {
         /* full: drop old mouse moves rather than lose new keys */

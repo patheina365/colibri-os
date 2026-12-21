@@ -338,3 +338,10 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 
 - **Faster WiFi:** the ring between the WiFi driver and the network holds 512 frames instead of 32, the network is
   woken at once, and while data flows Colibri looks every millisecond (it was every 5 ms).
+
+## 0.9.8.4
+
+- **Network:** one ACK for two segments, the rest at the end of each batch (acking every segment overran the WiFi
+  card's send queue in the home network).
+- **Scrolling:** wheel steps a busy program has not taken yet join into one; several notches in one mouse report are
+  all kept.

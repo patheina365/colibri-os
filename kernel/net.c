@@ -644,6 +644,7 @@ typedef struct {
     u8 snd_shift, rcv_shift;           /* agreed scales (0 = none): theirs for peer_wnd, ours for what we tell */
     struct { u32 start, end; } ooo[TCP_OOO];   /* data kept beyond a hole, in sequence numbers */
     int nooo;
+    int ack_due;                       /* segments taken in since our last ACK (one ACK for two, or at the end of a batch) */
 } Tcp;
 static Tcp tcps[TCP_MAX];
 static u16 next_port = 49152;
@@ -662,6 +663,7 @@ static void tcp_seg(Tcp *c, int flags, u32 seq, const u8 *data, int len) {
     if (len) memcpy(t + hl, data, len);
     put16(t + 16, csum_l4(my_ip, c->rip, 6, t, hl + len));
     c->last_wnd = syn ? told : told << c->rcv_shift;
+    if (flags & TCP_ACK) c->ack_due = 0;               /* (every segment with ACK says it) */
     ip_send(c->rip, 6, hl + len);
 }
 static void tcp_ack(Tcp *c) { tcp_seg(c, TCP_ACK, c->nxt, 0, 0); }
@@ -825,7 +827,10 @@ static void tcp_in(u32 src, u8 *t, int len) {
             ring_put(c, (u32)off, d, n);
             ooo_keep(c, seq, n);
         }
-        tcp_ack(c);                                     /* (repeats the ack when out of order: the sender fills the hole) */
+        /* One ACK for two segments (as every TCP does; one for each overran the WiFi's queue to send and lost
+           ACKs): the rest at the end of this batch (net_service). Out of order: at once -- repeated ACKs tell
+           the sender which piece is missing. */
+        if (off != 0 || c->nooo || (flags & (TCP_FIN | TCP_PSH)) || ++c->ack_due >= 2) tcp_ack(c);
     }
     tcp_output(c);
 }
@@ -1089,6 +1094,8 @@ void net_service(void) {
         if (c_be16(frame_in + 12) == 0x0806) arp_in(frame_in + 14, n - 14);
         else if (c_be16(frame_in + 12) == 0x0800) ip_in(frame_in + 14, n - 14);
     }
+    for (int i = 0; i < TCP_MAX; i++)                   /* what came in this batch and is not acked yet */
+        if (tcps[i].ack_due && (tcps[i].state == T_OPEN || tcps[i].state == T_CLOSED)) tcp_ack(&tcps[i]);
     if (ticks - link_checked >= 500) {
         int up = nic.link();
         link_checked = ticks;

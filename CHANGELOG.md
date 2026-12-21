@@ -14,6 +14,15 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.8.4 — 21.12.2026
+
+- **Netz:** Colibri bestätigt jetzt zwei empfangene Pakete auf einmal (wie jedes andere System), statt jedes
+  einzeln. Vorher lief im Heimnetz die Sende-Warteschlange der WLAN-Karte über, Bestätigungen gingen verloren und
+  der Sender wartete (gemessen: 0,3 MB/s). Im Test-PC jetzt 24 MB/s vom Mac.
+- **Scrollen in Firefox:** Mausrad-Schritte, die ein beschäftigtes Programm noch nicht abgeholt hat, werden zu
+  einem zusammengefasst – es scrollt in einem Rutsch nach, statt Schritt für Schritt hinterherzulaufen. Eine Maus,
+  die mehrere Rasten auf einmal meldet, verliert keine mehr.
+
 ## 0.9.8.3 — 21.12.2026
 
 - **WLAN schneller:** Auf deinem PC gemessen kamen nur 3 MB/s aus dem Internet (der Mac im selben WLAN: 29 MB/s).

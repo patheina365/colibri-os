@@ -379,7 +379,7 @@ static void mouse_report(UsbDev *d, const u8 *r, int len) {
     int wheel = len >= 4 ? (i8)r[3] : 0;
     if (!d->trusted) return;
     if (r[0] & 7) last_click_dev = (int)(d - devs);
-    input_mouse_event((i8)r[1], (i8)r[2], r[0] & 7, wheel > 0 ? 1 : wheel < 0 ? -1 : 0);
+    input_mouse_event((i8)r[1], (i8)r[2], r[0] & 7, wheel);          /* (several notches in one report: all of them) */
 }
 
 /* a message from a keyboard/mouse part */
