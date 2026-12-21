@@ -483,7 +483,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
         if (guid_equal(&st->ConfigurationTable[k].VendorGuid, &acpi_id))
             boot_info.rsdp = (u64)st->ConfigurationTable[k].VendorTable;
 
-    efi_say(st, "Loading files from the stick ...\n");
+    efi_say(st, "Loading Colibri's files ...\n");        /* (from the stick or the SSD: the same words) */
     stick_read(image, st);
 
     /* Get the memory map and say goodbye to the firmware. This can fail

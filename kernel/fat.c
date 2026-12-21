@@ -1023,7 +1023,7 @@ static void fat_work(void) {
 }
 /* (with the lock) save in the background, as soon as the worker gets to it */
 static void fat_save_soon(void) {
-    if (!fat_worker && !(fat_worker = worker_start("Stick saving", fat_work))) { fat_flush(); return; }
+    if (!fat_worker && !(fat_worker = worker_start("Saving files", fat_work))) { fat_flush(); return; }
     fat_save_asked = 1;
     worker_wake(fat_worker);
 }

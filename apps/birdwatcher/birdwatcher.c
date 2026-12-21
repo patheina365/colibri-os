@@ -527,7 +527,7 @@ static void drives_page(int top) {
 static void drivers_page(int top) {
     int x = CX, w = win.w - CX - 24, sy, rows = 0, fh = c_font_height(C_FONT_NORMAL);
     char t[160];
-    static const char *const helpers[] = {"WiFi driver", "Nvidia driver", "Stick saving", "Battery"};
+    static const char *const helpers[] = {"WiFi driver", "Nvidia driver", "Saving files", "Battery"};
     for (int i = 0; i < nprocs; i++)
         for (int k = 0; k < 4; k++) rows += !strcmp(procs[i].name, helpers[k]);
     sy = c_group(&win, x, top, w, "DRIVERS' HELPERS", rows ? rows : 1);

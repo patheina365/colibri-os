@@ -345,3 +345,9 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   card's send queue in the home network).
 - **Scrolling:** wheel steps a busy program has not taken yet join into one; several notches in one mouse report are
   all kept.
+
+## 0.9.8.5
+
+- **New runtime Media:** FFmpeg 7.1.5 from Debian (AAC, H.264, H.265, AV1, VP9, MP3, Opus ...), preinstalled.
+  Firefox plays YouTube with it (sound and video).
+- Starting from an SSD no longer says "stick".

@@ -14,6 +14,14 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.8.5 — 21.12.2026
+
+- **YouTube mit Ton und Video:** Neue Runtime **Media** (FFmpeg 7.1.5 aus Debian, 124 MB, wird mitgeliefert und
+  automatisch installiert). Firefox für Linux spielt AAC-Ton und H.264-Video nur damit ab; vorher fehlte der
+  Ton-Decoder („no decoder found for audio/mp4a-latm“). Andere Programme können sie auch nutzen.
+- Beim Start von der SSD steht nicht mehr „Loading files from the stick“, sondern „Loading Colibri's files“; der
+  Helfer heißt „Saving files“ statt „Stick saving“.
+
 ## 0.9.8.4 — 21.12.2026
 
 - **Netz:** Colibri bestätigt jetzt zwei empfangene Pakete auf einmal (wie jedes andere System), statt jedes
