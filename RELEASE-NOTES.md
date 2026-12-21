@@ -351,3 +351,8 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - **New runtime Media:** FFmpeg 7.1.5 from Debian (AAC, H.264, H.265, AV1, VP9, MP3, Opus ...), preinstalled.
   Firefox plays YouTube with it (sound and video).
 - Starting from an SSD no longer says "stick".
+
+## 0.9.8.6
+
+- **All cores when started from an SSD:** the start program keeps the memory below 1 MB that the other cores wake up
+  in before anything else; started from an SSD, Colibri sometimes ran on one core only.

@@ -14,6 +14,13 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.8.6 — 21.12.2026
+
+- **Alle Kerne auch beim Start von der SSD:** Auf deinem PC lief Colibri von der SSD nur auf 1 von 12 Kernen. Die
+  anderen Kerne brauchen zum Aufwachen ein kleines Stück Speicher unter 1 MB, und das war beim SSD-Start schon
+  belegt. Jetzt sichert sich Colibri das gleich als Allererstes. Davon profitiert alles, YouTube in Firefox
+  besonders.
+
 ## 0.9.8.5 — 21.12.2026
 
 - **YouTube mit Ton und Video:** Neue Runtime **Media** (FFmpeg 7.1.5 aus Debian, 124 MB, wird mitgeliefert und

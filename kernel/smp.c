@@ -276,6 +276,7 @@ __asm__(
    memory manager never hands out anything below 1 MB (memory.c). */
 static u64 smp_low_pages(void) {
     u64 i, n = boot_info.mmap_size / boot_info.desc_size;
+    if (boot_info.low_pages) return boot_info.low_pages;           /* kept by the start program before anything else */
     for (i = 0; i < n; i++) {
         EFI_MEMORY_DESCRIPTOR *e = (EFI_MEMORY_DESCRIPTOR *)(boot_info.mmap + i * boot_info.desc_size);
         u64 s = e->PhysicalStart, end = s + e->NumberOfPages * PAGE_SIZE;

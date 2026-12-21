@@ -465,6 +465,12 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     int attempt;
 
     bs->SetWatchdogTimer(0, 0, 0, 0);
+    {   /* 4 pages below 1 MB, taken first: the other cores wake up there (smp.c). Later the files of a big start
+           (an SSD with many programs) may fill that memory, and then only one core would work. */
+        u64 low = 0x9EFFF;
+        if (!EFI_ERROR(((EFI_STATUS (EFIAPI *)(UINTN, UINTN, UINTN, u64 *))bs->AllocatePages)(1, EfiLoaderData, 4, &low)) && low >= 0x8000)
+            boot_info.low_pages = low;
+    }
     efi_say(st, "Colibri OS " VERSION " is starting ...\n");
 
     if (EFI_ERROR(bs->LocateProtocol(&gop_id, 0, (void **)&gop)) || !gop) {

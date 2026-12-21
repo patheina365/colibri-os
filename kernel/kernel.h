@@ -25,6 +25,7 @@ typedef struct {
     u8 boot_guid[16];           /* ... its GPT id (all 0 on an MBR stick) */
     int boot_removable;         /* 1 = started from a USB stick (or the firmware did not say) */
     char boot_note[96];         /* what the start program did with a boot entry ("" = nothing) */
+    u64 low_pages;              /* 4 pages below 1 MB kept at the very start, for waking the other cores (0 = none) */
 } BootInfo;
 extern BootInfo *start_info;    /* main.c: what the start program brought along */
 
