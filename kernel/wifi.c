@@ -37,12 +37,12 @@ static struct Thread *wf_worker;
 
 /* Frames from the WiFi, waiting for net.c: the worker adds, net.c takes.
    One writer and one reader, each moving only its own end of the ring. */
-#define WF_RING 32
+#define WF_RING 512                 /* (32 overflowed at a few MB/s: a lost packet makes the sender slow down) */
 static u8 wf_ring[WF_RING][1600];
 static u16 wf_ring_len[WF_RING];
 static volatile int wf_head, wf_tail;
 /* Frames from net.c, waiting to be sent: net.c adds (with the lock), the worker takes */
-#define WF_TX 16
+#define WF_TX 128
 static u8 wf_tx[WF_TX][1600];
 static u16 wf_tx_len[WF_TX];
 static volatile int wf_tx_head, wf_tx_tail;
@@ -66,12 +66,13 @@ static SYSV void wfc_log(const char *line) {
     wf_said[wf_said_n] = 0;
 }
 static SYSV void wfc_rx(const void *frame, wfb_u32 len) {
-    int next = (wf_head + 1) % WF_RING;
+    int next = (wf_head + 1) % WF_RING, was_empty = wf_head == wf_tail;
     if (len > sizeof(wf_ring[0]) || next == wf_tail) return;     /* full: dropped */
     memcpy(wf_ring[wf_head], frame, len);
     wf_ring_len[wf_head] = (u16)len;
     __sync_synchronize();                    /* first the frame, then the sign that it is there */
     wf_head = next;
+    if (was_empty) kernel_wake();            /* net.c takes it at once, not at its next round */
 }
 static const WfColibri wf_colibri = {
     WIFIMOD_VERSION, wfc_log, bridge_pages_alloc, bridge_pages_free, bridge_pci_read, bridge_pci_write,
@@ -395,6 +396,7 @@ static void wf_job_run(void) {
    sends what net.c handed over and keeps the copies fresh (4 times a second). */
 static void wf_work(void) {
     u64 next_status = 0, next_list = 0;
+    int wf_seen = 0;                                         /* where the ring's head was last time */
     for (;;) {
         u64 f;
         if (wj_state == WJ_ASKED) wf_job_run();
@@ -409,8 +411,9 @@ static void wf_work(void) {
                 wf_refresh(list);
             }
         }
+        if (wf_ready && wf_head != wf_seen) { wf_seen = wf_head; continue; }   /* frames came: look again at once */
         f = irq_save();                                      /* (checked with the lock: no wake-up gets lost) */
-        if (wj_state != WJ_ASKED && wf_tx_tail == wf_tx_head) worker_sleep(wf_ready ? 2 : 0);
+        if (wj_state != WJ_ASKED && wf_tx_tail == wf_tx_head) worker_sleep(wf_ready ? 1 : 0);
         irq_restore(f);
     }
 }

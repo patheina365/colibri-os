@@ -1072,6 +1072,7 @@ static int net_lock;
 static u64 link_checked;
 static int link_was;
 
+static u64 traffic_at;                  /* when the last frame came (net_busy: the kernel loop looks often then) */
 void net_service(void) {
     u64 f;
     int n, k;
@@ -1080,8 +1081,9 @@ void net_service(void) {
     f = irq_save();
     if (net_lock) { irq_restore(f); return; }
     net_lock = 1;
-    for (k = 0; k < 128 && (n = nic.recv(frame_in)) != 0; k++) {
+    for (k = 0; k < 512 && (n = nic.recv(frame_in)) != 0; k++) {
         if (n < 14) continue;
+        traffic_at = ticks;
         rx_count++;
         rx_bytes += (u64)n;
         if (c_be16(frame_in + 12) == 0x0806) arp_in(frame_in + 14, n - 14);
@@ -1119,8 +1121,10 @@ void net_service(void) {
 }
 
 /* the desktop loop should come back soon? */
+/* 2 = frames are coming right now (look every millisecond), 1 = connections open, 0 = quiet */
 int net_busy(void) {
     if (!have_nic) return 0;
+    if (traffic_at && ticks - traffic_at < 300) return 2;
     if (net_state == NET_DHCP) return 1;
     for (int i = 0; i < TCP_MAX; i++) if (tcps[i].state) return 1;
     for (int i = 0; i < 16; i++) if (dns_tab[i].state == DNS_ASKING) return 1;

@@ -333,3 +333,8 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   `onyx play` no longer crashes on a new instance.
 - After a sudden restart, the log of the start before is kept as `/system/log-before.txt`; the log is saved every
   10 seconds.
+
+## 0.9.8.3
+
+- **Faster WiFi:** the ring between the WiFi driver and the network holds 512 frames instead of 32, the network is
+  woken at once, and while data flows Colibri looks every millisecond (it was every 5 ms).

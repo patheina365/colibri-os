@@ -14,6 +14,13 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.8.3 — 21.12.2026
+
+- **WLAN schneller:** Auf deinem PC gemessen kamen nur 3 MB/s aus dem Internet (der Mac im selben WLAN: 29 MB/s).
+  Der Zwischenspeicher zwischen WLAN-Treiber und Netz fasste nur 32 Pakete und wurde alle 5 ms geleert – lief er
+  über, ging ein Paket verloren und der Server bremste. Jetzt 512 Pakete, das Netz wird beim ersten Paket sofort
+  geweckt, und solange Daten fließen, schaut Colibri jede Millisekunde nach.
+
 ## 0.9.8.2 — 21.12.2026
 
 - **Internet viel schneller:** Colibri ließ pro Verbindung nur 64 KB „unterwegs“ zu und musste dann warten – bei

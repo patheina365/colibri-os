@@ -3030,7 +3030,7 @@ void compositor_loop(void) {
         cli();
         {   /* sleep until the next round: short while something moves, long when all is quiet */
             u64 wait = (anim_running || notes_moving || fs_moving || dock_moving) ? (power_now() ? POWER_FRAME_MS : 12)
-                     : net_busy() ? 5 : notes[0].used ? 100 : power_now() ? 500 : 250;
+                     : net_busy() == 2 ? 1 : net_busy() ? 5 : notes[0].used ? 100 : power_now() ? 500 : 250;
             if (frame_wait && (u64)frame_wait < wait) wait = (u64)frame_wait;
             kernel_wait(ticks + wait);
         }
