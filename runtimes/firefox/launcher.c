@@ -9,14 +9,19 @@
    (with the place) instead of a minidump nobody reads */
 static char *env[96];
 static const char no_reporter[] = "MOZ_CRASHREPORTER_DISABLE=1";
+/* Firefox loads a module for protected music and videos (Widevine: Spotify, Netflix ...) only when it can wall it
+   in with seccomp-bpf, which Colibri's Linux layer does not have yet. Without the wall it runs like every other
+   Firefox process on Colibri today. When the kernel has seccomp, this line goes */
+static const char no_media_wall[] = "MOZ_DISABLE_GMP_SANDBOX=1";
 
 __attribute__((used)) static void go(long *sp) {
     long argc = sp[0], r, n = 0;
     char **argv = (char **)(sp + 1), **envp = argv + argc + 1;
     static const char path[] = FIREFOX;
     argv[0] = (char *)path;
-    while (envp[n] && n < 94) { env[n] = envp[n]; n++; }
+    while (envp[n] && n < 93) { env[n] = envp[n]; n++; }
     env[n++] = (char *)no_reporter;
+    env[n++] = (char *)no_media_wall;
     env[n] = 0;
     envp = env;
     __asm__ volatile("syscall" : "=a"(r) : "a"(59), "D"(path), "S"(argv), "d"(envp) : "rcx", "r11", "memory");   /* execve */

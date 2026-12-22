@@ -80,6 +80,15 @@ long syscall(long nr, long a, long b, long c, long d, long e, long f) {
     in_call = 0;
     return answer(r);
 }
+/* the quiet ones a driver library makes all the time (time, yield, who am I): counted too */
+static volatile long n_clock, n_yield, n_misc;
+struct timespec;
+int clock_gettime(int clk, struct timespec *t) { n_clock++; return (int)answer(raw6(228, clk, (long)t, 0, 0, 0, 0)); }
+int sched_yield(void) { n_yield++; return (int)answer(raw6(24, 0, 0, 0, 0, 0, 0)); }
+int getpid(void) { n_misc++; return (int)raw6(39, 0, 0, 0, 0, 0, 0); }
+int gettid(void) { n_misc++; return (int)raw6(186, 0, 0, 0, 0, 0, 0); }
+struct timeval;
+int gettimeofday(struct timeval *tv, void *tz) { n_clock++; return (int)answer(raw6(96, (long)tv, (long)tz, 0, 0, 0, 0)); }
 /* a watchdog: every 5 s, where the program is (when a step hangs) */
 typedef unsigned long pthread_t;
 int pthread_create(pthread_t *, const void *, void *(*)(void *), void *);
@@ -513,6 +522,7 @@ typedef struct {                                /* sdk/abi.h: CGlassMail */
     int job[24];
 } CGlassMail;
 #define SYS_GPU 524
+#define SYS_CORES 568
 #define C_GPU_GLASS 9
 #define IDLE_MS 500                             /* no glass for so long: the helper sleeps (looks every few ms) */
 static long gpu_glass_call(CGpuGlass *q) { return raw6(SYS_GPU, C_GPU_GLASS, (long)q, sizeof(*q), 0, 0, 0); }
@@ -534,6 +544,10 @@ static int serve(const char *dir) {
     q.buffer = (unsigned long long)map;
     if ((r = gpu_glass_call(&q)) < 0) { printf("gpu-glass: the kernel did not take the memory (%ld)\n", -r); return 1; }
     printf("gpu-glass: the screen's glass is drawn on the card now (%u x %u)\n", q.width, q.height);
+    /* A core of its own: the screen's core waits for it, so it must not wait for other programs. It lives on the
+       lowest one it gets: the drivers' workers are pinned from the last core down (the busiest first). */
+    long cores = raw6(SYS_CORES, 1, 3, 0, 0, 0, 0);
+    printf("gpu-glass: %ld core(s) of its own\n", cores);
     CGlassMail *m = (CGlassMail *)((char *)map + q.screen_bytes);
     /* the processor's clock, for "idle so long" without a system call */
     struct timespec t0, t1;
@@ -546,8 +560,26 @@ static int serve(const char *dir) {
     double ns = (t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec);
     u64 per_ms = ns > 0 ? (u64)((c1 - c0) / (ns / 1e6)) : 3000000;
     u32 last = m->seq;
-    u64 idle_since = rdtsc();
+    u64 idle_since = rdtsc(), loop_at = rdtsc(), report_at = rdtsc();
+    /* what it saw, said every 5 s while it works: did it run all the time (the longest gap in its own loop),
+       how long a glass took on the card, how many came too late (the screen had given up already) */
+    u64 gap_max = 0, job_max = 0, seen_max = 0;
+    u32 jobs = 0, late = 0;
+    long calls[6] = {0};                                                /* ioctl poll syscall clock yield misc, in jobs */
     for (;;) {
+        u64 now = rdtsc();
+        if (m->awake && now - loop_at > gap_max) gap_max = now - loop_at;
+        loop_at = now;
+        if (jobs && now - report_at > per_ms * 5000) {
+            printf("gpu-glass: %u glass in 5 s, %u too late; longest on the card %.2f ms, longest gap in its loop %.2f ms\n",
+                   jobs, late, (double)job_max / per_ms, (double)gap_max / per_ms);
+            printf("  system calls in those jobs: %ld ioctl, %ld poll, %ld syscall, %ld clock, %ld yield, %ld other\n",
+                   calls[0], calls[1], calls[2], calls[3], calls[4], calls[5]);
+            for (int i = 0; i < 6; i++) calls[i] = 0;
+            jobs = late = 0; job_max = gap_max = seen_max = 0;
+            report_at = rdtsc();
+            loop_at = rdtsc();
+        }
         if (!m->awake) {                                                /* asleep: look every few ms whether glass is wanted */
             struct timespec nap2 = {0, 3000000};
             if (!m->wanted) { nanosleep(&nap2, 0); continue; }
@@ -560,7 +592,16 @@ static int serve(const char *dir) {
             Job job;
             memcpy(&job, m->job, 20 * sizeof(int));
             job.pass = 0;
+            u64 t0 = rdtsc();
+            long c0[6] = {n_ioctl, n_poll, n_syscall, n_clock, n_yield, n_misc};
             int st = m->cancel == seq ? -1 : glass_run(job);
+            long c1[6] = {n_ioctl, n_poll, n_syscall, n_clock, n_yield, n_misc};
+            for (int i = 0; i < 6; i++) calls[i] += c1[i] - c0[i];
+            u64 took = rdtsc() - t0;
+            jobs++;
+            if (m->cancel == seq) late++;
+            if (took > job_max) job_max = took;
+            (void)seen_max;
             m->failed = st != 0;
             __atomic_store_n(&m->done, seq, __ATOMIC_RELEASE);
             last = seq;

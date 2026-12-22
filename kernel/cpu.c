@@ -399,6 +399,14 @@ void ticks_update(void) {
     }
 }
 
+/* Nanoseconds since start, from the processor counter: no lock, any core (the programs' clocks: process.c) */
+u64 time_ns(void) {
+    u64 d;
+    if (!tsc_per_ms) return ticks * 1000000;
+    d = rdtsc() - tsc_start;
+    return d / tsc_per_ms * 1000000 + d % tsc_per_ms * 1000000 / tsc_per_ms;
+}
+
 /* Milliseconds since start -- also works with interrupts off */
 u64 time_ms(void) {
     if (tsc_per_ms) return (rdtsc() - tsc_start) / tsc_per_ms;

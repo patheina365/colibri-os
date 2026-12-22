@@ -218,6 +218,7 @@ void irq_unmask(int irq);
 extern char cpu_name[49];
 void sleep_ms(u64 ms);
 u64 time_ms(void);               /* also with interrupts off */
+u64 time_ns(void);               /* the same, finer; no lock needed */
 void delay_ms(u64 ms);           /* busy wait */
 void delay_us(u64 us);           /* busy wait, microseconds */
 void tss_set_rsp0(u64 rsp);

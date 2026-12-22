@@ -4,7 +4,8 @@
 
    Every program asks the system, and the system does it: the kernel's own TCP (net.c) carries a
    socket's bytes. There is no UDP for programs (yet); but a question to a name server (UDP, port 53) is
-   answered by the kernel itself with its own name lookup (net_dns), so getaddrinfo works.
+   answered by the kernel itself with its own name lookup (net_dns), so getaddrinfo works. UDP to any other
+   port is refused at once (connect, sendto: "network unreachable"), so programs fall back to TCP.
 
    Who may: the programs on the list /system/privacy/no-network.txt get no network at all, Colibri's
    own calls (tcp_connect, dns, ping) neither. One program or folder a line, "/apps/browser" or
@@ -175,7 +176,14 @@ static void sock_update(Sock *s) {                      /* connecting: has it wo
 }
 
 static i64 sock_connect(Sock *s, u32 ip, u16 port, int nonblock) {
-    if (!s->stream) { s->peer_ip = ip; s->peer_port = port; return 0; }
+    if (!s->stream) {
+        /* UDP: only name questions (port 53) for now. Say so at once, as Linux does when no way leads there: a
+           program that gets "connected" and then loses every packet waits for minutes (Firefox's HTTP/3 to a CDN),
+           one told "no way" takes TCP right away */
+        if (port && port != 53) return -C_ENETUNREACH;
+        s->peer_ip = ip; s->peer_port = port;
+        return 0;
+    }
     if (s->state == SK_NEW) {
         int h;
         net_service();

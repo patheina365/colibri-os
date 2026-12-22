@@ -1628,13 +1628,40 @@ static i64 sys_unlink(u64 a) {
 }
 
 /* gettimeofday / clock_gettime (realtime or monotonic): the time into dst, two u64 */
+/* The programs' clocks without the kernel lock: asked all the time (a graphics driver ten times for each piece of
+   work, browsers, games), and a call that waits for the lock waits for whatever holds it. Linux answers them
+   without entering the kernel at all (vDSO); here they enter, but take no lock. Monotonic: from the processor
+   counter, in ns. The date: the last one read with the lock (clock_fill), moved on by the monotonic clock. */
+static volatile i64 wall_minus_mono_ns;         /* the date (ns since 1970) minus the monotonic clock; 0 = not known yet */
+static int clock_fast(u64 nr, u64 a, u64 dst) {
+    u64 ns;
+    if (nr == SYS_CLOCK_GETTIME) {
+        if (a != 0 && a != 1 && a != 4 && a != 5 && a != 6 && a != 7) return 0;   /* (REALTIME, MONOTONIC, _RAW, _COARSE x2, BOOTTIME) */
+        if (!user_ok(dst, 16)) return 0;
+        ns = time_ns();
+        if (a == 0 || a == 5) { if (!wall_minus_mono_ns) return 0; ns += (u64)wall_minus_mono_ns; }
+        ((u64 *)dst)[0] = ns / 1000000000ull;
+        ((u64 *)dst)[1] = ns % 1000000000ull;
+        return 1;
+    }
+    if (nr == SYS_GETTIMEOFDAY) {
+        if (!a || !user_ok(a, 16) || !wall_minus_mono_ns) return 0;
+        ns = time_ns() + (u64)wall_minus_mono_ns;
+        ((u64 *)a)[0] = ns / 1000000000ull;
+        ((u64 *)a)[1] = ns % 1000000000ull / 1000;
+        return 1;
+    }
+    return 0;
+}
+
 static i64 clock_fill(u64 nr, u64 a, u64 dst) {
     Time t;
     u64 s;
     int y, m, day;
-    if (nr == SYS_CLOCK_GETTIME && a == 1) {        /* CLOCK_MONOTONIC */
-        ((u64 *)dst)[0] = ticks / 1000;
-        ((u64 *)dst)[1] = (ticks % 1000) * 1000000;
+    if (nr == SYS_CLOCK_GETTIME && a == 1) {        /* CLOCK_MONOTONIC (the same as clock_fast) */
+        u64 ns = time_ns();
+        ((u64 *)dst)[0] = ns / 1000000000ull;
+        ((u64 *)dst)[1] = ns % 1000000000ull;
         return 0;
     }
     clock_read(&t);                             /* local time */
@@ -1643,6 +1670,10 @@ static i64 clock_fill(u64 nr, u64 a, u64 dst) {
     if (m <= 2) { y--; m += 12; }
     s = (u64)(365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + day - 719469);
     s = s * 86400 + t.hour * 3600 + t.minute * 60 + t.second;
+    {   /* (the date for clock_fast: whole seconds from the PC clock; kept steady unless it is off by more than 2 s) */
+        i64 d = (i64)(s * 1000000000ull) - (i64)time_ns(), had = wall_minus_mono_ns;
+        if (!had || d - had > 2000000000ll || had - d > 2000000000ll) wall_minus_mono_ns = d;
+    }
     ((u64 *)dst)[0] = s;
     ((u64 *)dst)[1] = nr == SYS_CLOCK_GETTIME ? (ticks % 1000) * 1000000 : (ticks % 1000) * 1000;
     return 0;
@@ -2481,6 +2512,10 @@ static Frame *syscall_work(Frame *f) {
     u64 nr = f->rax, a = f->rdi, b = f->rsi, c = f->rdx, d = f->r10;
     i64 ret = -C_ENOSYS;
     int wait = 0;
+    if ((nr == SYS_CLOCK_GETTIME || nr == SYS_GETTIMEOFDAY) && clock_fast(nr, a, nr == SYS_CLOCK_GETTIME ? b : a)) {
+        f->rax = 0;                                     /* (no lock: clock_fast) */
+        return f;
+    }
     if (smp_lock_on) {
         bkl_take();                                     /* only one core works in the kernel at a time */
         if (thread_gone()) return schedule(f);          /* its program was ended meanwhile */

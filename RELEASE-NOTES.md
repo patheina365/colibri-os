@@ -407,3 +407,10 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   busy (the glass helper was stopped by its core's clock while the screen's core waited for it). `gpu-glass` is
   in /system/bin now (`sudo gpu-glass`).
 - Sound no longer crackles when many sounds play at once: a limiter turns the mix down softly instead of cutting it.
+
+## 0.9.9.3
+
+- Programs read the clock without waiting for the kernel lock (and in ns, no longer in ms).
+- gpu-glass takes cores of its own and reports its timing every 5 s.
+- Firefox may use the module for protected music and videos (Widevine, fetched by Firefox itself from Google).
+- UDP to anything but name lookups is refused at once, so programs fall back to TCP right away.

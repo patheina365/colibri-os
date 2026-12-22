@@ -29,10 +29,12 @@ LEAVE_OUT = ("updater", "updater.ini", "update-settings.ini", "crashreporter", "
 # runtime, not by itself; nothing is sent to Mozilla on its own. Its windows get Colibri's title bar
 # (the tabs not in it: Firefox's own buttons would sit next to Colibri's). The page cache is in memory (256 MB),
 # not in the profile: on a USB stick every cached picture would be one more file to save, and saving was slow;
-# the open tabs are noted every minute instead of every 15 s, for the same reason
+# the open tabs are noted every minute instead of every 15 s, for the same reason. Protected music and videos
+# (EME) are allowed: Firefox fetches Google's Widevine module itself on the person's PC (none of it is packed here)
 POLICIES = """{
   "policies": {
     "DisableAppUpdate": true,
+    "EncryptedMediaExtensions": {"Enabled": true},
     "DisableTelemetry": true,
     "DisableDefaultBrowserAgent": true,
     "DontCheckDefaultBrowser": true,

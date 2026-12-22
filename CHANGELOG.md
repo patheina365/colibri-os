@@ -14,6 +14,17 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.9.3 — 22.12.2026
+
+- **Uhrzeit ohne Warten:** Programme fragen die Uhrzeit jetzt ab, ohne auf die Kernel-Sperre zu warten (und
+  genauer: auf die Nanosekunde statt auf die Millisekunde). Nvidias Bibliothek fragt bei jedem Glas-Auftrag gut
+  zehnmal – und wartete dabei auf den Bildschirm-Kern, der auf genau diesen Auftrag wartete. Hilft allen
+  Programmen, die oft die Zeit abfragen (Browser, Spiele, Java).
+- `gpu-glass` holt sich eigene Prozessorkerne und meldet alle 5 Sekunden, wie schnell die Karte war.
+- **Spotify und andere geschützte Musik/Videos in Firefox:** Firefox darf den Kopierschutz-Baustein (Widevine)
+  benutzen und lädt ihn selbst von Google. Programme, die UDP an etwas anderes als Namens-Abfragen schicken wollen,
+  hören jetzt sofort „geht nicht“ und nehmen den normalen Weg – Spotify lud vorher über 10 Minuten.
+
 ## 0.9.9.2 — 22.12.2026
 
 - **Glas auf der Grafikkarte, zweiter Anlauf:** Die Karte hat nicht rechtzeitig geantwortet, weil der Zeitgeber
