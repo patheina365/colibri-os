@@ -14,6 +14,13 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.9.1 — 22.12.2026
+
+- **Glas auf der Grafikkarte (Nvidia):** Das neue Hilfsprogramm `gpu-glass` rechnet das Milchglas auf der Karte –
+  Pixel für Pixel dasselbe Bild wie bisher, aber ein ganzer Bildschirm voll Glas braucht auf einer RTX 5060 etwa
+  1,6 ms statt 4 ms mit allen 8 Kernen. Es wird mit `sudo` gestartet; ohne Nvidia-Karte, ohne das Programm oder
+  wenn die Karte einmal nicht schnell genug antwortet, rechnet wie bisher der Prozessor.
+
 ## 0.9.9.0 — 22.12.2026
 
 - **Nvidia: Vulkan findet die RTX 5060.** Programme, die auf eine Meldung der Grafikkarte warten („Auftrag

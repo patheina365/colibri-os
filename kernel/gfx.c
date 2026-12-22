@@ -364,6 +364,83 @@ static void glass_grow(int from, int to, void *arg, int who) {
     }
 }
 
+/* --- Glass on the graphics card -------------------------------------------------------------------------------
+   A helper program (system/gpu-glass, with Nvidia's Vulkan) gives the kernel memory the card reaches: the screen is
+   drawn there (gfx_back), and its last page is the mailbox (CGlassMail, sdk/abi.h). For a glass, the screen's core
+   writes the job and waits until the card is done (1-2 ms for a whole screen, no system call on the helper's side:
+   it can work while the screen's core holds the kernel lock). Not awake, too slow, failed: the processor, as always. */
+static CGlassMail *glass_mail;
+static u32 *gfx_own_back;                       /* the kernel's own picture (back to it when the helper ends) */
+static int glass_owner;
+static u64 glass_bad_until;
+#define GLASS_GPU_WAIT_MS 25                    /* longest the screen waits for the card (else: the processor) */
+#define GLASS_GPU_REST_MS 2000                  /* after that: so long on the processor before trying again */
+
+int gfx_glass_attach(struct CGpuGlass *q, int pid) {
+    u64 screen = ((u64)phys_w * phys_h * 4 + PAGE_SIZE - 1) & ~(u64)(PAGE_SIZE - 1), need = screen + PAGE_SIZE, base = 0;
+    q->width = (u32)phys_w;
+    q->height = (u32)phys_h;
+    q->screen_bytes = (u32)screen;
+    if (!q->buffer) { q->bytes = need; return 0; }
+    if (!q->bytes) { if (pid == glass_owner) gfx_glass_gone(pid); return 0; }
+    if (glass_mail) return -C_EBUSY;
+    if (q->bytes < need || (q->buffer & (PAGE_SIZE - 1))) return -C_EINVAL;
+    for (u64 a = 0; a < need; a += PAGE_SIZE) {             /* every page there, one piece of real memory */
+        u64 p = current_user_phys(q->buffer + a);
+        if (!p) return -C_EFAULT;
+        if (!a) base = p;
+        else if (p != base + a) { klog("Glass: the helper's memory is not one piece -- stays on the processor"); return -C_EINVAL; }
+    }
+    memcpy((void *)base, gfx_back, (u64)phys_w * phys_h * 4);
+    gfx_own_back = gfx_back;
+    gfx_back = (u32 *)base;
+    glass_mail = (CGlassMail *)(base + screen);
+    glass_mail->seq = glass_mail->done = glass_mail->failed = glass_mail->cancel = 0;
+    glass_owner = pid;
+    glass_bad_until = 0;
+    klog("Glass: drawn on the graphics card from now on (helper program, pid %d)", pid);
+    return 0;
+}
+
+void gfx_glass_gone(int pid) {
+    if (!glass_mail || pid != glass_owner) return;
+    memcpy(gfx_own_back, gfx_back, (u64)phys_w * phys_h * 4);
+    gfx_back = gfx_own_back;
+    glass_mail = 0;
+    glass_owner = 0;
+    klog("Glass: back on the processor");
+}
+
+/* 1 = the card drew it */
+static int glass_on_card(const GlassJob *g, Color tint, int blur) {
+    CGlassMail *m = glass_mail;
+    u32 seq;
+    u64 end;
+    if (!m) return 0;
+    m->wanted = 1;
+    if (!m->awake || time_ms() < glass_bad_until) return 0;
+    {
+        const int *v = &g->x;                           /* x .. lg, in the order of CGlassMail.job */
+        for (int i = 0; i < 17; i++) m->job[i] = v[i];
+    }
+    m->job[17] = phys_w;
+    m->job[18] = blur > 0 ? (blur / (2 * g->gs) > 0 ? blur / (2 * g->gs) : 1) : 0;
+    m->job[19] = (int)tint;
+    seq = m->seq + 1;
+    __atomic_store_n(&m->seq, seq, __ATOMIC_RELEASE);
+    end = time_ms() + GLASS_GPU_WAIT_MS;
+    while (__atomic_load_n(&m->done, __ATOMIC_ACQUIRE) != seq) {
+        if (time_ms() > end) {
+            m->cancel = seq;
+            glass_bad_until = time_ms() + GLASS_GPU_REST_MS;
+            klog("Glass: the graphics card did not answer in %d ms -- the processor draws it for now", GLASS_GPU_WAIT_MS);
+            return 0;
+        }
+        __asm__ volatile("pause");
+    }
+    return !m->failed;
+}
+
 static void pgfx_glass(int x, int y, int w, int h, int r, Color tint, int blur) {
     GlassJob g;
     int i, margin = blur + blur / 2;
@@ -384,6 +461,7 @@ static void pgfx_glass(int x, int y, int w, int h, int r, Color tint, int blur) 
     if (g.ey + g.eh > phys_h) g.eh = phys_h - g.ey;
     g.sw = (g.ew + g.gs - 1) >> g.lg;
     g.sh = (g.eh + g.gs - 1) >> g.lg;
+    if (glass_on_card(&g, tint, blur)) { gfx_mark_dirty(g.rx, g.ry, g.rw, g.rh); return; }
     if (!gfx_glass_small) gfx_glass_small = kmalloc((u64)(phys_w / GLASS_SCALE + 2) * (phys_h / GLASS_SCALE + 2) * 4);
     if (!gfx_glass_row) gfx_glass_row = kmalloc((u64)(phys_w / GLASS_SCALE + 2) * GLASS_ROWS * 4);
     if (!gfx_glass_small || !gfx_glass_row) return;     /* memory full: plain instead of glass */

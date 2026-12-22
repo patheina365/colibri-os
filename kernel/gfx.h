@@ -17,6 +17,9 @@ extern int gfx_scale;           /* 1 or 2 (Retina). Window buffers have w*scale 
 void gfx_init(int width, int height, int pitch, u64 fb, int bgr);
 void gfx_screen_move(u64 fb, int pitch, int bgr);        /* same size, new place (pitch in pixels); bgr 1: 0x00RRGGBB as it is (memory B,G,R,X), 0: red and blue swapped */
 void gfx_screen_lend(u64 fb, int pitch, int bgr, void (*give_back)(void));   /* a driver shows it, and how it gives it back */
+struct CGpuGlass;
+int gfx_glass_attach(struct CGpuGlass *q, int pid);   /* the glass helper program (C_GPU_GLASS) */
+void gfx_glass_gone(int pid);                   /* a program ends: if it was the glass helper, back on the processor */
 void gfx_screen_returned(void);                          /* (the driver) it is given back */
 int gfx_screen_home(int wait_ms);
 /* The screen's helpers (helpers.c): big drawing work shared with other cores */

@@ -367,6 +367,10 @@ int gpu_syscall(int what, char *user_out, int max, int sudo) {
     case C_GPU_LIST: n = gpus_list(list, sizeof(list)); break;
     case C_GPU_REPORT: text = nv_text; n = nv_len; break;
     case C_GPU_STATE: return nv_state;
+    case C_GPU_GLASS:
+        if (!sudo) return -C_EPERM;
+        if (max < (int)sizeof(CGpuGlass)) return -C_EINVAL;
+        return gfx_glass_attach((CGpuGlass *)user_out, current_pid);
     case C_GPU_NVIDIA: case C_GPU_NVIDIA_START: case C_GPU_NVIDIA_SCREENS: case C_GPU_NVIDIA_HANG: case C_GPU_NVIDIA_CRASH:
     case C_GPU_NVIDIA_SHOW:
         if (!sudo) return -C_EPERM;

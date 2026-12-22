@@ -629,6 +629,7 @@ int process_list(CProcess *list, int max);
 u64 user_map(u64 *pml4, u64 virt, u64 pages, int executable);
 void user_unmap(u64 *pml4, u64 virt, u64 pages);
 u64 *process_pml4(int pid);
+u64 current_user_phys(u64 va);                  /* where the running program's page really is; 0 = not there */
 u64 user_map_phys(int pid, u64 phys, u64 pages);
 void user_unmap_phys(int pid, u64 virt, u64 pages);
 int process_path_is(int pid, const char *path);

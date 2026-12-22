@@ -441,6 +441,12 @@ void user_unmap_phys(int pid, u64 v, u64 pages) {
     user_unmap(q->pml4, v, pages);      /* not owned: only unmap */
 }
 
+/* where a page of the running program really is (0: not there) */
+u64 current_user_phys(u64 va) {
+    u64 *e = current && current->pml4 ? pt_entry(current->pml4, va, 0) : 0;
+    return e && (*e & PTE_PRESENT) ? (*e & PTE_ADDR) | (va & 0xFFF) : 0;
+}
+
 u64 *process_pml4(int pid) {
     Process *p = proc_find(pid);
     return p ? p->pml4 : 0;
@@ -1046,6 +1052,7 @@ void process_kill(int pid, const char *reason) {
         if (!p->confined) toast(t);                         /* (its starter sees the pipes end and says it better) */
     }
     exit_record(p, p->exited ? p->exit_code : 137);         /* 137: ended from outside (like kill -9) */
+    gfx_glass_gone(pid);                                    /* (the glass helper: the screen back first, then its files) */
     for (int i = 0; i < MAX_FILES; i++) if (p->files[i].used) file_close(&p->files[i]);   /* pipes: the other side sees "the end" */
     for (int i = 0; i < thread_top; i++)
         if (threads[i].proc == p && threads[i].state != TS_FREE) {

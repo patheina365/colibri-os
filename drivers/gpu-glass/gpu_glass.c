@@ -1,19 +1,20 @@
-/* Does Colibri's frosted glass work on the graphics card, and how fast? A glibc program for Colibri's Linux layer
-   that talks to Nvidia's Vulkan driver (the ICD, libGLX_nvidia) directly, without the Vulkan loader.
+/* gpu-glass: Colibri's frosted glass on the graphics card. A glibc program for Colibri's Linux layer that talks to
+   a Vulkan driver directly (Nvidia's ICD, libGLX_nvidia, without the Vulkan loader).
 
-   It draws a test picture of a whole screen, computes the glass once the way the kernel does it today (pgfx_glass,
-   copied here) and once on the card (glass.comp, as SPIR-V), and compares them pixel by pixel. Then it times the
-   card: from handing over the job to seeing it done. It also counts the system calls Nvidia's library makes
-   while a job runs (ioctl, poll, raw syscall: they are taken over below) -- the kernel's screen core holds the
-   kernel lock while it draws, so a glass helper that needs system calls could not run then.
+     gpu-glass [folder]        (sudo) hands the kernel memory the card reaches: the screen is drawn there from now on,
+                               and the screen's core asks for each glass through a mailbox at its end (sdk/abi.h,
+                               CGpuGlass / CGlassMail; kernel/gfx.c). The card does it (glass.comp, the same integer
+                               maths as the processor's pgfx_glass) without one system call, so it works while the
+                               screen's core holds the kernel lock. Ends: the kernel draws on the processor again.
+     gpu-glass test [folder]   the card against the processor (pgfx_glass, copied below) on a test picture: the same
+                               to the pixel? how fast? how many system calls (ioctl, poll, raw syscall are counted)?
+   folder: where the driver's libraries and glass.spv are (default /documents/nvtest).
 
    No Vulkan or glibc headers here: the few types are written out (x86-64 layout).
    Build (<glibc> = extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu):
      glslangValidator -V --target-env vulkan1.1 glass.comp -o glass.spv
-     clang -target x86_64-linux-gnu -O2 -fPIC -ffreestanding -fno-stack-protector -c gpu_glass_bench.c
-     ld.lld -pie --export-dynamic --dynamic-linker=/lib64/ld-linux-x86-64.so.2 gpu_glass_bench.o \
-            <glibc>/libc.so.6 -o gpu_glass_bench
-   Run (in the folder with Nvidia's libraries and glass.spv): gpu_glass_bench [folder]                           */
+     clang -target x86_64-linux-gnu -O2 -fPIC -ffreestanding -fno-stack-protector -c gpu_glass.c
+     ld.lld -pie --export-dynamic --dynamic-linker=/lib64/ld-linux-x86-64.so.2 gpu_glass.o <glibc>/libc.so.6 -o gpu-glass */
 
 typedef unsigned long size_t;
 typedef unsigned long long u64;
@@ -303,37 +304,52 @@ static VkBuffer make_buffer(VkPhysicalDevice pd, u64 size, u32 want, u32 avoid, 
     return b;
 }
 
-int main(int argc, char **argv) {
+/* --- the card, set up once --- */
+static VkPhysicalDevice pd;
+static VkQueue queue;
+static VkPipeline pipe;
+static VkPipelineLayout pl;
+static VkDescriptorSet set;
+static VkCommandBuffer cmd;
+static VkFence fence;
+static int (*begin)(VkCommandBuffer, const BeginInfo *);
+static int (*end)(VkCommandBuffer);
+static void (*bindPipe)(VkCommandBuffer, u32, VkPipeline);
+static void (*bindSets)(VkCommandBuffer, u32, VkPipelineLayout, u32, u32, const VkDescriptorSet *, u32, const u32 *);
+static void (*push)(VkCommandBuffer, VkPipelineLayout, u32, u32, u32, const void *);
+static void (*dispatch)(VkCommandBuffer, u32, u32, u32);
+static void (*barrier)(VkCommandBuffer, u32, u32, u32, u32, const Barrier *, u32, const void *, u32, const void *);
+static int (*submit)(VkQueue, u32, const SubmitInfo *, VkFence);
+static int (*fenceStatus)(VkDevice, VkFence);
+static int (*resetFences)(VkDevice, u32, const VkFence *);
+static int (*resetCmd)(VkCommandBuffer, u32);
+
+/* Nvidia's Vulkan (the ICD in dir), a device with one compute queue; 0 = ready */
+static int card_open(const char *dir) {
     char path[512];
-    const char *dir = argc > 1 ? argv[1] : "/documents/nvtest";
     static const char *deps[] = {"libnvidia-tls.so.620.85.02", "libnvidia-glsi.so.620.85.02", "libnvidia-gpucomp.so.620.85.02",
                                  "libnvidia-glvkspirv.so.620.85.02", "libnvidia-glcore.so.620.85.02", "libnvidia-eglcore.so.620.85.02", 0};
-    setvbuf(stdout, 0, 2, 0);                                           /* (unbuffered: each step shows at once) */
-    { pthread_t t; pthread_create(&t, 0, watchdog, 0); }
     unsetenv("DISPLAY"); unsetenv("WAYLAND_DISPLAY");
     snprintf(path, sizeof(path), "%s/10_nvidia.json", dir);
     setenv("__EGL_VENDOR_LIBRARY_FILENAMES", path, 1);
-    if (!dlopen("libGLdispatch.so.0", RTLD_NOW | RTLD_GLOBAL) || !dlopen("libEGL.so.1", RTLD_NOW | RTLD_GLOBAL)) { printf("no libEGL: %s\n", dlerror()); return 1; }
+    if (!dlopen("libGLdispatch.so.0", RTLD_NOW | RTLD_GLOBAL) || !dlopen("libEGL.so.1", RTLD_NOW | RTLD_GLOBAL)) { printf("no libEGL: %s\n", dlerror()); return -1; }
     for (int i = 0; deps[i]; i++) {
         snprintf(path, sizeof(path), "%s/%s", dir, deps[i]);
-        if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL)) { printf("%s: %s\n", deps[i], dlerror()); return 1; }
+        if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL)) { printf("%s: %s\n", deps[i], dlerror()); return -1; }
     }
     snprintf(path, sizeof(path), "%s/libGLX_nvidia.so.0", dir);
     void *icd = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
-    if (!icd) { printf("libGLX_nvidia: %s\n", dlerror()); return 1; }
+    if (!icd) { printf("libGLX_nvidia: %s\n", dlerror()); return -1; }
     int (*negotiate)(u32 *) = dlsym(icd, "vk_icdNegotiateLoaderICDInterfaceVersion");
     gipa = dlsym(icd, "vk_icdGetInstanceProcAddr");
     u32 ver = 5;
     CHECK("negotiate", negotiate(&ver));
-    printf("step: negotiated\n");
-
     AppInfo app = {0, 0, "colibri-glass", 1, "colibri", 1, (1u << 22) | (3u << 12)};
     InstInfo ii = {1, 0, 0, &app, 0, 0, 0, 0};
     int (*createInstance)(const InstInfo *, const void *, VkInstance *) = (void *)gipa(0, "vkCreateInstance");
     CHECK("vkCreateInstance", createInstance(&ii, 0, &inst));
     int (*enumDev)(VkInstance, u32 *, VkPhysicalDevice *) = IF("vkEnumeratePhysicalDevices");
     u32 n = 1;
-    VkPhysicalDevice pd;
     CHECK("vkEnumeratePhysicalDevices", enumDev(inst, &n, &pd) < 0);
     static Props props;
     ((void (*)(VkPhysicalDevice, Props *))IF("vkGetPhysicalDeviceProperties"))(pd, &props);
@@ -347,24 +363,30 @@ int main(int argc, char **argv) {
     DevInfo di = {3, 0, 0, 1, &qi, 0, 0, 0, 0, 0};
     CHECK("vkCreateDevice", ((int (*)(VkPhysicalDevice, const DevInfo *, const void *, VkDevice *))IF("vkCreateDevice"))(pd, &di, 0, &dev));
     gdpa = (void *)gipa(inst, "vkGetDeviceProcAddr");
-    VkQueue q;
-    ((void (*)(VkDevice, u32, u32, VkQueue *))DF("vkGetDeviceQueue"))(dev, qf, 0, &q);
-    printf("step: device and queue ready\n");
+    ((void (*)(VkDevice, u32, u32, VkQueue *))DF("vkGetDeviceQueue"))(dev, qf, 0, &queue);
+    CmdPoolInfo cpi = {39, 0, 2, qf};                                   /* (2: the buffer is recorded again for each job) */
+    VkCommandPool cpool;
+    CHECK("vkCreateCommandPool", ((int (*)(VkDevice, const CmdPoolInfo *, const void *, VkCommandPool *))DF("vkCreateCommandPool"))(dev, &cpi, 0, &cpool));
+    CmdAllocInfo cai = {40, 0, cpool, 0, 1};
+    CHECK("vkAllocateCommandBuffers", ((int (*)(VkDevice, const CmdAllocInfo *, VkCommandBuffer *))DF("vkAllocateCommandBuffers"))(dev, &cai, &cmd));
+    FenceInfo fi = {8, 0, 0};
+    CHECK("vkCreateFence", ((int (*)(VkDevice, const FenceInfo *, const void *, VkFence *))DF("vkCreateFence"))(dev, &fi, 0, &fence));
+    begin = DF("vkBeginCommandBuffer"); end = DF("vkEndCommandBuffer"); bindPipe = DF("vkCmdBindPipeline");
+    bindSets = DF("vkCmdBindDescriptorSets"); push = DF("vkCmdPushConstants"); dispatch = DF("vkCmdDispatch");
+    barrier = DF("vkCmdPipelineBarrier"); submit = DF("vkQueueSubmit"); fenceStatus = DF("vkGetFenceStatus");
+    resetFences = DF("vkResetFences"); resetCmd = DF("vkResetCommandBuffer");
+    return 0;
+}
 
-    /* the screen: 2560 x 1440, twice as fine (gfx_scale 2) */
-    PW = 2560; PH = 1440;
-    int scale = 2, blur = 36 * scale;
-    VkDeviceMemory m0, m1, m2;
-    void *screen_map;
-    VkBuffer b0 = make_buffer(pd, (u64)PW * PH * 4, 2 | 4 | 8, 0, &m0, &screen_map);          /* the processor's memory, cached */
-    VkBuffer b1 = make_buffer(pd, (u64)(PW / 4 + 2) * (PH / 4 + 2) * 4, 1, 2, &m1, 0);        /* on the card */
+/* The shader (glass.spv in dir) on the screen buffer b0 and two small ones on the card; 0 = ready */
+static int glass_ready(const char *dir, VkBuffer b0) {
+    char path[512];
+    VkDeviceMemory m1, m2;
+    VkBuffer b1 = make_buffer(pd, (u64)(PW / 4 + 2) * (PH / 4 + 2) * 4, 1, 2, &m1, 0);
     VkBuffer b2 = make_buffer(pd, (u64)(PW / 4 + 2) * (PH / 4 + 2) * 4, 1, 2, &m2, 0);
-    u32 *screen = screen_map;
-    printf("step: buffers ready\n");
-
     snprintf(path, sizeof(path), "%s/glass.spv", dir);
     FILE *f = fopen(path, "rb");
-    if (!f) { printf("no %s\n", path); return 1; }
+    if (!f) { printf("no %s\n", path); return -1; }
     static u32 code[65536];
     size_t code_size = fread(code, 1, sizeof(code), f);
     fclose(f);
@@ -377,53 +399,67 @@ int main(int argc, char **argv) {
     CHECK("vkCreateDescriptorSetLayout", ((int (*)(VkDevice, const SetLayoutInfo *, const void *, VkDescriptorSetLayout *))DF("vkCreateDescriptorSetLayout"))(dev, &sli, 0, &sl));
     PushRange pr = {0x20, 0, sizeof(Job)};
     LayoutInfo li = {30, 0, 0, 1, &sl, 1, &pr};
-    VkPipelineLayout pl;
     CHECK("vkCreatePipelineLayout", ((int (*)(VkDevice, const LayoutInfo *, const void *, VkPipelineLayout *))DF("vkCreatePipelineLayout"))(dev, &li, 0, &pl));
     PipeInfo pi = {29, 0, 0, {18, 0, 0, 0x20, mod, "main", 0}, pl, 0, -1};
-    VkPipeline pipe;
     CHECK("vkCreateComputePipelines", ((int (*)(VkDevice, u64, u32, const PipeInfo *, const void *, VkPipeline *))DF("vkCreateComputePipelines"))(dev, 0, 1, &pi, 0, &pipe));
-    printf("step: pipeline ready\n");
     PoolSize ps = {7, 3};
     PoolInfo poi = {33, 0, 0, 1, 1, &ps};
     VkDescriptorPool pool;
     CHECK("vkCreateDescriptorPool", ((int (*)(VkDevice, const PoolInfo *, const void *, VkDescriptorPool *))DF("vkCreateDescriptorPool"))(dev, &poi, 0, &pool));
     SetAllocInfo sai = {34, 0, pool, 1, &sl};
-    VkDescriptorSet set;
     CHECK("vkAllocateDescriptorSets", ((int (*)(VkDevice, const SetAllocInfo *, VkDescriptorSet *))DF("vkAllocateDescriptorSets"))(dev, &sai, &set));
     BufRef br[3] = {{b0, 0, ~0ull}, {b1, 0, ~0ull}, {b2, 0, ~0ull}};
     WriteSet ws[3];
     for (int i = 0; i < 3; i++) { WriteSet w = {35, 0, set, (u32)i, 0, 1, 7, 0, &br[i], 0}; ws[i] = w; }
     ((void (*)(VkDevice, u32, const WriteSet *, u32, const void *))DF("vkUpdateDescriptorSets"))(dev, 3, ws, 0, 0);
-    CmdPoolInfo cpi = {39, 0, 2, qf};                                   /* (2: each buffer may be recorded again) */
-    VkCommandPool cpool;
-    CHECK("vkCreateCommandPool", ((int (*)(VkDevice, const CmdPoolInfo *, const void *, VkCommandPool *))DF("vkCreateCommandPool"))(dev, &cpi, 0, &cpool));
-    CmdAllocInfo cai = {40, 0, cpool, 0, 1};
-    VkCommandBuffer cmd;
-    CHECK("vkAllocateCommandBuffers", ((int (*)(VkDevice, const CmdAllocInfo *, VkCommandBuffer *))DF("vkAllocateCommandBuffers"))(dev, &cai, &cmd));
-    FenceInfo fi = {8, 0, 0};
-    VkFence fence;
-    CHECK("vkCreateFence", ((int (*)(VkDevice, const FenceInfo *, const void *, VkFence *))DF("vkCreateFence"))(dev, &fi, 0, &fence));
-    printf("step: fence ready\n");
+    return 0;
+}
 
-    int (*begin)(VkCommandBuffer, const BeginInfo *) = DF("vkBeginCommandBuffer");
-    int (*end)(VkCommandBuffer) = DF("vkEndCommandBuffer");
-    void (*bindPipe)(VkCommandBuffer, u32, VkPipeline) = DF("vkCmdBindPipeline");
-    void (*bindSets)(VkCommandBuffer, u32, VkPipelineLayout, u32, u32, const VkDescriptorSet *, u32, const u32 *) = DF("vkCmdBindDescriptorSets");
-    void (*push)(VkCommandBuffer, VkPipelineLayout, u32, u32, u32, const void *) = DF("vkCmdPushConstants");
-    void (*dispatch)(VkCommandBuffer, u32, u32, u32) = DF("vkCmdDispatch");
-    void (*barrier)(VkCommandBuffer, u32, u32, u32, u32, const Barrier *, u32, const void *, u32, const void *) = DF("vkCmdPipelineBarrier");
-    int (*submit)(VkQueue, u32, const SubmitInfo *, VkFence) = DF("vkQueueSubmit");
-    int (*fenceStatus)(VkDevice, VkFence) = DF("vkGetFenceStatus");
-    int (*resetFences)(VkDevice, u32, const VkFence *) = DF("vkResetFences");
-    int (*resetCmd)(VkCommandBuffer, u32) = DF("vkResetCommandBuffer");
+/* One glass on the card, waited for (no system call: the card's fence is memory); 0 = done */
+static int glass_run(Job job) {
+    Barrier mb = {46, 0, 0x40, 0x20 | 0x40}, hb = {46, 0, 0x40, 0x2000};
+    int order[16], no = 0;                                              /* shrink, 3 x (rows, columns), colour, grow */
+    order[no++] = 0;
+    for (int rep = 0; rep < (job.k > 0 ? 3 : 0); rep++) { order[no++] = 1; order[no++] = 2; }
+    order[no++] = 3;
+    order[no++] = 4;
+    resetCmd(cmd, 0);
+    BeginInfo bi = {42, 0, 1, 0};
+    begin(cmd, &bi);
+    bindPipe(cmd, 1, pipe);
+    bindSets(cmd, 1, pl, 0, 1, &set, 0, 0);
+    for (int o = 0; o < no; o++) {
+        job.pass = order[o];
+        push(cmd, pl, 0x20, 0, sizeof(job), &job);
+        if (job.pass == 4) dispatch(cmd, (u32)(job.rw + 15) / 16, (u32)(job.rh + 15) / 16, 1);
+        else dispatch(cmd, (u32)(job.sw + 15) / 16, (u32)(job.sh + 15) / 16, 1);
+        barrier(cmd, 0x800, 0x800, 0, 1, &mb, 0, 0, 0, 0);
+    }
+    barrier(cmd, 0x800, 0x4000, 0, 1, &hb, 0, 0, 0, 0);                 /* (the processor reads it next) */
+    end(cmd);
+    resetFences(dev, 1, &fence);
+    SubmitInfo sub = {4, 0, 0, 0, 0, 1, &cmd, 0, 0};
+    if (submit(queue, 1, &sub, fence)) return -1;
+    for (int st; (st = fenceStatus(dev, fence)) != 0; ) if (st < 0) return st;
+    return 0;
+}
 
-    /* the test cases: a whole screen without corners, a window with round corners, the dock */
+/* --- gpu-glass test: the card against the processor, on a test picture --- */
+static int test(const char *dir) {
+    VkDeviceMemory m0;
+    void *screen_map;
+    int scale = 2, blur = 36 * scale;
     static const struct { const char *what; int x, y, w, h, r; } cases[] = {
         {"whole screen", 0, 0, 2560, 1440, 0},
         {"window 1200 x 800, corners 40", 600, 300, 1200, 800, 40},
         {"dock 1400 x 150, corners 48", 580, 1270, 1400, 150, 48},
     };
-    u32 *ref = malloc((size_t)PW * PH * 4), *orig = malloc((size_t)PW * PH * 4);
+    { pthread_t t; pthread_create(&t, 0, watchdog, 0); }
+    PW = 2560; PH = 1440;                                               /* (a fine screen: gfx_scale 2) */
+    if (card_open(dir)) return 1;
+    VkBuffer b0 = make_buffer(pd, (u64)PW * PH * 4, 2 | 4 | 8, 0, &m0, &screen_map);   /* the processor's memory, cached */
+    if (glass_ready(dir, b0)) return 1;
+    u32 *screen = screen_map, *ref = malloc((size_t)PW * PH * 4), *orig = malloc((size_t)PW * PH * 4);
     for (int y = 0; y < PH; y++)                                        /* a test picture: stripes, rings, noise */
         for (int x = 0; x < PW; x++) {
             u32 h = (u32)(x * 2654435761u) ^ (u32)(y * 40503u);
@@ -436,46 +472,17 @@ int main(int argc, char **argv) {
         memcpy(ref, orig, (size_t)PW * PH * 4);
         double t0 = now_ms();
         cpu_glass(ref, &job, blur);
-        double cpu_ms = now_ms() - t0;
-        printf("step: processor glass done (%.1f ms)\n", cpu_ms);
-        double best = 1e9, sum = 0;
-        long io0 = 0, io1 = 0, po = 0, sc = 0;
+        double cpu_ms = now_ms() - t0, best = 1e9, sum = 0;
+        long io = 0, po = 0, sc = 0;
         int runs = 20;
         for (int run = 0; run < runs; run++) {
             memcpy(screen, orig, (size_t)PW * PH * 4);
-            resetCmd(cmd, 0);
-            BeginInfo bi = {42, 0, 1, 0};
-            begin(cmd, &bi);
-            bindPipe(cmd, 1, pipe);
-            bindSets(cmd, 1, pl, 0, 1, &set, 0, 0);
-            Barrier mb = {46, 0, 0x40, 0x20 | 0x40};
-            int order[16], no = 0;                                      /* shrink, 3 x (rows, columns), colour, grow */
-            order[no++] = 0;
-            for (int rep = 0; rep < (blur > 0 ? 3 : 0); rep++) { order[no++] = 1; order[no++] = 2; }
-            order[no++] = 3;
-            order[no++] = 4;
-            for (int o = 0; o < no; o++) {
-                job.pass = order[o];
-                push(cmd, pl, 0x20, 0, sizeof(job), &job);
-                if (job.pass == 4) dispatch(cmd, (u32)(job.rw + 15) / 16, (u32)(job.rh + 15) / 16, 1);
-                else dispatch(cmd, (u32)(job.sw + 15) / 16, (u32)(job.sh + 15) / 16, 1);
-                barrier(cmd, 0x800, 0x800, 0, 1, &mb, 0, 0, 0, 0);
-            }
-            Barrier hb = {46, 0, 0x40, 0x2000};
-            barrier(cmd, 0x800, 0x4000, 0, 1, &hb, 0, 0, 0, 0);
-            end(cmd);
-            resetFences(dev, 1, &fence);
             long a = n_ioctl, p0 = n_poll, s0 = n_syscall;
             double s = now_ms();
-            SubmitInfo sub = {4, 0, 0, 0, 0, 1, &cmd, 0, 0};
-            if (!run) printf("step: first job handed over\n");
-            submit(q, 1, &sub, fence);
-            if (!run) printf("step: submitted\n");
-            long after_submit = n_ioctl;
-            for (int st; (st = fenceStatus(dev, fence)) != 0; ) if (st < 0) { printf("the card failed: %d\n", st); return 1; }
+            if (glass_run(job)) { printf("the card failed\n"); return 1; }
             double t = now_ms() - s;
             if (run) { sum += t; if (t < best) best = t; }
-            io0 += after_submit - a; io1 += n_ioctl - after_submit; po += n_poll - p0; sc += n_syscall - s0;
+            io += n_ioctl - a; po += n_poll - p0; sc += n_syscall - s0;
         }
         long diff = 0, worst = 0;
         for (u64 i = 0; i < (u64)PW * PH; i++)
@@ -489,11 +496,90 @@ int main(int argc, char **argv) {
             }
         printf("%s: processor (1 core) %.2f ms, card best %.2f ms, average %.2f ms; pixels different: %ld (at most %ld steps)\n",
                cases[c].what, cpu_ms, best, sum / (runs - 1), diff, worst);
-        printf("  system calls per job: %.1f ioctl in submit, %.1f ioctl while waiting, %.1f poll, %.1f raw syscall\n",
-               (double)io0 / runs, (double)io1 / runs, (double)po / runs, (double)sc / runs);
-        fflush(stdout);
+        printf("  system calls per job: %.1f ioctl, %.1f poll, %.1f raw syscall\n", (double)io / runs, (double)po / runs, (double)sc / runs);
     }
     return 0;
+}
+
+/* --- gpu-glass: the screen's glass on the card (sudo) --- */
+typedef struct {                                /* sdk/abi.h: CGpuGlass */
+    unsigned long long buffer, bytes;
+    unsigned int width, height, screen_bytes, reserved;
+} CGpuGlass;
+typedef struct {                                /* sdk/abi.h: CGlassMail */
+    volatile unsigned int awake, wanted, seq, done, failed, cancel, alive, reserved;
+    int job[24];
+} CGlassMail;
+#define SYS_GPU 524
+#define C_GPU_GLASS 9
+#define IDLE_MS 500                             /* no glass for so long: the helper sleeps (looks every few ms) */
+static long gpu_glass_call(CGpuGlass *q) { return raw6(SYS_GPU, C_GPU_GLASS, (long)q, sizeof(*q), 0, 0, 0); }
+static inline u64 rdtsc(void) { u32 lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return (u64)hi << 32 | lo; }
+int nanosleep(const struct timespec *, struct timespec *);
+
+static int serve(const char *dir) {
+    CGpuGlass q;
+    VkDeviceMemory m0;
+    void *map;
+    long r;
+    memset(&q, 0, sizeof(q));
+    if ((r = gpu_glass_call(&q)) < 0) { printf("gpu-glass: the kernel says no (%ld) -- start it with sudo\n", -r); return 1; }
+    PW = (int)q.width; PH = (int)q.height;
+    if (card_open(dir)) return 1;
+    VkBuffer b0 = make_buffer(pd, q.bytes, 2 | 4 | 8, 0, &m0, &map);    /* screen + mailbox: the processor's memory, cached */
+    if (glass_ready(dir, b0)) return 1;
+    memset(map, 0, q.bytes);                                            /* (every page there, before the kernel looks) */
+    q.buffer = (unsigned long long)map;
+    if ((r = gpu_glass_call(&q)) < 0) { printf("gpu-glass: the kernel did not take the memory (%ld)\n", -r); return 1; }
+    printf("gpu-glass: the screen's glass is drawn on the card now (%u x %u)\n", q.width, q.height);
+    CGlassMail *m = (CGlassMail *)((char *)map + q.screen_bytes);
+    /* the processor's clock, for "idle so long" without a system call */
+    struct timespec t0, t1;
+    u64 c0 = rdtsc();
+    clock_gettime(1, &t0);
+    struct timespec nap = {0, 20000000};
+    nanosleep(&nap, 0);
+    u64 c1 = rdtsc();
+    clock_gettime(1, &t1);
+    double ns = (t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec);
+    u64 per_ms = ns > 0 ? (u64)((c1 - c0) / (ns / 1e6)) : 3000000;
+    u32 last = m->seq;
+    u64 idle_since = rdtsc();
+    for (;;) {
+        if (!m->awake) {                                                /* asleep: look every few ms whether glass is wanted */
+            struct timespec nap2 = {0, 3000000};
+            if (!m->wanted) { nanosleep(&nap2, 0); continue; }
+            m->wanted = 0;
+            m->awake = 1;
+            idle_since = rdtsc();
+        }
+        u32 seq = __atomic_load_n(&m->seq, __ATOMIC_ACQUIRE);
+        if (seq != last) {
+            Job job;
+            memcpy(&job, m->job, 20 * sizeof(int));
+            job.pass = 0;
+            int st = m->cancel == seq ? -1 : glass_run(job);
+            m->failed = st != 0;
+            __atomic_store_n(&m->done, seq, __ATOMIC_RELEASE);
+            last = seq;
+            idle_since = rdtsc();
+            if (st < -1) { printf("gpu-glass: the card failed (%d) -- back to the processor\n", st); return 1; }
+            continue;
+        }
+        m->alive++;
+        if (rdtsc() - idle_since > per_ms * IDLE_MS) {                  /* nothing for a while: sleep */
+            m->awake = 0;
+            if (__atomic_load_n(&m->seq, __ATOMIC_ACQUIRE) != last) m->awake = 1;   /* (one came just now) */
+            continue;
+        }
+        __asm__ volatile("pause");
+    }
+}
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, 0, 2, 0);                                           /* (unbuffered: each line shows at once) */
+    if (argc > 1 && !strcmp(argv[1], "test")) return test(argc > 2 ? argv[2] : "/documents/nvtest");
+    return serve(argc > 1 ? argv[1] : "/documents/nvtest");
 }
 
 /* where the program starts (as glibc's Scrt1.o does it) */

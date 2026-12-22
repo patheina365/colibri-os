@@ -394,3 +394,9 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
   programs use it, so a program waiting for the card hears back.
 - Linux programs find /sys/devices/system/memory/auto_online_blocks.
 - Groundwork for glass on the graphics card: a test that runs the frosted glass on the card and compares it.
+
+## 0.9.9.1
+
+- Glass on the graphics card (Nvidia): the new helper `gpu-glass` (started with sudo) draws the frosted glass on the
+  card -- the same picture to the pixel, about 1.6 ms for a whole screen on an RTX 5060 instead of 4 ms on all
+  8 cores. Without the card, the helper or when the card is slow once, the processor draws it as before.

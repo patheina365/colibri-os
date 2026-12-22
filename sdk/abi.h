@@ -470,8 +470,30 @@ enum { C_GPU_LIST,              /* -> length of the text: the cards in this PC *
        C_GPU_NVIDIA_CRASH,      /* sudo: test the driver's safety net */
        C_GPU_REPORT,            /* -> length of the text: the driver's report, it only ever grows until the next start */
        C_GPU_STATE,             /* -> C_GPU_IDLE, _WORKING or _OFF */
-       C_GPU_NVIDIA_SHOW };     /* sudo: ... and show the picture through the card (stage 3b) */           /* -> C_GPU_IDLE, _WORKING or _OFF */
-enum { C_GPU_IDLE, C_GPU_WORKING, C_GPU_OFF };      /* off: it hung or crashed, only a restart of the PC helps */
+       C_GPU_NVIDIA_SHOW,       /* sudo: ... and show the picture through the card (stage 3b) */
+       C_GPU_GLASS };           /* sudo, text = a CGpuGlass: the glass helper program (system/gpu-glass) */           /* -> C_GPU_IDLE, _WORKING or _OFF */
+enum { C_GPU_IDLE, C_GPU_WORKING, C_GPU_OFF };
+
+/* Glass on the graphics card: a helper program draws the frosted glass there. It hands the kernel a piece of
+   memory the card can reach (and the processor, cached): the screen is drawn in it from then on, and the last
+   page is a mailbox (CGlassMail) through which the screen's core asks for glass. It ends: back on the processor.
+     buffer 0           -> the kernel says width, height and how many bytes it wants (bytes, screen_bytes)
+     buffer, bytes      -> drawn there from now on (every page there, one piece of real memory)
+     buffer, bytes 0    -> back on the processor (also when the program ends) */
+typedef struct CGpuGlass {
+    unsigned long long buffer, bytes;
+    unsigned int width, height;                 /* the screen, real pixels */
+    unsigned int screen_bytes;                  /* the picture (whole pages); the mailbox follows it */
+    unsigned int reserved;
+} CGpuGlass;
+/* The mailbox. The kernel writes job and then seq; the helper does it and sets done = seq (failed: it could not).
+   awake: the helper looks all the time now (else the kernel draws on the processor and sets wanted). */
+typedef struct {
+    volatile unsigned int awake, wanted, seq, done, failed, cancel;
+    volatile unsigned int alive;                /* the helper counts while it looks */
+    unsigned int reserved;
+    int job[24];                                /* x y w h r, rx ry rw rh, ex ey ew eh, sw sh gs lg, pw k tint */
+} CGlassMail;      /* off: it hung or crashed, only a restart of the PC helps */
 
 /* the line below a bar while a drive is being written (the kernel's work_screen and the setup) */
 #define C_TEXT_KEEP_ON "Please do not switch off the PC or pull out the stick."
