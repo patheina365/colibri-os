@@ -14,6 +14,12 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.9.4 — 22.12.2026
+
+- **Messung für den Abbau der großen Kernel-Sperre:** Das Protokoll sagt alle 10 Sekunden, welcher Teil der
+  Kernel-Schleife (Zeichnen, Eingabe, USB, Netzwerk, Speichern …) am längsten gebraucht hat, wenn einer 15 ms oder
+  mehr brauchte. Daran entscheidet sich, welcher Teil zuerst ohne die Sperre auskommen muss.
+
 ## 0.9.9.3 — 22.12.2026
 
 - **Uhrzeit ohne Warten:** Programme fragen die Uhrzeit jetzt ab, ohne auf die Kernel-Sperre zu warten (und

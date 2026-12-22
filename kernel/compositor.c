@@ -2971,10 +2971,36 @@ static void glass_retest(void) {
     redraw_all_wanted = 1;                              /* (the test drew over the screen) */
 }
 
+/* Where the kernel loop's time goes (it holds the kernel lock all the while): each part's longest run, said every
+   10 s when one took 15 ms or more -- to know which part to take off the lock first */
+enum { LP_INPUT, LP_NOTES, LP_USB, LP_HARDWARE, LP_NET, LP_FILES, LP_UPDATE, LP_GPU, LP_REAP, LP_ANIM, LP_DRAW, LP_CURSOR, LP_N };
+static const char *const lp_name[LP_N] = {"input", "notes/light/power", "USB", "hardware", "network", "saving files",
+                                          "updates", "graphics card", "ended programs", "animations", "drawing", "pointer"};
+static u64 lp_max[LP_N], lp_next, lp_at;
+static void lp_mark(int part) {                     /* the time since the last mark goes to this part */
+    u64 now = time_ns();
+    if (lp_at && now - lp_at > lp_max[part]) lp_max[part] = now - lp_at;
+    lp_at = now;
+}
+static void lp_report(void) {
+    char t[400];
+    int n = 0, any = 0;
+    if (time_ms() < lp_next) return;
+    lp_next = time_ms() + 10000;
+    for (int i = 0; i < LP_N; i++) if (lp_max[i] >= 15000000ull) any = 1;
+    if (any) {
+        for (int i = 0; i < LP_N && n < (int)sizeof(t) - 40; i++)
+            if (lp_max[i] >= 2000000ull) n += format(t + n, (int)sizeof(t) - n, "%s%s %lu ms", n ? ", " : "", lp_name[i], lp_max[i] / 1000000);
+        klog("Kernel loop, longest parts in 10 s: %s", t);
+    }
+    for (int i = 0; i < LP_N; i++) lp_max[i] = 0;
+}
+
 void compositor_loop(void) {
     for (;;) {
         int moved = 0, ax = mx, ay = my, frame_wait;
         cli();
+        lp_at = time_ns();
         input_round(ax, ay, &moved);
         game_check();
         if (redraw_all_wanted) {
@@ -2987,6 +3013,7 @@ void compositor_loop(void) {
             rescue_console(0);
             mark_dirty(0, 0, screen_w, screen_h);
         }
+        lp_mark(LP_INPUT);
         notes_step();
         light_step();
         power_check();
@@ -2998,12 +3025,19 @@ void compositor_loop(void) {
             static int caret_was = -1;
             if (lock_caret_on() != caret_was) { caret_was = lock_caret_on(); lock_dirty(); }
         }
+        lp_mark(LP_NOTES);
         usb_service();
+        lp_mark(LP_USB);
         hardware_service();
+        lp_mark(LP_HARDWARE);
         net_service();
+        lp_mark(LP_NET);
         fat_service();
+        lp_mark(LP_FILES);
         update_service();
+        lp_mark(LP_UPDATE);
         gpu_service();
+        lp_mark(LP_GPU);
         guard_heartbeat();                              /* the watchdog: the kernel loop is alive */
         help_box_step();
         if (dnd.state == 2 && time_ms() > dnd.until) dnd_finish(0);   /* dropped, but no answer */
@@ -3014,14 +3048,19 @@ void compositor_loop(void) {
         }
         process_reap();
         shell_keep_alive();
+        lp_mark(LP_REAP);
         anim_step();
         if (windows_changed) taskbar_tell();
         fs_step();
         dock_step();
         frame_wait = power_frame_wait();
+        lp_mark(LP_ANIM);
         if (!frame_wait) compose_timed();
+        lp_mark(LP_DRAW);
         cursor_check();
         if (!screen_held) cursor_set(mx, my);
+        lp_mark(LP_CURSOR);
+        lp_report();
         (void)moved;
         /* a safe moment for pending interrupts (clock, keys), even if
            something woke us again right away */

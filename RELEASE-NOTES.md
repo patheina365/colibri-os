@@ -414,3 +414,8 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - gpu-glass takes cores of its own and reports its timing every 5 s.
 - Firefox may use the module for protected music and videos (Widevine, fetched by Firefox itself from Google).
 - UDP to anything but name lookups is refused at once, so programs fall back to TCP right away.
+
+## 0.9.9.4
+
+- The log says every 10 s which part of the kernel loop took longest (when one took 15 ms or more): the measure
+  for taking parts off the big kernel lock.
