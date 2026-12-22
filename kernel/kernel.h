@@ -84,6 +84,9 @@ u32 pci_allow_dma(int bus, int dev, int fn);   /* memory + bus master, bridges t
 int msi_enable(int bus, int dev, int fn);      /* the vector, 0 = cannot (then: polling) */
 int msi_check(int vector);                     /* rang since the last check? (also with interrupts off) */
 void msi_rang(int vector);
+struct Thread;
+void msi_wakes(int vector, struct Thread *t);   /* t (a worker) is woken when the device rings */
+void worker_wake_waiting(struct Thread *t);     /* (from an interrupt: only if it sleeps) */
 void msi_selftest(void);                       /* only with QEMU's edu device */
 
 /* cpu.c: the core's own interrupt chip */

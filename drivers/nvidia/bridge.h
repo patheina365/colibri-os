@@ -19,7 +19,7 @@
 #define COLIBRI_NV_BRIDGE_H
 
 #define SYSV __attribute__((sysv_abi))
-#define NVMOD_VERSION 10
+#define NVMOD_VERSION 11
 
 typedef unsigned char nvb_u8;
 typedef unsigned int nvb_u32;
@@ -101,6 +101,10 @@ typedef struct {
     nvb_u32 (SYSV *file_poll)(void *file);                   /* 1 = an event waits */
     /* /proc/driver/nvidia/...: name "version" or "params" -> its text; bytes */
     nvb_u32 (SYSV *proc_text)(const char *name, char *out, nvb_u32 max);
+    /* While programs have the card's files open: the card's interrupts and the core's timers, also when nobody
+       asks anything (a program waiting in poll for the card to say "done" waits for exactly this). On the
+       worker, when the card rang (MSI) and at least every few ms. */
+    void (SYSV *service)(void);
 } NvModule;
 
 typedef const NvModule *(SYSV *NvModEntry)(const NvColibri *colibri);

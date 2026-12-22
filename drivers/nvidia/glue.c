@@ -1115,8 +1115,16 @@ int NV_API_CALL nv_get_event(nv_file_private_t *nvfp, nv_event_t *event, NvU32 *
     return NV_OK;
 }
 
+/* The card's interrupts and the core's timers while programs use the card (see bridge.h) */
+static void SYSV service(void) {
+    irq_poll();
+    irq_bottom_half();
+    timers_run();
+    colibri_between();
+}
+
 static const NvModule module = { NVMOD_VERSION, probe, start, screens, test, show, hide,
-                                  file_open, file_close, file_ioctl, file_page, file_poll, proc_text };
+                                  file_open, file_close, file_ioctl, file_page, file_poll, proc_text, service };
 
 const NvModule *SYSV nvmod_entry(const NvColibri *colibri) {
     C = colibri;

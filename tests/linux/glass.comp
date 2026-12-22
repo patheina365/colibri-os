@@ -1,0 +1,121 @@
+#version 450
+/* Colibri's frosted glass on the graphics card: the same steps and the same integer maths as pgfx_glass in
+   kernel/gfx.c, so the picture comes out the same to the pixel.
+     pass 0  shrink: the average of each gs x gs block of the screen       (screen -> small)
+     pass 1  blur the rows of the small picture (a box of 2k+1)            (small  -> tmp)
+     pass 2  blur its columns                                              (tmp    -> small)
+     pass 3  stronger colours (vibrancy) and the tint                      (small, in place)
+     pass 4  grow back up (bilinear) into the screen, round corners mixed  (small  -> screen)
+   One invocation per output pixel; the passes are separate dispatches with a barrier between them. */
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 0) buffer Screen { uint px[]; } screen;
+layout(std430, binding = 1) buffer Small { uint px[]; } small_pic;
+layout(std430, binding = 2) buffer Tmp { uint px[]; } tmp;
+
+layout(push_constant) uniform Job {
+    int x, y, w, h, r;          /* the glass (pixels) */
+    int rx, ry, rw, rh;         /* the part of it on the screen */
+    int ex, ey, ew, eh;         /* the area read: with a margin for the blur, on the small grid */
+    int sw, sh, gs, lg;         /* the small picture: size, grid (4 or 8 pixels) and its log2 */
+    int pw;                     /* the screen's width (pixels per row) */
+    int k;                      /* blur box radius on the small picture */
+    uint tint;                  /* alpha << 24 | colour */
+    int pass;
+} job;
+
+uint lerp(uint a, uint b, int f) {                       /* gfx_lerp: f 0..256 */
+    uint rb = ((a & 0xFF00FFu) * uint(256 - f) + (b & 0xFF00FFu) * uint(f)) >> 8;
+    uint g = ((a & 0xFF00u) * uint(256 - f) + (b & 0xFF00u) * uint(f)) >> 8;
+    return (rb & 0xFF00FFu) | (g & 0xFF00u);
+}
+
+uint blend(uint d, uint s, uint a) {                     /* gfx_blend */
+    if (a >= 255u) return s;
+    if (a == 0u) return d;
+    uint rb = (s & 0xFF00FFu) * a + (d & 0xFF00FFu) * (255u - a);
+    rb = ((rb + 0x800080u + ((rb >> 8) & 0xFF00FFu)) >> 8) & 0xFF00FFu;
+    uint g = (s & 0xFF00u) * a + (d & 0xFF00u) * (255u - a);
+    g = ((g + 0x8000u + ((g >> 8) & 0xFF00u)) >> 8) & 0xFF00u;
+    return rb | g;
+}
+
+uint saturate_px(uint p, int amount) {                   /* gfx_saturate */
+    int r = int((p >> 16) & 255u), g = int((p >> 8) & 255u), b = int(p & 255u);
+    int l = (r * 77 + g * 150 + b * 29) >> 8;
+    r = l + (r - l) * amount / 256; g = l + (g - l) * amount / 256; b = l + (b - l) * amount / 256;
+    r = clamp(r, 0, 255); g = clamp(g, 0, 255); b = clamp(b, 0, 255);
+    return uint(r << 16 | g << 8 | b);
+}
+
+uint isqrt(uint v) {                                     /* floor(sqrt(v)), exact like c_isqrt64 */
+    uint s = uint(sqrt(float(v)));
+    while (s * s > v) s--;
+    while ((s + 1u) * (s + 1u) <= v) s++;
+    return s;
+}
+
+int circle_coverage(int px, int py, int cx, int cy, int r) {   /* c_circle_coverage */
+    int dx = px * 256 + 128 - cx * 256, dy = py * 256 + 128 - cy * 256;
+    int d = r * 256 - int(isqrt(uint(dx * dx + dy * dy))) + 128;
+    return d <= 0 ? 0 : d >= 256 ? 256 : d;
+}
+
+int round_rect_coverage(int lx, int ly, int w, int h, int r) {
+    if (r <= 0) return 256;
+    if (lx < r && ly < r) return circle_coverage(lx, ly, r, r, r);
+    if (lx >= w - r && ly < r) return circle_coverage(w - 1 - lx, ly, r, r, r);
+    if (lx < r && ly >= h - r) return circle_coverage(lx, h - 1 - ly, r, r, r);
+    if (lx >= w - r && ly >= h - r) return circle_coverage(w - 1 - lx, h - 1 - ly, r, r, r);
+    return 256;
+}
+
+uint box(int i, int j, bool rows) {                      /* box_blur_rows / _cols: the same sum, n = 2k+1 */
+    int n = 2 * job.k + 1, inv = 65536 / n;
+    uint sr = 0u, sg = 0u, sb = 0u;
+    for (int t = -job.k; t <= job.k; t++) {
+        uint p;
+        if (rows) p = small_pic.px[j * job.sw + clamp(i + t, 0, job.sw - 1)];
+        else p = tmp.px[clamp(j + t, 0, job.sh - 1) * job.sw + i];
+        sr += (p >> 16) & 255u; sg += (p >> 8) & 255u; sb += p & 255u;
+    }
+    return ((sr * uint(inv) >> 16) << 16) | ((sg * uint(inv) >> 16) << 8) | (sb * uint(inv) >> 16);
+}
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x), j = int(gl_GlobalInvocationID.y);
+    if (job.pass <= 3) {
+        if (i >= job.sw || j >= job.sh) return;
+        if (job.pass == 0) {
+            int y0 = job.ey + (j << job.lg), y1 = min(y0 + job.gs, job.ey + job.eh);
+            int x0 = job.ex + (i << job.lg), x1 = min(x0 + job.gs, job.ex + job.ew);
+            uint sr = 0u, sg = 0u, sb = 0u, n = uint((x1 - x0) * (y1 - y0));
+            for (int py = y0; py < y1; py++)
+                for (int px = x0; px < x1; px++) {
+                    uint p = screen.px[py * job.pw + px];
+                    sr += (p >> 16) & 255u; sg += (p >> 8) & 255u; sb += p & 255u;
+                }
+            small_pic.px[j * job.sw + i] = n > 0u ? ((sr / n) << 16) | ((sg / n) << 8) | (sb / n) : 0u;
+        } else if (job.pass == 1) {
+            tmp.px[j * job.sw + i] = box(i, j, true);
+        } else if (job.pass == 2) {
+            small_pic.px[j * job.sw + i] = box(i, j, false);
+        } else {
+            small_pic.px[j * job.sw + i] = blend(saturate_px(small_pic.px[j * job.sw + i], 400), job.tint & 0xFFFFFFu, job.tint >> 24) & 0xFFFFFFu;
+        }
+        return;
+    }
+    /* pass 4: i, j over the part on the screen */
+    if (i >= job.rw || j >= job.rh) return;
+    int X = job.rx + i, Y = job.ry + j, ly = Y - job.y, d = 256;
+    if ((ly < job.r || ly >= job.h - job.r) && (d = round_rect_coverage(X - job.x, ly, job.w, job.h, job.r)) == 0) return;
+    int fy = max((((Y - job.ey) * 256 + 128) >> job.lg) - 128, 0), y0 = min(fy >> 8, job.sh - 1), wy = fy & 255;
+    int y1 = y0 + 1 < job.sh ? y0 + 1 : y0;
+    int fx = max((((X - job.ex) * 256 + 128) >> job.lg) - 128, 0), x0 = min(fx >> 8, job.sw - 1);
+    int x1 = x0 + 1 < job.sw ? x0 + 1 : x0;
+    uint m0 = lerp(small_pic.px[y0 * job.sw + x0], small_pic.px[y1 * job.sw + x0], wy);
+    uint m1 = lerp(small_pic.px[y0 * job.sw + x1], small_pic.px[y1 * job.sw + x1], wy);
+    uint p = lerp(m0, m1, fx & 255);
+    uint at = uint(Y * job.pw + X);
+    screen.px[at] = d >= 256 ? p : blend(screen.px[at], p, uint(d));
+}

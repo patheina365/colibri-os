@@ -100,7 +100,17 @@ int msi_enable(int bus, int dev, int fn) {
 }
 
 /* The interrupt itself (cpu.c) */
-void msi_rang(int vector) { msi[vector - MSI_FIRST_VECTOR].rang++; }
+/* who is woken when a device rings (a driver's worker that handles it); in the interrupt, so only a waiting one */
+static struct Thread *msi_waker[MSI_VECTORS];
+void msi_wakes(int vector, struct Thread *t) {
+    int slot = vector - MSI_FIRST_VECTOR;
+    if (slot >= 0 && slot < MSI_VECTORS) msi_waker[slot] = t;
+}
+void msi_rang(int vector) {
+    struct Thread *t = msi_waker[vector - MSI_FIRST_VECTOR];
+    msi[vector - MSI_FIRST_VECTOR].rang++;
+    if (t) worker_wake_waiting(t);
+}
 
 /* Did the device ring since the last question? Also while interrupts are off:
    then the ring waits in the processor (its request register). */

@@ -155,9 +155,11 @@ static SYSV void nvc_map_ram(nvb_u64 phys, nvb_u64 size, nvb_u32 mode) {
     irq_restore(f);
 }
 
+static struct Thread *nv_worker;
 static SYSV nvb_u32 nvc_msi_on(nvb_u32 bus, nvb_u32 dev, nvb_u32 fn) {      /* (rings on the worker's core) */
     u64 f = irq_save();
     nvb_u32 v = (nvb_u32)msi_enable((int)bus, (int)dev, (int)fn);
+    if (v) msi_wakes((int)v, nv_worker);                    /* the card rang: the worker looks (service) */
     irq_restore(f);
     return v;
 }
@@ -255,6 +257,8 @@ static void nv_find_card(void) {
 static void nvf_devices(void);
 static int nvf_pending(void);
 static void nvf_work(void);
+static int nvf_serving(void);
+static void nv_call_service(void) { nv_mod->service(); nv_ret = 0; }
 
 static void nv_do(int job) {
     const char *err;
@@ -291,12 +295,21 @@ static void nv_do(int job) {
     }
 }
 
+/* While programs have the card's files open, the worker looks at the card when it rings and at least this often
+   (a program waiting for the card to say "done" sleeps in poll: nothing else would ask the card) */
+#define NV_SERVE_MS 2
+
 static void nv_work(void) {
     for (;;) {
         u64 f = irq_save();
-        while (!nv_job && !nv_give_back && !nvf_pending()) worker_sleep(0);
+        while (!nv_job && !nv_give_back && !nvf_pending()) {
+            if (nvf_serving()) { worker_sleep(NV_SERVE_MS); break; }   /* programs use the card: its interrupts too */
+            worker_sleep(0);
+        }
         irq_restore(f);
+        if (nvf_serving()) nv_call(nv_call_service);
         if (nvf_pending()) { nvf_work(); if (!nv_job && !nv_give_back) continue; }   /* a program's request first */
+        if (!nv_job && !nv_give_back) continue;             /* (only woken to look at the card) */
         if (nv_give_back) {                                 /* the screen back to the firmware's picture */
             nv_give_back = 0;
             if (nv_mod && nv_state != C_GPU_OFF) nv_call(nv_call_hide);

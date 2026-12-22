@@ -14,6 +14,15 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.9.0 — 22.12.2026
+
+- **Nvidia: Vulkan findet die RTX 5060.** Programme, die auf eine Meldung der Grafikkarte warten („Auftrag
+  erledigt“), bekommen sie jetzt: Der Treiber holt die Meldungen der Karte ab, sobald sie sich meldet, auch wenn
+  gerade niemand sonst etwas von ihm will. Vorher blieb Vulkan beim Einrichten der Karte hängen.
+- Linux-Programme finden die Speicher-Einstellung `/sys/devices/system/memory/auto_online_blocks`.
+- Vorbereitung für das Glas auf der Grafikkarte: ein Messprogramm, das das Milchglas auf der Karte rechnet und mit
+  dem Prozessor vergleicht.
+
 ## 0.9.8.9 — 21.12.2026
 
 - **Sichereres Speichern auf dem Stick/der SSD:** Eine Datei wird erst ersetzt, wenn die neue ganz gespeichert ist;

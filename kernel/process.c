@@ -815,6 +815,7 @@ void worker_wake(struct Thread *t) {
     smp_wake(t->pin - 1);
     irq_restore(f);
 }
+void worker_wake_waiting(struct Thread *t) { if (t->state == TS_WAITING) worker_wake(t); }
 void worker_look(struct Thread *t, void (*fn)(Frame *f)) { t->look = fn; }
 void worker_stop(struct Thread *t) {
     u64 f = irq_save();

@@ -64,6 +64,8 @@ static SYSV void *nvc_program_file(nvb_u32 fd) {
 
 /* --- the worker's part ----------------------------------------------------------------------------- */
 static int nvf_pending(void) { return nvf_req.state == 1 || nvf_close_n > 0; }
+static int nvf_open_n;                                  /* the card's files open now */
+static int nvf_serving(void) { return nvf_open_n > 0 && nv_mod && nv_mod->service && nv_state != C_GPU_OFF; }
 
 static void nv_call_file_ioctl(void) { nv_ret = nv_mod->file_ioctl(((NvOpen *)nvf_req.owner)->file, nvf_req.cmd, nvf_req.buf, nvf_req.size); }
 static void *nvf_closing;
@@ -89,6 +91,7 @@ static void nvf_work(void) {
             if (o->file && nvf_close_n < NVF_CLOSES) nvf_closes[nvf_close_n++] = o->file;
             nvf_req.owner = 0;
             kfree(o);
+            nvf_open_n--;
         } else if (nvf_req.thread && nvf_req.thread->state == TS_WAITING) { nvf_req.thread->wake = 0; nvf_req.thread->state = TS_READY; }
         irq_restore(f);
     }
@@ -102,6 +105,7 @@ static int nvf_open(CharDev *d, int flags, void **ctx) {
     if (!(o = kmalloc(sizeof(NvOpen)))) return -C_ENOMEM;
     o->file = 0;
     o->dead = 0;
+    nvf_open_n++;
     o->minor = (int)d->minor;
     *ctx = o;
     return 0;
@@ -115,6 +119,7 @@ static void nvf_close(CharDev *d, void *ctx) {
     if (o->file && nvf_close_n < NVF_CLOSES) { nvf_closes[nvf_close_n++] = o->file; if (nv_worker) worker_wake(nv_worker); }
     if (nvf_req.owner == o) nvf_req.owner = 0;  /* (an answer nobody fetches: the slot frees below) */
     kfree(o);
+    nvf_open_n--;
 }
 
 static i64 nvf_ioctl(CharDev *d, void *ctx, u64 cmd, u64 arg) {

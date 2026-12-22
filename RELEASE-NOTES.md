@@ -387,3 +387,10 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - USB audio: speakers and headsets on USB.
 - Nvidia: Vulkan programs can register with the driver.
 - Packed downloads over the 48 MB limit fail instead of being cut off.
+
+## 0.9.9.0
+
+- Nvidia: Vulkan programs no longer hang setting up the card -- the driver now handles the card's interrupts while
+  programs use it, so a program waiting for the card hears back.
+- Linux programs find /sys/devices/system/memory/auto_online_blocks.
+- Groundwork for glass on the graphics card: a test that runs the frosted glass on the card and compares it.

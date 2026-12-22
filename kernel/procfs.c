@@ -178,6 +178,9 @@ static u64 proc_mountinfo(char *out, u64 max) {
 static u64 proc_comm(char *out, u64 max) { u64 n = 0; PUT("%s\n", current->name); return n; }
 /* the memory "block" Linux onlines at once (Nvidia's libraries ask; the usual 128 MB) */
 static u64 proc_memory_block(char *out, u64 max) { u64 n = 0; PUT("8000000\n"); return n; }
+/* whether added memory comes online by itself: Linux's own default, "offline" (Nvidia's libraries ask -- it matters
+   only for cards whose memory joins the system's, which Colibri does not do) */
+static u64 proc_memory_auto_online(char *out, u64 max) { u64 n = 0; PUT("offline\n"); return n; }
 
 static const struct ProcFile {
     const char *path;                   /* "pid/<file>" = about the program asking; else below /proc */
@@ -205,7 +208,8 @@ static const struct ProcFile {
     {"driver/nvidia/gpus/*/numa_status", proc_nvidia_numa, 0},   /* (* is one name: the card's PCI address) */
     {"driver/nvidia/gpus/*/information", proc_nvidia_info, 0},
     {"/sys/module/nvidia/initstate", proc_nvidia_initstate, 0},
-    {"/sys/devices/system/memory/block_size_bytes", proc_memory_block, 0},                  /* (/etc/machine-id leads here: linux.c) */
+    {"/sys/devices/system/memory/block_size_bytes", proc_memory_block, 0},
+    {"/sys/devices/system/memory/auto_online_blocks", proc_memory_auto_online, 1},                  /* (/etc/machine-id leads here: linux.c) */
     {"/sys/devices/system/cpu/possible", proc_cpus, 0},           /* (whole paths: outside /proc) */
     {"/sys/devices/system/cpu/present", proc_cpus, 0},
     {"/sys/devices/system/cpu/online", proc_cpus, 0},
