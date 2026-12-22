@@ -14,6 +14,15 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.9.2 — 22.12.2026
+
+- **Glas auf der Grafikkarte, zweiter Anlauf:** Die Karte hat nicht rechtzeitig geantwortet, weil der Zeitgeber
+  der anderen Prozessorkerne das Hilfsprogramm anhielt, solange der Bildschirm-Kern auf genau dieses Programm
+  wartete. Jetzt laufen Programme auf den anderen Kernen weiter, wenn die Kernel-Sperre gerade besetzt ist – das
+  hilft allen Programmen. `gpu-glass` liegt jetzt fest in `/system/bin` (`sudo gpu-glass`).
+- **Ton knistert nicht mehr:** Viele Töne gleichzeitig wurden oben hart abgeschnitten. Jetzt dreht ein Begrenzer
+  die Gesamtlautstärke kurz sanft herunter und langsam wieder hoch – kurz leiser, aber sauber.
+
 ## 0.9.9.1 — 22.12.2026
 
 - **Glas auf der Grafikkarte (Nvidia):** Das neue Hilfsprogramm `gpu-glass` rechnet das Milchglas auf der Karte –

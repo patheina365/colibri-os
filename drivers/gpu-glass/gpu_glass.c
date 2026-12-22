@@ -8,7 +8,8 @@
                                screen's core holds the kernel lock. Ends: the kernel draws on the processor again.
      gpu-glass test [folder]   the card against the processor (pgfx_glass, copied below) on a test picture: the same
                                to the pixel? how fast? how many system calls (ioctl, poll, raw syscall are counted)?
-   folder: where the driver's libraries and glass.spv are (default /documents/nvtest).
+   folder: where the card maker's Vulkan libraries are (default /documents/nvtest); glass.spv is taken from there
+   or else from /drivers/gpu-glass.
 
    No Vulkan or glibc headers here: the few types are written out (x86-64 layout).
    Build (<glibc> = extern.nosync/linux-dl/glibc/root/usr/lib/x86_64-linux-gnu):
@@ -386,6 +387,7 @@ static int glass_ready(const char *dir, VkBuffer b0) {
     VkBuffer b2 = make_buffer(pd, (u64)(PW / 4 + 2) * (PH / 4 + 2) * 4, 1, 2, &m2, 0);
     snprintf(path, sizeof(path), "%s/glass.spv", dir);
     FILE *f = fopen(path, "rb");
+    if (!f) f = fopen("/drivers/gpu-glass/glass.spv", "rb");          /* (Colibri's own, from the stick) */
     if (!f) { printf("no %s\n", path); return -1; }
     static u32 code[65536];
     size_t code_size = fread(code, 1, sizeof(code), f);

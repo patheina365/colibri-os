@@ -120,7 +120,9 @@ static void test_mixer(void) {
     snd_write(&snd[a], (u8 *)st, 480);
     snd_write(&snd[b], (u8 *)mono, 240);
     mix(200);
-    must_int("two programs at once: added, then held at the top", out[100], 32767);
+    must("two programs at once: added, then the limiter turns the mix down (no hard cut: crackles)", out[100] >= 29000 && out[100] <= 30000);
+    must("never past the top while it turns down", peak(0, 0, 200) <= 32767);
+    must("... and the same on the other side", out[101] == out[100]);
 
     snd_write(&snd[a], (u8 *)st, 480);
     snd_close(&snd[a], 1);                              /* a Colibri app: plays the rest */

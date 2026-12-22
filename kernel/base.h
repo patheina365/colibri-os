@@ -13,7 +13,7 @@ typedef int16_t i16;
 typedef int32_t i32;
 typedef int64_t i64;
 
-#define VERSION "0.9.9.1"  /* kept in step with the VERSION file by tools/release.py */
+#define VERSION "0.9.9.2"  /* kept in step with the VERSION file by tools/release.py */
 #define PAGE_SIZE 4096ull
 
 /* --- I/O ports (how old PC hardware is talked to) ----------------------- */
@@ -30,6 +30,7 @@ static inline void io_wait(void) { outb(0x80, 0); }           /* about 1 microse
    lock (smp.c) once the other cores run. */
 extern volatile int smp_lock_on;
 void bkl_take(void);
+int bkl_busy(void);
 void bkl_drop(void);
 static inline void cli(void) { __asm__ volatile("cli" ::: "memory"); if (smp_lock_on) bkl_take(); }
 static inline void sti(void) { if (smp_lock_on) bkl_drop(); __asm__ volatile("sti" ::: "memory"); }

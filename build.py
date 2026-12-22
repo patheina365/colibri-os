@@ -471,6 +471,34 @@ def build_commands(sdk):
     print("  Commands   %d in /system/bin: %s" % (len(made), " ".join(sorted(made))))
 
 
+def build_gpu_glass():
+    """gpu-glass, the frosted glass on the graphics card (drivers/gpu-glass): a glibc program for the Linux layer,
+    in /system/bin (sudo gpu-glass), its shader in /drivers/gpu-glass. Only Colibri's own code: the card maker's
+    Vulkan libraries are never part of Colibri (the program is told where they are). glass.spv is made again
+    when glass.comp changed and glslang is there; else the one in git is used."""
+    src = os.path.join(HERE, "drivers", "gpu-glass")
+    glibc = os.path.join(HERE, "extern.nosync", "linux-dl", "glibc", "root", "usr", "lib", "x86_64-linux-gnu", "libc.so.6")
+    clang = "/opt/homebrew/opt/llvm/bin/clang"
+    if not os.path.exists(glibc) or not os.path.exists(clang) or not os.path.exists(LLD):
+        print("  gpu-glass  left out (needs glibc from tools/prepare_linux and LLVM)")
+        return
+    comp, spv = os.path.join(src, "glass.comp"), os.path.join(src, "glass.spv")
+    glslang = shutil.which("glslangValidator")
+    if glslang and (not os.path.exists(spv) or os.path.getmtime(comp) > os.path.getmtime(spv)):
+        run([glslang, "-V", "--target-env", "vulkan1.1", "-o", spv, comp])
+    obj_dir = os.path.join(BUILD, "gpu-glass")
+    os.makedirs(obj_dir, exist_ok=True)
+    o, prog = os.path.join(obj_dir, "gpu_glass.o"), os.path.join(obj_dir, "gpu-glass")
+    run([clang, "-target", "x86_64-linux-gnu", "-O2", "-fPIC", "-ffreestanding", "-fno-stack-protector", "-Wall",
+         "-Wno-unused-function", "-ffile-prefix-map=%s/=" % HERE, "-c", "-o", o, os.path.join(src, "gpu_glass.c")])
+    run([LLD, "-pie", "--export-dynamic", "--dynamic-linker=/lib64/ld-linux-x86-64.so.2", o, glibc, "-o", prog])
+    shutil.copy(prog, os.path.join(STICK, "COLIBRI", "SYSTEM", "BIN", "gpu-glass"))
+    shaders = os.path.join(STICK, "COLIBRI", "DRIVERS", "GPU-GLASS")
+    os.makedirs(shaders, exist_ok=True)
+    shutil.copy(spv, os.path.join(shaders, "glass.spv"))
+    print("  gpu-glass  /system/bin/gpu-glass %d KB, shader %d KB" % (os.path.getsize(prog) // 1024, os.path.getsize(spv) // 1024))
+
+
 def build_reader(sdk):
     """The file reader, /system/bin/open: the only program that reads pictures, PDF, 3D models, Office files,
     archives ... (reader/). Programs ask it (sdk/lib/read.c); people too (open --info FILE ...)."""
@@ -802,6 +830,7 @@ def main():
     build_apps(sdk)
     build_viewers(sdk)
     build_commands(sdk)
+    build_gpu_glass()
     build_reader(sdk)
     build_runtimes()
     build_nvidia()

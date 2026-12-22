@@ -400,3 +400,10 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - Glass on the graphics card (Nvidia): the new helper `gpu-glass` (started with sudo) draws the frosted glass on the
   card -- the same picture to the pixel, about 1.6 ms for a whole screen on an RTX 5060 instead of 4 ms on all
   8 cores. Without the card, the helper or when the card is slow once, the processor draws it as before.
+
+## 0.9.9.2
+
+- Glass on the graphics card, second try: programs on the other cores now go on running when the kernel lock is
+  busy (the glass helper was stopped by its core's clock while the screen's core waited for it). `gpu-glass` is
+  in /system/bin now (`sudo gpu-glass`).
+- Sound no longer crackles when many sounds play at once: a limiter turns the mix down softly instead of cutting it.

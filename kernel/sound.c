@@ -197,6 +197,23 @@ int sound_busy(void) {
 
 /* The next frames for the card: stereo, 48000 a second. lead: what the card still has
    from before (for the programs' "delay"). */
+/* Programs may send as much sound at once as they like: it must never crackle. Added up it can go past the
+   loudest a sample can be; cut off there, that crackles (several test sounds in a row did). So a limiter, as
+   every system has one: when the sum gets too loud, the whole mix is turned down at once (within a few
+   samples) and back up slowly (about a tenth of a second) -- the sound keeps its shape, only quieter for a
+   moment. What still gets past the top while it turns down is bent softly, never cut. */
+#define LIMIT_AT    30000                       /* the limiter keeps the mix at or below this */
+#define LIMIT_UP    12                          /* back up: 1/4096 of the way each frame (about 0.1 s) */
+static i32 limit_gain = 65536;                  /* (mixer) 65536 = full */
+
+static i16 soft_top(i32 v) {                    /* above LIMIT_AT: bent towards the top, never past it */
+    const i32 room = 32767 - LIMIT_AT;
+    i32 a = v < 0 ? -v : v, y;
+    if (a <= LIMIT_AT) return (i16)v;
+    y = LIMIT_AT + (i32)((i64)room * (a - LIMIT_AT) / ((a - LIMIT_AT) + room));
+    return (i16)(v < 0 ? -y : y);
+}
+
 void sound_mix(i16 *out, u32 frames, u32 lead) {
     static i32 sum[2 * 1024];
     int vol = snd_volume < 0 ? 50 : snd_volume;
@@ -238,9 +255,19 @@ void sound_mix(i16 *out, u32 frames, u32 lead) {
             s->fed = k == n;
             if (s->state == SS_CLOSING && rd >= wr) { s->running = 0; s->state = SS_FREE; }
         }
-        for (k = 0; k < 2 * n; k++) {
-            i32 v = (i32)(((i64)sum[k] * gain) >> 16);
-            out[k] = (i16)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        for (k = 0; k < 2 * n; k += 2) {
+            i32 l = (i32)(((i64)sum[k] * gain) >> 16), r = (i32)(((i64)sum[k + 1] * gain) >> 16);
+            i32 peak = l < 0 ? -l : l, pr = r < 0 ? -r : r;
+            if (pr > peak) peak = pr;
+            if ((i32)(((i64)peak * limit_gain) >> 16) > LIMIT_AT) {     /* too loud: down, quickly */
+                i32 want = (i32)((i64)LIMIT_AT * 65536 / peak);
+                limit_gain -= (limit_gain - want + 3) >> 2;
+            } else if (limit_gain < 65536) {                            /* back up, slowly */
+                limit_gain += ((65536 - limit_gain) >> LIMIT_UP) + 1;
+                if (limit_gain > 65536) limit_gain = 65536;
+            }
+            out[k] = soft_top((i32)(((i64)l * limit_gain) >> 16));
+            out[k + 1] = soft_top((i32)(((i64)r * limit_gain) >> 16));
         }
         out += 2 * n;
         frames -= n;

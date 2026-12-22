@@ -77,6 +77,8 @@ __attribute__((noinline)) void bkl_take(void) {
     if (t1 - t0 > bkl_wait_max) bkl_wait_max = t1 - t0;     /* (we hold the lock: plain writes are fine) */
 }
 
+int bkl_busy(void) { return __atomic_load_n(&bkl, __ATOMIC_RELAXED) != 0; }   /* someone holds it now */
+
 void bkl_drop(void) {
     Cpu *c = this_cpu();
     u64 held;

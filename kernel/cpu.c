@@ -153,6 +153,14 @@ Frame *isr_dispatch(Frame *f) {
         return f;
     }
     if (smp_lock_on) {
+        /* The other cores' clock (and "wake up"): when a program runs here and another core holds the kernel lock,
+           the program simply goes on -- waiting for the lock would stop it until the holder lets go, and the holder
+           may be waiting for exactly this program (the screen's core for the glass helper: gfx.c). It takes its
+           turn at the next tick instead. (cpu_leave gives back only a lock this core holds.) */
+        if (this_cpu()->id && (f->cs & 3) && (f->vector == LAPIC_VECTOR || f->vector == SMP_IPI_WAKE) && bkl_busy()) {
+            lapic_eoi();
+            return f;
+        }
         bkl_take();
         if (f->vector == SMP_IPI_WAKE) { lapic_eoi(); return schedule(f); }
         if (this_cpu()->id) {                   /* the other cores: only take turns, the boot core keeps the clock and devices */
