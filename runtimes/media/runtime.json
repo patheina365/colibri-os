@@ -1,7 +1,7 @@
 {
   "name": "Media",
   "group": "Runtimes",
-  "version": "7.1.5-0+deb13u1",
+  "version": "7.1.6-0+deb13u1",
   "author": "FFmpeg and codec libraries (LGPL/GPL; Debian)",
   "description": "Sound and video formats for Linux programs: FFmpeg with AAC, H.264, H.265, AV1, VP9, MP3, Opus and more. Firefox plays YouTube with it.",
   "folder": "extern.nosync/linux-dl/debian/media",

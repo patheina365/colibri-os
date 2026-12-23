@@ -1,7 +1,7 @@
 {
   "name": "X11",
   "group": "Runtimes",
-  "version": "24.1.6-3.1",
+  "version": "24.1.6-3.2",
   "author": "X.Org (Xwayland, MIT/X11), Debian",
   "description": "For programs that only speak X11 (older games, Java Swing, many tools): Xwayland, the X server of the X.Org project. It starts by itself when an X11 program opens a window; its windows are Colibri windows.",
   "folder": "extern.nosync/linux-dl/debian/x11",

@@ -427,3 +427,9 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 - "Reset This PC" ends every other program before it erases anything.
 - Texts say "SSD" when Colibri runs from the SSD and "stick" only when it runs from a stick.
 - `tools/security_check.py` lists the code from others and checks it at OSV.dev; README updated.
+
+## 0.9.9.6
+
+- The runtimes take Debian 13's security fixes: the package lists are fetched fresh and from trixie-security too,
+  the newest version of each package wins (FFmpeg 7.1.6, OpenSSL 3.5.10, Kerberos, D-Bus, zstd: Linux Base 2.7,
+  X11, GTK, Media). tools/security_check.py says which Debian 13 fixes are still missing.

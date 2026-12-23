@@ -1,7 +1,7 @@
 {
   "name": "Linux Base",
   "group": "Runtimes",
-  "version": "2.6",
+  "version": "2.7",
   "author": "glibc, Wayland, glib and more (Debian)",
   "description": "What Linux programs need to start: glibc 2.41, the C++ library, glib, Wayland and keyboard layouts, the X11 libraries, FreeType and libpng, and the OpenGL and Vulkan loaders that hand a program to its graphics card's driver.",
   "folder": "extern.nosync/linux-dl/debian/linux-extra",

@@ -12,7 +12,7 @@
 
 The packages come from Debian 13 (trixie), the same as Linux Base's glibc: Debian's package list is fetched over
 HTTPS and every package is checked against the SHA256 in it. FAT has no links: links become real copies."""
-import hashlib, lzma, os, re, shutil, subprocess, sys, tempfile, urllib.request
+import hashlib, lzma, os, re, shutil, subprocess, sys, tempfile, time, urllib.request
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DL = os.path.join(HERE, "extern.nosync", "linux-dl", "debian")
@@ -38,25 +38,76 @@ libgpg-error0 libssl3t64 libtirpc-common libtirpc3t64 libxcvt0 libxfont2 libxkbf
 """.split()                                                     # (zlib: in Linux Base)
 
 
+# Debian's security fixes come out in their own archive first (weeks before a point release): both lists are read,
+# and of each package the newest version is taken
+SECURITY = "https://security.debian.org/debian-security/"
+LISTS = ((MIRROR, "trixie", "Packages.xz"), (MIRROR, "trixie-updates", "Packages-updates.xz"),
+         (SECURITY, "trixie-security", "Packages-security.xz"))
+LIST_MAX_AGE = 24 * 3600                                        # older: fetched again (else the fixes never come)
+
+
+def _order(c):                                                  # dpkg: ~ first, then the end, letters, the rest
+    return -1 if c == "~" else 0 if not c else ord(c) if c.isalpha() else ord(c) + 256
+
+
+def _cmp_part(a, b):
+    while a or b:
+        i = j = 0
+        while (i < len(a) and not a[i].isdigit()) or (j < len(b) and not b[j].isdigit()):
+            ca = a[i] if i < len(a) and not a[i].isdigit() else ""
+            cb = b[j] if j < len(b) and not b[j].isdigit() else ""
+            if _order(ca) != _order(cb):
+                return -1 if _order(ca) < _order(cb) else 1
+            i += 1 if ca else 0
+            j += 1 if cb else 0
+        a, b = a[i:], b[j:]
+        na = re.match(r"\d*", a).group()
+        nb = re.match(r"\d*", b).group()
+        if int(na or 0) != int(nb or 0):
+            return -1 if int(na or 0) < int(nb or 0) else 1
+        a, b = a[len(na):], b[len(nb):]
+    return 0
+
+
+def debian_version_cmp(x, y):
+    """Debian's version order (epoch:upstream-revision, as dpkg compares them): -1, 0, 1"""
+    def split(v):
+        epoch, rest = (v.split(":", 1) if ":" in v else ("0", v))
+        up, rev = (rest.rsplit("-", 1) if "-" in rest else (rest, "0"))
+        return int(epoch or 0), up, rev
+    ex, ux, rx = split(x)
+    ey, uy, ry = split(y)
+    if ex != ey:
+        return -1 if ex < ey else 1
+    return _cmp_part(ux, uy) or _cmp_part(rx, ry)
+
+
 def packages():
-    """Debian's list of packages: name -> fields"""
-    path = os.path.join(DL, "Packages.xz")
-    if not os.path.exists(path):
-        os.makedirs(DL, exist_ok=True)
-        urllib.request.urlretrieve(MIRROR + "dists/trixie/main/binary-amd64/Packages.xz", path)
-    release = urllib.request.urlopen(MIRROR + "dists/trixie/Release").read().decode()
-    digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
-    if not re.search(r"^ %s\s+\d+ main/binary-amd64/Packages.xz$" % digest, release, re.M):
-        sys.exit("Packages.xz does not match Debian's Release file: delete it and run again")
-    pk, cur = {}, {}
-    for line in lzma.open(path, "rt", errors="replace"):
-        if line == "\n":
-            if "Package" in cur:
-                pk[cur["Package"]] = cur
-            cur = {}
-        elif line[0] not in " \t":
-            k, _, v = line.partition(":")
-            cur[k] = v.strip()
+    """Debian's list of packages: name -> fields (the newest of trixie, trixie-updates and trixie-security; each
+    list checked against its archive's Release file, each package later against its SHA256)"""
+    pk = {}
+    os.makedirs(DL, exist_ok=True)
+    for mirror, dist, name in LISTS:
+        path = os.path.join(DL, name)
+        if not os.path.exists(path) or time.time() - os.path.getmtime(path) > LIST_MAX_AGE:
+            urllib.request.urlretrieve(mirror + "dists/%s/main/binary-amd64/Packages.xz" % dist, path)
+        release = urllib.request.urlopen(mirror + "dists/%s/Release" % dist).read().decode()
+        digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+        if not re.search(r"^ %s\s+\d+ main/binary-amd64/Packages.xz$" % digest, release, re.M):
+            os.remove(path)
+            sys.exit("%s does not match Debian's Release file (it was just updated?): run again" % name)
+        cur = {}
+        for line in lzma.open(path, "rt", errors="replace"):
+            if line == "\n":
+                if "Package" in cur:
+                    cur["_mirror"] = mirror
+                    old = pk.get(cur["Package"])
+                    if not old or debian_version_cmp(cur.get("Version", "0"), old.get("Version", "0")) > 0:
+                        pk[cur["Package"]] = cur
+                cur = {}
+            elif line[0] not in " \t":
+                k, _, v = line.partition(":")
+                cur[k] = v.strip()
     return pk
 
 
@@ -67,7 +118,7 @@ def fetch(pk, names, root):
         p = pk[n]
         deb = os.path.join(DL, "deb", os.path.basename(p["Filename"]))
         if not os.path.exists(deb) or hashlib.sha256(open(deb, "rb").read()).hexdigest() != p["SHA256"]:
-            data = urllib.request.urlopen(MIRROR + p["Filename"]).read()
+            data = urllib.request.urlopen(p.get("_mirror", MIRROR) + p["Filename"]).read()
             if hashlib.sha256(data).hexdigest() != p["SHA256"]:
                 sys.exit("checksum wrong: " + n)
             open(deb, "wb").write(data)

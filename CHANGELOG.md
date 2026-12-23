@@ -14,6 +14,13 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.9.6 — 23.12.2026
+
+- **Debians Sicherheitsfixes in den Runtimes:** Die Skripte holen Debians Paketlisten jetzt frisch (statt einmal für
+  immer) und zusätzlich aus dem Sicherheits-Archiv `trixie-security`; von jedem Paket kommt die neueste Version.
+  Neu drin: FFmpeg 7.1.6 (Media), OpenSSL 3.5.10, Kerberos, D-Bus und zstd – in Linux Base 2.7, X11, GTK und Media.
+  `tools/security_check.py` sagt jetzt klar, ob Debian 13 einen Fix hat, der uns noch fehlt („To update now“).
+
 ## 0.9.9.5 — 23.12.2026
 
 - **Wächter gegen Hänger, auch wenn die Kernel-Sperre festhängt:** Hält ein Teil des Systems den Kern länger als
