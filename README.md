@@ -16,14 +16,23 @@ drives; "Replace ..." erases what is named there.
 - **Apps:** Files, Preview (shows pictures, PDFs, 3D models, program code and almost any other file), Text Editor, Terminal, Settings, Calculator, Birdwatcher (programs and
   sensors), PlayBird (game menu) and a Browser of its own with HTML, CSS and some JavaScript
 - **More apps**, as separate downloads: PowerBird (slides), PageBird (text), CountBird (tables), SSH
-  (other computers in a window, several at once) and Streamer (this PC's screen on a Mac, see below)
+  (other computers in a window, several at once), Streamer (this PC's screen on a Mac, see below) and
+  Onyx (a Minecraft: Java Edition launcher with instances and mods; offline names for now)
 - **Several users**, each with their own files, rights and password; the system itself
   (`/system`, `/apps`, `/drivers`) changes only with `sudo`
 - **All processor cores**, separate memory for every program; a program that crashes ends alone
 - **Drives:** USB sticks, NVMe SSDs and SATA drives; saving survives a power cut
 - **Updates** from a USB stick, without losing accounts, files or settings
 - **Network:** cable and Wi-Fi (Intel AX210)
-- **Linux programs:** some run unchanged, for example Java 21 (see [docs/SYSTEM-LAYER.md](docs/SYSTEM-LAYER.md))
+- **Sound:** the PC's own sound chip (HDA), HDMI/DisplayPort through the graphics card, and USB headsets and
+  speakers; any number of programs at once, with a limiter instead of crackling
+- **Linux programs** run unchanged on Colibri's Linux layer (see [docs/SYSTEM-LAYER.md](docs/SYSTEM-LAYER.md)),
+  with **runtimes** installed once and shared: Linux Base, GTK, X11, Sound, Media (FFmpeg), Python 3.13,
+  Java 8, 17, 21 and 25, and **Firefox ESR** -- with videos (YouTube) and protected music and videos
+  (Widevine, which Firefox fetches from Google itself)
+- **Nvidia graphics cards** (RTX 20 and newer) with Nvidia's open driver: the picture through the card, and
+  **Vulkan** for programs. The frosted glass can be drawn on the card (`sudo gpu-glass`): the same picture,
+  about 1.6 ms for a whole 2560 x 1440 screen instead of 4 ms on all processor cores
 - **Photos and videos of the screen** (Win+I), of all of it or a part; other programs see the screen only
   after you said yes, and the menu bar shows it
 - **Remote login** over SSH, off from the start: only with a key, a new computer is added with a code
@@ -31,8 +40,9 @@ drives; "Replace ..." erases what is named there.
   with a full terminal, so `vim` or `top` over there work
 - **Emergency console** (F8) that can repair the system after a crash
 
-**Not there yet:** sound, graphics acceleration (the Nvidia driver can only start the
-card so far), Windows programs.
+**Not there yet:** OpenGL and Vulkan windows for programs (games, Minecraft: so far only the glass uses
+the card), Intel and AMD graphics, UDP for programs (only name lookups), Windows programs.
+The card maker's Vulkan libraries are never part of Colibri: they have to be put onto the PC by hand for now.
 
 ## Try it
 
@@ -179,12 +189,29 @@ leaves them out and goes on:
 | `sdk/` | the C library and Colibri's interface for apps. **Writing apps: [sdk/GUIDE.md](sdk/GUIDE.md)** |
 | `apps/` | the apps, one folder each |
 | `bin/` | the commands (`ls`, `cat`, `sudo` ...) |
-| `drivers/` | the layers that let OpenBSD's Wi-Fi driver and Nvidia's open driver run on Colibri |
+| `drivers/` | the layers that let OpenBSD's Wi-Fi driver and Nvidia's open driver run on Colibri; `gpu-glass` (glass on the graphics card) |
+| `runtimes/` | the runtimes (Linux Base, GTK, Firefox, Java ...): what each one is made of |
 | `system/` | fonts and wallpapers |
 | `tools/` | linker, stick writer, emulator start, release scripts |
 | `docs/` | how the system layer works, pictures |
 
-What changed in each version is in [CHANGELOG.md](CHANGELOG.md) (in German).
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md) (in German) and in English in
+[RELEASE-NOTES.md](RELEASE-NOTES.md).
+
+## Security
+
+Colibri's own code (kernel, network, USB, file system, SSH, apps) is checked by its tests and by reading it;
+there is no outside list of holes for it. For the code from others there is one:
+
+```bash
+python3 tools/security_check.py
+```
+
+It lists every part from others (the Debian packages the runtimes are made of, BearSSL, QuickJS-ng,
+OpenBSD's Wi-Fi driver, Firefox, Java, Python, Nvidia's driver) in `output/sbom.json`, asks the open database
+[OSV.dev](https://osv.dev) about the Debian packages (only their names and versions go out) and names the
+pages to look at for the others. A hole nobody has published yet is in no list: what helps there is code
+from others that is maintained, updating quickly, and programs that can do as little as possible.
 
 ## Licences
 
@@ -203,5 +230,6 @@ Parts made by others keep their own licences:
 | only in the download: QuickJS-ng, Nvidia's open GPU kernel modules | MIT |
 | only in the download: OpenBSD's Wi-Fi driver | ISC and BSD |
 | only in the download: Intel's Wi-Fi firmware | [Intel's firmware licence](licenses/intel-wifi-firmware.txt) |
+| the runtimes (separate packages): Debian 13's packages, Firefox ESR (Mozilla), Eclipse Temurin (Java), python-build-standalone | their own licences (GPL, LGPL, MPL 2.0, GPL 2 with Classpath exception, PSF and others) |
 
 In Colibri itself the full texts are in `/system/licenses.txt`.

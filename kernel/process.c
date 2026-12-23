@@ -1077,6 +1077,16 @@ void process_kill_all_programs(void) {
         if (procs[i].state != PS_FREE && procs[i].state != PS_DEAD && !procs[i].kernel) process_kill(procs[i].pid, 0);
     clipboard_clear();                                      /* the next one does not see it */
 }
+/* Before the PC is reset: every program ends but the one asking (it stands in this system call until the restart).
+   Nothing uses the files that are erased then -- a program that had them open or mapped (the glass helper with the
+   card maker's libraries) gives everything back first, the screen too. */
+void process_kill_others(void) {
+    for (int i = 0; i < MAX_PROCS; i++)
+        if (procs[i].state != PS_FREE && procs[i].state != PS_DEAD && !procs[i].kernel && &procs[i] != current)
+            process_kill(procs[i].pid, 0);
+    clipboard_clear();
+}
+
 int process_user(int pid) {
     Process *p = proc_find(pid);
     return p ? p->user : -1;

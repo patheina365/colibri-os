@@ -404,7 +404,7 @@ static void stick_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     if (EFI_ERROR(((EFI_STATUS (EFIAPI *)(EFI_HANDLE, EFI_GUID *, void **))bs->HandleProtocol)(image, &image_id, (void **)&li))) return;
     if (EFI_ERROR(((EFI_STATUS (EFIAPI *)(EFI_HANDLE, EFI_GUID *, void **))bs->HandleProtocol)(li->DeviceHandle, &fs_id, (void **)&fs))) return;
     if (EFI_ERROR(fs->OpenVolume(fs, &root))) return;
-    if (EFI_ERROR(root->Open(root, &colibri, name, 1, 0))) { efi_say(st, "Folder \\COLIBRI is missing on the stick.\n"); return; }
+    if (EFI_ERROR(root->Open(root, &colibri, name, 1, 0))) { efi_say(st, boot_info.boot_removable ? "Folder \\COLIBRI is missing on the stick.\n" : "Folder \\COLIBRI is missing on the SSD.\n"); return; }
     nv_family_find();
     stick_budget_find(bs);
     stick_read_dir(bs, colibri, "", 0);

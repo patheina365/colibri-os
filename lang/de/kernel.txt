@@ -164,6 +164,8 @@ The WiFi driver got stuck and was stopped. Everything else keeps running.
 = Der WLAN-Treiber hing und wurde gestoppt. Alles andere läuft weiter.
 Not enough memory to delete this on the stick now. Try again in a moment.
 = Gerade ist zu wenig Speicher frei, um das auf dem Stick zu löschen. Bitte gleich noch einmal versuchen.
+Not enough memory to delete this on the SSD now. Try again in a moment.
+= Gerade ist zu wenig Speicher frei, um das auf der SSD zu löschen. Bitte gleich noch einmal versuchen.
 
 # --- Installing and updating (shown by Setup and Settings) -------------------------------------------
 at least 2 GB
@@ -198,8 +200,8 @@ There is not enough room on %s
 = Auf %s ist nicht genug Platz
 Your changes could not be saved first
 = Deine Änderungen ließen sich vorher nicht speichern
-Please do not switch off the PC or pull out the stick.
-= Bitte schalte den PC nicht aus und zieh den Stick nicht ab.
+Please do not switch off the PC or pull out a drive.
+= Bitte schalte den PC nicht aus und zieh kein Laufwerk ab.
 Repaired: %d system files were missing or broken and are back
 = Repariert: %d Systemdateien fehlten oder waren kaputt und sind wieder da
 Checked: all system apps are fine.
@@ -238,9 +240,17 @@ The picture now comes from the graphics card's own driver.
 
 The stick is almost full: files are saved without a spare copy. Make some room.
 = Der Stick ist fast voll: Dateien werden ohne Sicherheitskopie gespeichert. Mach etwas Platz frei.
+The SSD is almost full: files are saved without a spare copy. Make some room.
+= Die SSD ist fast voll: Dateien werden ohne Sicherheitskopie gespeichert. Mach etwas Platz frei.
 The stick is full: some files could not be saved. Make some room.
 = Der Stick ist voll: Einige Dateien konnten nicht gespeichert werden. Mach etwas Platz frei.
+The SSD is full: some files could not be saved. Make some room.
+= Die SSD ist voll: Einige Dateien konnten nicht gespeichert werden. Mach etwas Platz frei.
 A file could not be moved on the stick. Its old place is kept.
 = Eine Datei konnte auf dem Stick nicht verschoben werden. Sie bleibt an ihrem alten Platz.
+A file could not be moved on the SSD. Its old place is kept.
+= Eine Datei konnte auf der SSD nicht verschoben werden. Sie bleibt an ihrem alten Platz.
 A file could not be deleted on the stick. It may come back after a restart.
 = Eine Datei konnte auf dem Stick nicht gelöscht werden. Sie kommt nach einem Neustart vielleicht wieder.
+A file could not be deleted on the SSD. It may come back after a restart.
+= Eine Datei konnte auf der SSD nicht gelöscht werden. Sie kommt nach einem Neustart vielleicht wieder.

@@ -216,9 +216,9 @@ static int r_restore(int mode) {
     }
     if (!fixed) r_printf("  All %u files of the system apps are fine -- nothing to repair.", same);
     else {
-        r_printf("  %u files written back (%u were fine). Saving on the stick ...", fixed, same);
+        r_printf("  %u files written back (%u were fine). Saving on the %s ...", fixed, same, ON_DRIVE("stick", "SSD"));
         if (fat_on) r_printf(fat_flush() == 0 ? "  Saved. Taskbar and desktop start again by themselves (exit)." : "  Saving FAILED -- see log");
-        else r_printf("  No stick to save to: only until the next start.");
+        else r_printf("  No drive to save to: only until the next start.");
     }
     return (int)fixed;
 }
@@ -240,7 +240,7 @@ static void r_cat(const char *path) {
     if (!*path) { r_printf("Which file? e.g. cat /system/log.txt"); return; }
     if (!n) { r_printf("Not found: %s", path); return; }
     if (n->is_dir) { r_printf("%s is a folder (files %s lists it)", path, path); return; }
-    if (n->lazy) { r_printf("%s is still only on the stick (%lu bytes): not read here", path, n->size); return; }
+    if (n->lazy) { r_printf("%s is still only on the %s (%lu bytes): not read here", path, ON_DRIVE("stick", "SSD"), n->size); return; }
     for (u64 k = 0; k < n->size && k < 4096; k++)
         if (n->data[k] == 0) { r_printf("  %s is not text (%lu bytes)", path, n->size); return; }
     while (i < n->size && lines < 400) {
@@ -280,9 +280,9 @@ static void r_report(int crashed) {
 static void r_disk(void) {
     CDiskInfo d;
     guard_disk_info(&d);
-    if (!d.found) { r_printf("  No stick found: changes stay in memory only."); return; }
-    r_printf("  Stick:     found, blocks of %u bytes", d.block);
-    if (!d.saving) { r_printf("  Saving:    off (no FAT32 stick with a COLIBRI folder, or it is read-only)"); return; }
+    if (!d.found) { r_printf("  No drive found: changes stay in memory only."); return; }
+    r_printf("  %-10s found, blocks of %u bytes", ON_DRIVE("Stick:", "SSD:"), d.block);
+    if (!d.saving) { r_printf("  Saving:    off (no FAT32 drive with a COLIBRI folder, or it is read-only)"); return; }
     if (d.free == ~0ull) r_printf("  Size:      %lu MB, free space unknown", d.total >> 20);
     else r_printf("  Size:      %lu MB, %lu MB free", d.total >> 20, d.free >> 20);
     r_printf("  Clusters:  %u KB", d.cluster >> 10);
@@ -344,13 +344,13 @@ static void r_help(const char *cmd, int crashed) {
     r_printf("  log        the newest messages of the system");
     r_printf("  ps         running programs (and who started them)   kill <nr>  end one");
     r_printf("  users      who has an account, their rights, who is signed in");
-    r_printf("  files [path] / cat <file>   look at files on the stick");
+    r_printf("  files [path] / cat <file>   look at files on the %s", ON_DRIVE("stick", "SSD"));
     r_printf("  restore    bring back deleted or broken system apps (taskbar, desktop, ...)");
     r_printf("  reboot     restart the PC");
     r_printf("  reset      erase everything of yours, like a new PC (asks first)");
     r_printf("  %s", crashed ? "exit       back to the crash screen" : "exit       back to the desktop (or Esc)");
     if (!all) { r_printf("  More: help all"); return; }
-    r_printf("  disk       the stick: size, free space, saving");
+    r_printf("  disk       the %s: size, free space, saving", ON_DRIVE("stick", "SSD"));
     r_printf("  time       date, time and how long Colibri runs");
     r_printf("  net        the network");
     r_printf("  devices    every device in the PC and its driver");
@@ -359,7 +359,7 @@ static void r_help(const char *cmd, int crashed) {
     r_printf("  mem        working memory");
     r_printf("  usb        what is plugged in");
     r_printf("  health     machine checks, bad memory pages, watchdog, crash vault");
-    r_printf("  save       write all changes to the stick now");
+    r_printf("  save       write all changes to the %s now", ON_DRIVE("stick", "SSD"));
     r_printf("  settings-reset   all settings back to their start values");
     r_printf("  clear      empty the screen");
     if (!crashed) r_printf("  crash      show the crash screen (test)");
@@ -563,8 +563,8 @@ static int r_run(int crashed) {
     } else if (r_word(cmd, "restore")) {
         r_restore(1);
     } else if (r_word(cmd, "save")) {
-        if (!fat_on) r_printf("  No stick to save to: changes only live in memory.");
-        else r_printf(fat_flush() == 0 ? "  Everything is saved on the stick." : "  Saving FAILED -- see log");
+        if (!fat_on) r_printf("  No drive to save to: changes only live in memory.");
+        else r_printf(fat_flush() == 0 ? ON_DRIVE("  Everything is saved on the stick.", "  Everything is saved on the SSD.") : "  Saving FAILED -- see log");
     } else if (r_word(cmd, "reset")) {
         r_reset(cmd, crashed);
     } else if (r_word(cmd, "reboot")) {

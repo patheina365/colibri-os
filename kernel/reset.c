@@ -50,6 +50,7 @@ void system_reset(void) {
     Node *n;
     klog("Reset: erasing everything of the user -- Colibri itself stays");
     compositor_hold(1);                             /* from now on the kernel draws the screen */
+    process_kill_others();                          /* nobody uses what is erased now (open, mapped: the card's helper) */
     rc_done = rc_total = 0;
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
         if ((n = node_find(dirs[i])) && n->is_dir) rc_total += reset_count(n);

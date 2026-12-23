@@ -14,6 +14,19 @@ Die fertigen Stick-Inhalte liegen als ZIP bei den GitHub-Releases
 Die genaue Nummer steht beim Hochfahren, in Einstellungen → General,
 im Terminal (`version`) und in der Notfall-Konsole.
 
+## 0.9.9.5 — 23.12.2026
+
+- **Wächter gegen Hänger, auch wenn die Kernel-Sperre festhängt:** Hält ein Teil des Systems den Kern länger als
+  30 Sekunden fest, ohne voranzukommen, erkennt das jetzt jeder Prozessorkern – und es kommt der Absturzbildschirm
+  mit dem Namen des Übeltäters, mit **F8 für die Notfall-Konsole**. Vorher blieb der PC einfach stehen, und F8 ging
+  nicht (so beim Zurücksetzen). Zum Ausprobieren: `sudo crash lock`.
+- **„Diesen PC zurücksetzen“ beendet zuerst alle Programme**, bevor gelöscht wird – niemand benutzt dann noch
+  Dateien, die gerade verschwinden (bei dir: `gpu-glass` mit Nvidias Bibliotheken, dabei kam „Page freed twice“).
+- **„Stick“ oder „SSD“, je nachdem:** Colibri sagt jetzt „SSD“, wenn es von der SSD läuft (Speichern,
+  Absturzbericht, Startbildschirm, Notfall-Konsole), und „Stick“ nur noch, wenn es vom Stick läuft.
+- **Sicherheits-Prüfung:** `tools/security_check.py` listet alle fremden Teile auf und gleicht sie mit der
+  Lücken-Datenbank OSV.dev ab. Die README auf GitHub ist auf den neuen Stand gebracht.
+
 ## 0.9.9.4 — 22.12.2026
 
 - **Messung für den Abbau der großen Kernel-Sperre:** Das Protokoll sagt alle 10 Sekunden, welcher Teil der

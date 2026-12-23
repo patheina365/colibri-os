@@ -2030,6 +2030,7 @@ void work_screen(int permille, const char *text, const char *note) {
     int bw = 320, bh = 6, x = (screen_w - bw) / 2, y = screen_h / 2 + 10, p;
     if (permille > 1000) permille = 1000;
     if (permille <= work_shown || (permille < 1000 && permille - work_shown < 10 && time_ms() - last < 60)) return;
+    guard_pet();                                        /* (the bar moved: long work, not a hang) */
     work_shown = permille;
     last = time_ms();
     gfx_clip(0, 0, 0, 0);

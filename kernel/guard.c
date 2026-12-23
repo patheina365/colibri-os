@@ -711,7 +711,30 @@ static void gpu_check(void) {
 static volatile u64 wd_alive, wd_last;
 static volatile int wd_armed, wd_pid = -1;      /* wd_pid: the process that runs the kernel loop */
 
-void guard_pet(void) { wd_alive = 0; }
+static volatile u64 wd_pet_at;                  /* when long legit work last said "still alive" (time_ms) */
+void guard_pet(void) { wd_alive = 0; wd_pet_at = time_ms(); }
+
+/* A core has waited 30 s for the kernel lock and nothing said "still alive" meanwhile: whoever holds it hangs (a
+   loop in a system call, say). The timer's watchdog cannot notice that (it needs the lock itself), nor can F8
+   (the keyboard is read with the lock). So the waiting core takes over: the others stand still, the lock counts
+   as its own (smp.c), and the crash screen comes -- with F8 for the emergency console, Enter for the report.
+   (smp.c's bkl_take asks, while it waits.) 1 = it was repaired from the console, go on. */
+int guard_lock_hangs(u64 waiting_since_ms, int holder_core) {
+    static volatile int once;
+    static char why[160];
+    u64 now = time_ms();
+    if (!wd_armed || panic_active || now - waiting_since_ms < 30000 || now - wd_pet_at < 30000) return 0;
+    if (__atomic_exchange_n(&once, 1, __ATOMIC_ACQ_REL)) return 0;
+    {
+        Process *p = holder_core >= 0 ? cpus[holder_core].proc : 0;
+        int call = holder_core >= 0 ? bkl_call[holder_core] - 1 : -1;
+        if (p && call >= 0) format(why, sizeof(why), "Colibri froze -- %s's system call %d held the kernel for 30 seconds", p->name, call);
+        else format(why, sizeof(why), "Colibri froze -- one part held the kernel for 30 seconds");
+    }
+    smp_take_over();                                    /* first: klog and the crash screen need the lock, which now counts as ours */
+    klog("Watchdog: %s (core %d)", why, holder_core);
+    return panic_froze(why);
+}
 
 int guard_tick(Frame *f) {
     u64 now = time_ms(), d = now - wd_last, limit;
@@ -771,6 +794,7 @@ void guard_heartbeat(void) {
     static int first = 1;
     lock_report();
     wd_alive = 0;
+    wd_pet_at = time_ms();
     wd_armed = 1;
     wd_pid = current_pid;
     if (sim_hang) {                                         /* the simulated freeze: the kernel loop stops here */
@@ -795,9 +819,9 @@ void guard_heartbeat(void) {
 
 /* --- The fault simulator (sudo crash ...) -------------------------------------------- */
 int guard_simulate(int kind, const char *who) {
-    static const char *names[] = {"kernel", "hang", "mce", "ram", "gpu", "corrected", "nmi"};
+    static const char *names[] = {"kernel", "hang", "mce", "ram", "gpu", "corrected", "nmi", "lock"};
     u64 page;
-    if (kind < 0 || kind > 6) return -C_EINVAL;
+    if (kind < 0 || kind > 7) return -C_EINVAL;
     klog("%s: sudo crash %s (fault simulator)", who, names[kind]);
     format(sim_label, sizeof(sim_label), "TEST (sudo crash %s), nothing is really broken: ", names[kind]);
     memset(&sim_rec, 0, sizeof(sim_rec));
@@ -806,6 +830,9 @@ int guard_simulate(int kind, const char *who) {
         *(volatile u64 *)8 = 0xC011B21ull;                  /* address 0: the classic "null pointer" */
         break;
     case 1: sim_hang = 1; break;
+    case 7:                                                 /* a system call that never ends, holding the kernel lock:
+                                                               only guard_lock_hangs can notice (the timer and F8 wait) */
+        for (;;) __asm__ volatile("pause");
     case 2:                                                 /* the level-2 cache breaks while reading data */
         sim_rec.bank = 2;
         sim_rec.status = MC_VAL | MC_UC | MC_EN | MC_PCC | 0x0116;

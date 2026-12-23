@@ -496,7 +496,7 @@ typedef struct {
 } CGlassMail;      /* off: it hung or crashed, only a restart of the PC helps */
 
 /* the line below a bar while a drive is being written (the kernel's work_screen and the setup) */
-#define C_TEXT_KEEP_ON "Please do not switch off the PC or pull out the stick."
+#define C_TEXT_KEEP_ON "Please do not switch off the PC or pull out a drive."
 
 /* a newer Colibri on a stick (SYS_UPDATE) */
 enum { C_UPDATE_NO_STICK,       /* no stick with a Colibri on it (or an old one, from before there were updates) */

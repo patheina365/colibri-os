@@ -29,6 +29,9 @@ typedef struct {
     int read_later;             /* files the firmware could not read whole: listed, read later by Colibri itself */
 } BootInfo;
 extern BootInfo *start_info;    /* main.c: what the start program brought along */
+/* Texts name the drive Colibri runs from as it is: "the stick" or "the SSD" (a built-in NVMe or SATA drive) */
+static inline int from_stick(void) { return !start_info || start_info->boot_removable; }
+#define ON_DRIVE(stick, ssd) (from_stick() ? (stick) : (ssd))
 
 /* A file from the stick, loaded into memory at boot */
 typedef struct StickFile {
@@ -582,6 +585,7 @@ i64 users_list(CUser *out, int max);
 void users_switch(int i);
 void run_autostart(void);
 void process_kill_all_programs(void);
+void process_kill_others(void);                 /* every program but the calling one (before a reset) */
 int process_user(int pid);        /* who started it (users.c index), -1 unknown */
 int sudo_rescue_check(const char *pw);   /* emergency console when locked: 1 right, 0 wrong, -2 no tries left */
 int sudo_fails(void);
@@ -763,6 +767,9 @@ u64 zip_pages(void), zip_bytes(void);           /* zip.c: packed pages, and what
 void devlock_give(DevLock *l);
 int irq_enabled(void);                          /* 1 = interrupts on: this core does not hold the kernel lock */
 void guard_pet(void);                       /* long legit work: "not frozen" */
+int guard_lock_hangs(u64 waiting_since_ms, int holder_core);   /* (smp.c, while waiting for the kernel lock) */
+int panic_froze(const char *reason);         /* the crash screen for a hang (guard.c) */
+void smp_take_over(void);                    /* this core owns the PC now (the hang watchdog) */
 int guard_tick(Frame *f);                   /* timer interrupt: the watchdog; 1 = repaired, schedule */
 int guard_msr_fault(Frame *f);              /* a probed MSR is missing: skip it */
 void guard_hw_fault(Frame *f);              /* machine check (18) / NMI (2): what broke */

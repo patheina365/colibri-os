@@ -30,6 +30,7 @@ Cpu cpus[MAX_CPUS];
    understood why.) */
 volatile int smp_lock_on;              /* 1 once the other cores run */
 static volatile int bkl;
+static volatile u64 bkl_taken_ms;          /* when the holder took it (time_ms) */
 static volatile int smp_frozen;        /* the crash screen: everyone else stands still */
 static volatile int standstill_cpu = -1; /* the emergency console owns the PC: its core (smp_standstill_begin) */
 static int bkl_fake[MAX_CPUS];         /* that core "has" the kernel lock while a frozen core holds it */
@@ -68,8 +69,16 @@ __attribute__((noinline)) void bkl_take(void) {
         return;
     }
     t0 = rdtsc();
-    while (__atomic_exchange_n(&bkl, 1, __ATOMIC_ACQUIRE))
-        while (__atomic_load_n(&bkl, __ATOMIC_RELAXED)) { smp_poll(c); __asm__ volatile("pause"); }
+    {
+        u64 spins = 0;
+        while (__atomic_exchange_n(&bkl, 1, __ATOMIC_ACQUIRE))
+            while (__atomic_load_n(&bkl, __ATOMIC_RELAXED)) {
+                smp_poll(c);
+                __asm__ volatile("pause");
+                if (!(++spins & 0xFFFFF) && bkl_hang_check()) return;   /* (the crash screen took over on this core) */
+            }
+    }
+    bkl_taken_ms = time_ms();
     c->holds = 1;
     t1 = rdtsc();
     bkl_since[c->id] = t1;
@@ -78,6 +87,17 @@ __attribute__((noinline)) void bkl_take(void) {
 }
 
 int bkl_busy(void) { return __atomic_load_n(&bkl, __ATOMIC_RELAXED) != 0; }   /* someone holds it now */
+
+/* Does the lock's holder hang? Asked by every core's clock before it takes the lock, and while a core waits for it:
+   held for 30 s while nothing said "still alive" (guard.c decides). 1 = the crash screen took over on this core and
+   went on again (repaired): the lock counts as ours. */
+int bkl_hang_check(void) {
+    Cpu *c = this_cpu();
+    int holder = -1;
+    if (!bkl_busy() || c->holds || time_ms() - bkl_taken_ms < 30000) return 0;
+    for (int i = 0; i < smp_online; i++) if (i != (int)c->id && cpus[i].holds) holder = i;
+    return guard_lock_hangs(bkl_taken_ms, holder);
+}
 
 void bkl_drop(void) {
     Cpu *c = this_cpu();
@@ -343,6 +363,15 @@ void smp_standstill_begin(int (*busy)(void)) {
     if (smp_lock_on) smp_stop_others();
     standstill_cpu = (int)this_cpu()->id;
 }
+/* The hang watchdog (guard.c) on this core: the others stand still, the kernel lock counts as this core's */
+void smp_take_over(void) {
+    Cpu *c = this_cpu();
+    standstill_cpu = (int)c->id;
+    c->holds = 1;
+    bkl_fake[c->id] = 1;
+    smp_stop_others();
+}
+
 void smp_standstill_end(void) {
     Cpu *c = this_cpu();
     standstill_cpu = -1;

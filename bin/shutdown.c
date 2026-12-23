@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
         c_reboot();                                     /* does not come back when it may */
         out(COL_ERROR, "reboot: not allowed");
     } else if (!strcmp(prog, "crash")) {
-            static const char *kinds[] = {"kernel", "hang", "mce", "ram", "gpu", "corrected", "nmi"};
+            static const char *kinds[] = {"kernel", "hang", "mce", "ram", "gpu", "corrected", "nmi", "lock"};
             static const char *says[] = {
                 "Crashing the kernel on purpose ...",
                 "The kernel stops answering now. In about 30 seconds the watchdog shows \"Colibri froze\".",
@@ -60,13 +60,14 @@ int main(int argc, char **argv) {
                 "Pretending a memory chip broke ...",
                 "Pretending the graphics card vanished: Colibri goes on, saves a report and beeps.",
                 "Pretending the processor fixed a memory error by itself: a warning comes within 10 seconds.",
-                "Pretending the mainboard sent an emergency signal (NMI) ..."};
+                "Pretending the mainboard sent an emergency signal (NMI) ...",
+                "A system call hangs now, holding the kernel. In about 30 seconds the watchdog shows \"Colibri froze\"."};
             const char *k = argc > 1 ? argv[1] : "";
             int kind = -1;
             while (*k == ' ') k++;
             if (!*k) kind = 0;
-            for (int i = 0; i < 7; i++) if (!strcmp(k, kinds[i])) kind = i;
-            if (kind < 0) { out(COL_ERROR, "sudo crash: kernel | hang | mce | ram | gpu | corrected | nmi"); return 1; }
+            for (int i = 0; i < 8; i++) if (!strcmp(k, kinds[i])) kind = i;
+            if (kind < 0) { out(COL_ERROR, "sudo crash: kernel | hang | mce | ram | gpu | corrected | nmi | lock"); return 1; }
             out(kind == 4 || kind == 5 ? COL_YELLOW : COL_ERROR, "%s", says[kind]);
             fflush(stdout);
             if (c_crash_test(kind) < 0) out(COL_ERROR, "sudo crash: not allowed");

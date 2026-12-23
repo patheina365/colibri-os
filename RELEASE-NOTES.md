@@ -419,3 +419,11 @@ Big files, files over SSH, the internet for Linux programs, and a more even look
 
 - The log says every 10 s which part of the kernel loop took longest (when one took 15 ms or more): the measure
   for taking parts off the big kernel lock.
+
+## 0.9.9.5
+
+- Hang watchdog that works while the kernel lock is stuck: after 30 s without progress the crash screen names the
+  culprit, and F8 opens the emergency console (it did not before). Try it: `sudo crash lock`.
+- "Reset This PC" ends every other program before it erases anything.
+- Texts say "SSD" when Colibri runs from the SSD and "stick" only when it runs from a stick.
+- `tools/security_check.py` lists the code from others and checks it at OSV.dev; README updated.

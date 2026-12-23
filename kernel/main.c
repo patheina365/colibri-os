@@ -75,7 +75,7 @@ void kernel_main(BootInfo *info) {
     usb_init();
     boot_status("Starting the network ...");
     net_init();
-    boot_status("Opening the stick ...");
+    boot_status(ON_DRIVE("Opening the stick ...", "Opening the SSD ..."));
     fat_init();
     boot_status("Starting the desktop ...");
     klog("Keyboard %s, mouse %s", (boot_devices & 1) ? "present" : "missing", (boot_devices & 2) ? "present" : "missing");

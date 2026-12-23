@@ -201,7 +201,7 @@ static int panic_report(const char *reason, Frame *f) {
         while (input_poll(&e)) {
             if (e.type != IN_KEY) continue;
             if (e.key == K_ENTER) {
-                panic_status = "Saving the crash report on the stick ...";
+                panic_status = ON_DRIVE("Saving the crash report on the stick ...", "Saving the crash report on the SSD ...");
                 panic_draw(reason, f, hw);
                 guard_report_save();            /* /system/crashes/crash-<date>-<time>.txt */
                 reboot();
@@ -229,3 +229,4 @@ static int panic_report(const char *reason, Frame *f) {
 
 int panic_frame(Frame *f) { return panic_report(exception_name(f->vector), f); }
 void panic(const char *reason) { panic_report(reason, 0); halt_forever(); }
+int panic_froze(const char *reason) { return panic_report(reason, 0); }

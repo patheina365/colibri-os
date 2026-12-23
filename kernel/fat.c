@@ -448,7 +448,7 @@ static int write_file(const char *path, const u8 *data, u64 size) {
            shows an empty file meanwhile -- a power cut right now loses it, so it is said). */
         static int told;
         klog("Stick: %s -- no room for the old and the new copy together: the old one goes first", path);
-        if (!told) { told = 1; fat_note = "The stick is almost full: files are saved without a spare copy. Make some room."; }
+        if (!told) { told = 1; fat_note = ON_DRIVE("The stick is almost full: files are saved without a spare copy. Make some room.", "The SSD is almost full: files are saved without a spare copy. Make some room."); }
         if (entry_switch(&d, f.entry, 0, 0) < 0 || win_flush() < 0 || drive_flush(vol.disk) < 0) { r = -1; goto out; }
         chain_free(f.cluster);
         f.cluster = 0;
@@ -458,7 +458,7 @@ static int write_file(const char *path, const u8 *data, u64 size) {
     if (w == -2) {
         static int told_full;
         klog("Stick: no room to save %s (%lu bytes)", path, size);
-        if (!told_full) { told_full = 1; fat_note = "The stick is full: some files could not be saved. Make some room."; }
+        if (!told_full) { told_full = 1; fat_note = ON_DRIVE("The stick is full: some files could not be saved. Make some room.", "The SSD is full: some files could not be saved. Make some room."); }
     }
     if (w < 0) goto out;
     if (win_flush() < 0 || drive_flush(vol.disk) < 0) goto undo;    /* the new content is safe ... */
@@ -812,7 +812,7 @@ int fat_deleted(Node *n) {
     changes = 1;                                           /* (a save also empties the list: room again) */
     if (r < 0) {
         klog("Stick: no memory to remember that %s was deleted, and the stick is busy", p);
-        toast(tr("Not enough memory to delete this on the stick now. Try again in a moment."));
+        toast(tr(ON_DRIVE("Not enough memory to delete this on the stick now. Try again in a moment.", "Not enough memory to delete this on the SSD now. Try again in a moment.")));
     }
     irq_restore(f);
     return r;
@@ -947,7 +947,7 @@ static void fat_give(void) { devlock_give(&fat_lock); }
 static u64 save_rounds, save_last_at, save_last_ms, save_most_ms, save_failed;
 int fat_save_text(char *out, int max) {
     u64 ago = save_last_at ? (time_ms() - save_last_at) / 1000 : 0;
-    if (!fat_on) return format(out, max, "Saving: Colibri does not run from a stick.\n");
+    if (!fat_on) return format(out, max, "Saving: Colibri does not run from a drive it can save to.\n");
     if (!save_rounds) return format(out, max, "Saving: nothing changed yet.\n");
     return format(out, max, "Saving: %lu rounds; the last %lu s ago, it took %lu ms (longest %lu ms)%s\n",
                   save_rounds, ago, save_last_ms, save_most_ms, save_failed ? "; the last one failed, it tries again" : "");
@@ -982,7 +982,7 @@ int fat_flush(void) {
         if (!ok && ++head_fails < FAILS_MAX) { r = -1; klog("Stick: could not move %s -- tries again", from); break; }
         if (!ok) {                                      /* never works: it must not stop all saving for ever */
             klog("Stick: could not move %s to %s %d times -- given up", from, to, FAILS_MAX);
-            fat_note = "A file could not be moved on the stick. Its old place is kept.";
+            fat_note = ON_DRIVE("A file could not be moved on the stick. Its old place is kept.", "A file could not be moved on the SSD. Its old place is kept.");
         }
         head_fails = 0;
         f = irq_save();
@@ -1004,7 +1004,7 @@ int fat_flush(void) {
         if (delete_path(path) < 0) {
             if (++head_fails < FAILS_MAX) { r = -1; break; }
             klog("Stick: could not delete %s %d times -- given up", path, FAILS_MAX);
-            fat_note = "A file could not be deleted on the stick. It may come back after a restart.";
+            fat_note = ON_DRIVE("A file could not be deleted on the stick. It may come back after a restart.", "A file could not be deleted on the SSD. It may come back after a restart.");
         }
         head_fails = 0;
         f = irq_save();

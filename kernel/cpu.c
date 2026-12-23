@@ -152,6 +152,7 @@ Frame *isr_dispatch(Frame *f) {
         lapic_eoi();
         return f;
     }
+    if (smp_lock_on && f->vector == LAPIC_VECTOR && bkl_hang_check()) { lapic_eoi(); return f; }   /* (a hang: smp.c, guard.c) */
     if (smp_lock_on) {
         /* The other cores' clock (and "wake up"): when a program runs here and another core holds the kernel lock,
            the program simply goes on -- waiting for the lock would stop it until the holder lets go, and the holder

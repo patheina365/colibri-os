@@ -1,0 +1,25 @@
+{
+  "_what": "Code from others that is built into Colibri or shipped with it, besides the Debian packages (those are found by tools/security_check.py itself). Keep the versions up to date when something is updated; security_check.py lists these to look at by hand (they are not in OSV.dev's Debian data).",
+  "parts": [
+    {"name": "BearSSL", "version": "0.6", "where": "crypto/bearssl (TLS: every HTTPS connection)",
+     "advisories": "https://bearssl.org/", "note": "No release since 2018: little maintenance. The most important part to replace with a maintained TLS library."},
+    {"name": "Monocypher", "version": "4.0.3", "where": "crypto/monocypher* (signatures, SSH keys)",
+     "advisories": "https://monocypher.org/"},
+    {"name": "QuickJS-ng", "version": "0.18.0", "where": "extern.nosync/quickjs-ng (JavaScript in the browser)",
+     "advisories": "https://github.com/quickjs-ng/quickjs/security"},
+    {"name": "OpenBSD iwx + net80211", "version": "if_iwx.c 1.230 (2026-09-19)", "where": "drivers/wifi, from extern.nosync/openbsd",
+     "advisories": "https://www.openbsd.org/errata.html"},
+    {"name": "Intel WiFi firmware", "version": "iwlwifi-ty-a0-gf-a0-77", "where": "COLIBRI/DRIVERS/WIFI",
+     "advisories": "https://www.intel.com/content/www/us/en/security-center/default.html"},
+    {"name": "Nvidia open GPU kernel modules", "version": "620.85.02", "where": "drivers/nvidia (from extern.nosync/open-gpu-kernel-modules)",
+     "advisories": "https://www.nvidia.com/en-us/security/"},
+    {"name": "Nvidia GSP firmware", "version": "620.85.02", "where": "COLIBRI/DRIVERS/NVIDIA/FIRMWARE (never in a release)",
+     "advisories": "https://www.nvidia.com/en-us/security/"},
+    {"name": "Firefox ESR", "version": "153.9.0esr", "where": "runtimes/firefox (from Mozilla)",
+     "advisories": "https://www.mozilla.org/en-US/security/advisories/"},
+    {"name": "Java (Java 8, 17, 21, 25)", "version": "see runtimes/java-*/runtime.json", "where": "runtimes/java-*",
+     "advisories": "https://www.oracle.com/security-alerts/ (quarterly; the builds follow them)"},
+    {"name": "Python (python-build-standalone)", "version": "3.13.18", "where": "runtimes/python",
+     "advisories": "https://www.python.org/news/security/"}
+  ]
+}
